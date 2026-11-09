@@ -137,7 +137,8 @@ namespace {
   brassica::graph::Import<brassica::ModelInstanceWriteBuffer>
   brassica::graph::Import<brassica::ModelSkeletonBuffer>
   brassica::graph::Import<brassica::Swapchain>
-  brassica::graph::Import<brassica::graph::History<brassica::HiZTexture>>
+  brassica::graph::Import<brassica::TerrainTLAS>
+  brassica::graph::Import<brassica::graph::History<brassica::HiZTexture> >
 STAGE 1:
   brassica::ParticleTypeBufferNode
 STAGE 2:
@@ -148,13 +149,14 @@ STAGE 2:
   brassica::ModelCullResetNode
   brassica::ModelInstanceScatterNode
   brassica::ParticleResetNode
-  brassica::TerrainBiomeNode
+  brassica::TerrainChunkResetNode
   brassica::TerrainGenNode
   brassica::TransmittanceLUTNode
 STAGE 3:
   brassica::CloudVolumeDownsampleNode
   brassica::DecorPopulationNode
   brassica::MultiScatteringLUTNode
+  brassica::TerrainChunkLODNode
   brassica::TerrainMinMaxDownsampleNode
   brassica::TerrainReadbackNode
 STAGE 4:
@@ -163,64 +165,74 @@ STAGE 4:
   brassica::ModelCullNode
   brassica::ParticleLivenessNode
   brassica::SkyViewLUTNode
-  brassica::TerrainNode
+  brassica::TerrainChunkEvictNode
   brassica::TerrainShadowNode
 STAGE 5:
   brassica::EntityNode
   brassica::ModelLiveFinalizeNode
   brassica::ParticleGridBuildNode
-  brassica::SkyBackgroundNode
+  brassica::TerrainChunkRequirementsNode
 STAGE 6:
   brassica::FoliageNode
   brassica::ModelLiveEvalNode
   brassica::ParticleBehaviorNode
+  brassica::TerrainChunkAllocNode
 STAGE 7:
-  brassica::GroundDebrisNode
+  brassica::TerrainBiomeNode
+  brassica::TerrainChunkGenerateNode
+STAGE 8:
+  brassica::CloudShadowGenNode
   brassica::LightningAgeNode
 STAGE 8:
   brassica::ClusterLightAssignmentNode
   brassica::ModelRenderNode
   brassica::VolumetricFroxelGenNode
-STAGE 9:
+STAGE 10:
+  brassica::FoliageNode
+STAGE 11:
+  brassica::FoliageArchetypeRenderNode
+STAGE 12:
+  brassica::GltfRenderNode
+STAGE 13:
+  brassica::TerrainChunkRenderNode
+STAGE 14:
   brassica::CloudRenderNode
   brassica::GTAONode
-STAGE 10:
+STAGE 15:
   brassica::CloudTemporalNode
   brassica::DeferredNode
-STAGE 11:
-  brassica::UnderwaterParticleRenderNode
-STAGE 12:
-  brassica::LightningRenderNode
-STAGE 13:
-  brassica::WaterNode
-STAGE 14:
-  brassica::AboveWaterParticleRenderNode
-STAGE 15:
-  brassica::CirrusNode
 STAGE 16:
-  brassica::CloudCompositeNode
+  brassica::UnderwaterParticleRenderNode
 STAGE 17:
-  brassica::HiZDownsampleNode
-  brassica::VolumetricRenderNode
+  brassica::LightningRenderNode
 STAGE 18:
-  brassica::ShadingRateComputeNode
-  brassica::TonemapComputeNode
+  brassica::WaterNode
 STAGE 19:
-  brassica::TonemapNode
+  brassica::AboveWaterParticleRenderNode
 STAGE 20:
+  brassica::CirrusNode
+  brassica::HiZDownsampleNode
+STAGE 21:
+  brassica::CloudCompositeNode
+STAGE 22:
+  brassica::VolumetricRenderNode
+STAGE 23:
+  brassica::TonemapComputeNode
+STAGE 24:
+  brassica::TonemapNode
+STAGE 25:
   brassica::ImGuiNode
 MULTI-WRITER KEYS:
   brassica::AboveWaterParticleIndirectBuffer: brassica::ParticleLivenessNode, brassica::ParticleResetNode
   brassica::AutoExposureBuffer: brassica::graph::Import<brassica::AutoExposureBuffer>, brassica::TonemapComputeNode
   brassica::CloudDetailVolume: brassica::CloudVolumeDownsampleNode, brassica::CloudVolumeGenNode
   brassica::ClusteredLighting: brassica::graph::Import<brassica::ClusteredLighting>, brassica::ClusterLightAssignmentNode
-  brassica::DecorTLAS: brassica::graph::Import<brassica::DecorTLAS>, brassica::DecorTlasNode
-  brassica::GBufferAlbedo: brassica::EntityNode, brassica::FoliageNode, brassica::ModelRenderNode, brassica::TerrainNode, brassica::GroundDebrisNode
-  brassica::GBufferDepth: brassica::CloudCompositeNode, brassica::EntityNode, brassica::FoliageNode, brassica::ModelRenderNode, brassica::AboveWaterParticleRenderNode, brassica::UnderwaterParticleRenderNode, brassica::TerrainNode, brassica::GroundDebrisNode
-  brassica::GBufferMaterial: brassica::EntityNode, brassica::ModelRenderNode, brassica::TerrainNode, brassica::GroundDebrisNode
-  brassica::GBufferNormal: brassica::EntityNode, brassica::FoliageNode, brassica::ModelRenderNode, brassica::TerrainNode, brassica::GroundDebrisNode
-  brassica::GBufferPosition: brassica::EntityNode, brassica::FoliageNode, brassica::ModelRenderNode, brassica::TerrainNode, brassica::GroundDebrisNode
-  brassica::GpuLightsBuffer: brassica::GpuLightsResetNode, brassica::LightningAgeNode, brassica::ParticleBehaviorNode
+  brassica::FoliageIndirectArgsBuffer: brassica::FoliageIndirectResetNode, brassica::FoliageNode
+  brassica::GBufferAlbedo: brassica::EntityNode, brassica::FoliageArchetypeRenderNode, brassica::FoliageNode, brassica::GltfRenderNode, brassica::TerrainChunkRenderNode, brassica::TerrainNode
+  brassica::GBufferDepth: brassica::EntityNode, brassica::FoliageArchetypeRenderNode, brassica::FoliageNode, brassica::GltfRenderNode, brassica::AboveWaterParticleRenderNode, brassica::UnderwaterParticleRenderNode, brassica::TerrainChunkRenderNode, brassica::TerrainNode
+  brassica::GBufferMaterial: brassica::EntityNode, brassica::GltfRenderNode, brassica::TerrainChunkRenderNode, brassica::TerrainNode
+  brassica::GBufferNormal: brassica::EntityNode, brassica::FoliageArchetypeRenderNode, brassica::FoliageNode, brassica::GltfRenderNode, brassica::TerrainChunkRenderNode, brassica::TerrainNode
+  brassica::GBufferPosition: brassica::EntityNode, brassica::FoliageArchetypeRenderNode, brassica::FoliageNode, brassica::GltfRenderNode, brassica::TerrainChunkRenderNode, brassica::TerrainNode
   brassica::HdrColor: brassica::CirrusNode, brassica::CloudCompositeNode, brassica::DeferredNode, brassica::LightningRenderNode, brassica::AboveWaterParticleRenderNode, brassica::UnderwaterParticleRenderNode, brassica::VolumetricRenderNode, brassica::WaterNode
   brassica::LightningStrikePool: brassica::TerrainBiomeNode, brassica::LightningAgeNode
   brassica::ModelIndirectArgsBuffer: brassica::ModelCullResetNode, brassica::ModelCullNode
@@ -229,7 +241,13 @@ MULTI-WRITER KEYS:
   brassica::ParticleBuffer: brassica::ParticleBehaviorNode, brassica::ParticleLivenessNode
   brassica::ParticleGridHeadsBuffer: brassica::ParticleGridBuildNode, brassica::ParticleResetNode
   brassica::Swapchain: brassica::graph::Import<brassica::Swapchain>, brassica::ImGuiNode, brassica::TonemapNode
+  brassica::TerrainChunkLodBuffer: brassica::TerrainChunkResetNode, brassica::TerrainChunkLODNode
+  brassica::TerrainChunkRequirementsBuffer: brassica::TerrainChunkResetNode, brassica::TerrainChunkRequirementsNode
+  brassica::TerrainChunkVertexBuffer: brassica::TerrainChunkResetNode, brassica::TerrainChunkGenerateNode
+  brassica::TerrainIndirectionBuffer: brassica::TerrainChunkResetNode, brassica::TerrainChunkEvictNode, brassica::TerrainChunkAllocNode
   brassica::TerrainMinMaxTexture: brassica::TerrainGenNode, brassica::TerrainMinMaxDownsampleNode
+  brassica::TerrainPageTableBuffer: brassica::TerrainChunkResetNode, brassica::TerrainChunkEvictNode, brassica::TerrainChunkAllocNode
+  brassica::TerrainTLAS: brassica::graph::Import<brassica::TerrainTLAS>, brassica::TerrainGenNode
   brassica::UnderwaterParticleIndirectBuffer: brassica::ParticleLivenessNode, brassica::ParticleResetNode
 )FIXTURE";
 
