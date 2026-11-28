@@ -4,6 +4,7 @@
 #include "terrain.glsl"
 #include "helpers/wind.glsl"
 #include "lygia/generative/psrdnoise.glsl"
+#include "lygia/color/space.glsl"
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
@@ -328,7 +329,7 @@ void main() {
 	// finalAlbedo = getLocalWind(worldPos, uTimeMs);
 	// roughness *= 1.0+dot(N, getLocalWind(worldPos, uTimeMs));
 
-	float windFade = 1.0 - smoothstep(5000, 10000, effDist);
+	float windFade = 1.0 - smoothstep(50000, 100000, effDist);
 	if (windFade > 0.0) {
 		vec3 wind = getLocalWind(worldPos, uTimeMs);
 
@@ -342,16 +343,43 @@ void main() {
 	// 	finalAlbedo *= 1.0 + 0.15 * lean;
 
 		// finalAlbedo = wind;
-		if (length(wind) > 0.0) {
+		// if (length(wind) > 0.0) {
 			vec3 windGrad3D;
-			vec2 windValPhase = phasorNoise3DGrad(worldPos*0.0001, smoothstep(1, 10.0, 10*length(wind)), wind, N, 0.10, 0.0001*uTime, windGrad3D);
-			float windVal = windValPhase.x / max(length(windValPhase), 0.0001);
+			// vec2 windValPhase = phasorNoise3DGrad(worldPos, 1.0, wind, T, 0.0, 20.0*uTime, windGrad3D);
+			// float windVal = length(windValPhase);//.x;// / max(length(windValPhase), 0.0001);
+			// float windVal = 10.0;//0.5+0.5*sin(exp(-0.1*length(windValPhase)));
+			float windVal = length(wind);
+			// finalAlbedo = oklab2rgb(vec4(wind, 1.0)).rgb;
 			// finalAlbedo = windVal * wind;
+			// roughness = 1.0;
+			// N = vec3(0,1,0);
+
 			finalAlbedo *= 1.0 + (0.15 * clamp(windVal,0,1))*windFade;
 			roughness *= 1.0 - (0.15 * windVal)*windFade;
-			// finalAlbedo = windVal * wind;
-		}
+		// }
 	}
+
+
+	// float windFade = 1.0 - smoothstep(5000.0, 10000.0, effDist);
+	// if (windFade > 0.0 && grassW > 0.01) {
+	// 	WindSample wind = sampleWindField(worldPos, uTimeMs);
+
+	// 	// Forward-leaning gust wave [0..1] gated by catspaw patch strength
+	// 	float ripple = 0.5 + 0.5 * sin(wind.phase);
+	// 	float gustLean = clamp(ripple * wind.strength, 0.0, 1.5) * grassW * windFade;
+
+	// 	// Project wind onto surface tangent plane and tilt normal to catch directional sheen
+	// 	vec3 windTangent = wind.direction - N * dot(wind.direction, N);
+	// 	if (length(windTangent) > 1e-4) {
+	// 		windTangent = normalize(windTangent);
+	// 		N = normalize(N + windTangent * (0.22 * gustLean));
+	// 	}
+
+	// 	finalAlbedo *= 1.0 + 0.914 * gustLean;
+	// 	roughness = clamp(roughness - 0.12 * gustLean, 0.20, 0.98);
+	// }
+
+
 	outPosition = vec4(inPosition, 0.0);
 	outNormal   = vec4(normalize(N), 1.0);
 	outAlbedo   = vec4(finalAlbedo, inAlbedo.a > 0.0 ? inAlbedo.a : 1.0);

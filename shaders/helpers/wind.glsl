@@ -111,17 +111,81 @@ float Gust(vec3 worldPos, vec2 windDir, uint timeMs) {
 	return 0.5 + 0.25 * (w1 + w2);
 }
 
+vec3 trigNoiseGrad(vec3 p, out mat3 grad) {
+    vec3 s = sin(p);
+    vec3 c = cos(p.yzx);
+    vec3 v = cross(s, c);
+
+    vec3 col0 = vec3(-s.y * s.x, -cos(2.0 * p.x),  c.z * c.y);
+    vec3 col1 = vec3( c.z * c.x, -s.z * s.y,      -cos(2.0 * p.y));
+    vec3 col2 = vec3(-cos(2.0 * p.z), c.y * c.x,  -s.x * s.z);
+    grad = mat3(col0, col1, col2);
+
+    return v;
+}
+
+vec3 trigNoiseFbmGrad(vec3 p, float time, out mat3 grad) {
+    const mat3 rot = mat3(
+         0.00,  0.80,  0.60,
+        -0.80,  0.36, -0.48,
+        -0.60, -0.48,  0.64
+    );
+
+    mat3 g0, g1;
+    vec3 p0 = p + vec3(0.0, time, 0.0);
+    vec3 n0 = trigNoiseGrad(p0, g0);
+
+    mat3 m1 = rot * 2.03;
+    vec3 p1 = m1 * p + vec3(17.3, -time * 1.3, 9.1);
+    vec3 n1 = trigNoiseGrad(p1, g1);
+
+    grad = 0.65 * g0 + 0.35 * (g1 * m1);
+    return 0.65 * n0 + 0.35 * n1;
+}
+
+
+struct WindSample {
+	vec3  direction; // Unit horizontal wind direction in world XZ
+	float strength;  // Local gust envelope / wind intensity [0..1+]
+	float phase;     // Advecting ripple phase in radians [0, TAU)
+};
+
 vec3 getLocalWind(vec3 worldPos, uint timeMs) {
+	float timeSec = float(timeMs % 3600000u) * 0.001;
 	// return vec3(10*(0.5+0.5*sin(0.1*timeMs)),0,0);
-	vec3 prevailing = (dot_noise_fbm(0.001*worldPos, 3, 0.0004*timeMs))*getPrevailingWind3(worldPos);
-	vec3 T = cross(prevailing, vec3(0,1,0));
-	worldPos *= 0.0001*normalize(T);
-	vec2 dir2D      = length(prevailing.xz) > 1e-4 ? normalize(prevailing.xz) : vec2(1.0, 0.0);
-	float gust      = Gust(worldPos, dir2D, int(1*timeMs));
+	vec3 base = getPrevailingWind3(worldPos);
+	vec3 dgrad;
+	float amp = (0.5+0.5*dot_noise_fbm(0.05*worldPos, 4, 0.5*timeSec, dgrad));
+	float mask = smoothstep(0.75, 1, amp+dot_noise_fbm(0.0025*cross(vec3(0,1,0), base)*(worldPos+dgrad), 2, 0.5*timeSec));
+	vec3 prevailing = amp*base*mask;
+	// vec3 prevailing = getPrevailingWind3(worldPos);
+	// vec3 T = cross(prevailing, vec3(0,1,0));
+	// worldPos *= 0.1*normalize(T);
+	// vec2 baseDir      = length(prevailing.xz) > 1e-4 ? normalize(prevailing.xz) : vec2(1.0, 0.0);
+	vec2 baseDir      = normalize(prevailing.xz);
 
+	// 1. Mesoscale direction meander (~250 m scale, +/- ~20 degrees)
 	mat3 grad;
-	vec3 local = cross_noise_fbm(0.1 * worldPos, 2, 0.00001 * float(timeMs), grad);
-	vec3 curl  = get_curl(grad);
+	// vec3 meanderNoise =
+	cross_noise_fbm((vec3(worldPos.x, 0.0, worldPos.z)+dgrad)*0.5, 1, timeSec, grad);
+	vec3 meanderNoise = get_curl(grad);
+	float angleOffset = meanderNoise.x * 0.35;
+	float ca = cos(angleOffset);
+	float sa = sin(angleOffset);
+	vec2 dir2D = vec2(ca * baseDir.x - sa * baseDir.y, sa * baseDir.x + ca * baseDir.y);
 
-	return prevailing + (0.5 * local + mix(local, curl, 0.125*gust));
+
+	// float gust      = Gust(worldPos, dir2D, int(1*timeMs));
+	// mat3 grad;
+	// vec3 local = cross_noise_fbm(0.1 * worldPos, 2, timeSec, grad);
+	// vec3 curl  = get_curl(grad);
+	vec3 dir = vec3(dir2D.x, 0.0, dir2D.y);
+	vec3 windGrad3D;
+	vec2 windValPhase = phasorNoise3DGrad(worldPos*0.001, 1.0, dir, normalize(prevailing), 0.0, 0.1*timeSec, windGrad3D);
+
+	// float mag = length(baseDir);
+	float mag = length(dir);
+	// float mask = smoothstep(0.0, 2*length(baseDir), length(dir));
+	return dir *(0.5+0.5+sin(exp(-0.001*length(windValPhase))));// * mix(1.0, 0.5+0.5*sin(mask+exp(-mag*uTime)), mask);
+	// return prevailing + (0.5 * local + mix(local, curl, 0.125*gust));
 }
