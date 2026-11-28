@@ -155,19 +155,22 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 	// return vec3(10*(0.5+0.5*sin(0.1*timeMs)),0,0);
 	vec3 base = getPrevailingWind3(worldPos);
 	vec3 dgrad;
-	float amp = (0.5+0.5*dot_noise_fbm(0.05*worldPos, 4, 0.5*timeSec, dgrad));
-	float mask = smoothstep(0.75, 1, amp+dot_noise_fbm(0.0025*cross(vec3(0,1,0), base)*(worldPos+dgrad), 2, 0.5*timeSec));
+	float amp = (0.5+0.5*dot_noise_fbm(0.015*worldPos, 2, 0.25*timeSec, dgrad));
+	float mask = smoothstep(0.75, 1, amp+dot_noise_fbm(0.00125*cross(vec3(0,1,0), base)*(worldPos+dgrad), 2, 0.25*timeSec));
+	if (amp * mask < 0.5) {
+		return 0.5*(base+0.1*dgrad)*(0.90+0.10*sin(amp+mask+timeSec));
+	}
 	vec3 prevailing = amp*base*mask;
 	// vec3 prevailing = getPrevailingWind3(worldPos);
 	// vec3 T = cross(prevailing, vec3(0,1,0));
 	// worldPos *= 0.1*normalize(T);
 	// vec2 baseDir      = length(prevailing.xz) > 1e-4 ? normalize(prevailing.xz) : vec2(1.0, 0.0);
-	vec2 baseDir      = normalize(prevailing.xz);
+	vec2 baseDir      = (prevailing.xz);
 
 	// 1. Mesoscale direction meander (~250 m scale, +/- ~20 degrees)
 	mat3 grad;
 	// vec3 meanderNoise =
-	cross_noise_fbm((vec3(worldPos.x, 0.0, worldPos.z)+dgrad)*0.5, 1, timeSec, grad);
+	cross_noise_fbm((vec3(worldPos.x, 0.0, worldPos.z)+dgrad)*0.01, 2, 0.0625*timeSec, grad);
 	vec3 meanderNoise = get_curl(grad);
 	float angleOffset = meanderNoise.x * 0.35;
 	float ca = cos(angleOffset);
@@ -181,11 +184,13 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 	// vec3 curl  = get_curl(grad);
 	vec3 dir = vec3(dir2D.x, 0.0, dir2D.y);
 	vec3 windGrad3D;
-	vec2 windValPhase = phasorNoise3DGrad(worldPos*0.001, 1.0, dir, normalize(prevailing), 0.0, 0.1*timeSec, windGrad3D);
+	vec2 windValPhase = phasorNoise3DGrad(worldPos*0.0001, 1.0, dir, (dir), 0.0, 0.01*timeSec, windGrad3D);
 
 	// float mag = length(baseDir);
 	float mag = length(dir);
 	// float mask = smoothstep(0.0, 2*length(baseDir), length(dir));
-	return dir *(0.5+0.5+sin(exp(-0.001*length(windValPhase))));// * mix(1.0, 0.5+0.5*sin(mask+exp(-mag*uTime)), mask);
+	// return vec3(pow(0.5+0.5*sin(5*exp(-5*windValPhase.x)),2));
+	// return dir *pow((0.5+0.5*sin(exp(-0.1*length(windValPhase)))), 2);// * mix(1.0, 0.5+0.5*sin(mask+exp(-mag*uTime)), mask);
+	return dir * (0.70+0.30*sin(3*exp(-5*windValPhase.y)));
 	// return prevailing + (0.5 * local + mix(local, curl, 0.125*gust));
 }

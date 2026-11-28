@@ -329,7 +329,7 @@ void main() {
 	// finalAlbedo = getLocalWind(worldPos, uTimeMs);
 	// roughness *= 1.0+dot(N, getLocalWind(worldPos, uTimeMs));
 
-	float windFade = 1.0 - smoothstep(50000, 100000, effDist);
+	float windFade = 1.0 - smoothstep(5000, 10000, effDist);
 	if (windFade > 0.0) {
 		vec3 wind = getLocalWind(worldPos, uTimeMs);
 
@@ -349,13 +349,19 @@ void main() {
 			// float windVal = length(windValPhase);//.x;// / max(length(windValPhase), 0.0001);
 			// float windVal = 10.0;//0.5+0.5*sin(exp(-0.1*length(windValPhase)));
 			float windVal = length(wind);
-			// finalAlbedo = oklab2rgb(vec4(wind, 1.0)).rgb;
+			vec3 windTangent = normalize(wind) - N * dot(normalize(wind), N);
+			float gustLean = clamp(windVal, 0.0, 1.5) * grassW * windFade;
+
+			finalAlbedo = oklab2rgb(vec4(wind, 1.0)).rgb;
 			// finalAlbedo = windVal * wind;
 			// roughness = 1.0;
 			// N = vec3(0,1,0);
 
+			if (length(windTangent) > 0.01) {
+				N = normalize(N + normalize(windTangent) * (0.22 * gustLean));
+			}
 			finalAlbedo *= 1.0 + (0.15 * clamp(windVal,0,1))*windFade;
-			roughness *= 1.0 - (0.15 * windVal)*windFade;
+			roughness = clamp(roughness - 0.12 * gustLean, 0.20, 0.98);
 		// }
 	}
 
