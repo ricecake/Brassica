@@ -71,8 +71,8 @@ namespace brassica {
 		float    bushRatio{0.10f};
 		float    treeRatio{0.10f};
 		float    baseTileSize{16.0f};
-		uint32_t maxLODs{8};
-		uint32_t tilesPerRow{16};
+		uint32_t maxLODs{12};
+		uint32_t tilesPerRow{32};
 		bool     enableOcclusionCulling{true};
 
 		auto GetReflection() {

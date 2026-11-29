@@ -205,7 +205,8 @@ namespace brassica {
 			}
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
-			uint32_t          taskGroupCount = (push.gridParams.z + 31) / 32;
+			// uint32_t          taskGroupCount = (push.gridParams.z + 31) / 32;
+			uint32_t          taskGroupCount = ((push.gridParams.z * 16u) + 31u) / 32u;
 			if (dls && dls->vkCmdDrawMeshTasksEXT) {
 				vkCmd.drawMeshTasksEXT(taskGroupCount, 1, 1, *dls);
 			}

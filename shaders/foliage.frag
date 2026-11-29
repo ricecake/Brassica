@@ -59,7 +59,11 @@ void main() {
 	// shadow and ambient entirely regardless of height -- the reported "foliage always fully lit
 	// even at ground level."
 	outPosition = vec4(relPos, 0.0);
-	outNormal = vec4(normalize(inNormal), roughness);
-	// outAlbedo = vec4(inColor.rgb*smoothstep(0, 0.05, mCell.edgeDist), inColor.a);
+	vec3 N = normalize(inNormal);
+	if (!gl_FrontFacing) {
+		// N = -N;
+	}
+	outNormal = vec4(N, roughness);
+		// outAlbedo = vec4(inColor.rgb*smoothstep(0, 0.05, mCell.edgeDist), inColor.a);
 	outAlbedo = vec4(inColor.rgb, inColor.a);
 }

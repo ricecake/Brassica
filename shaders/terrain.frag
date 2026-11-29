@@ -352,7 +352,7 @@ void main() {
 			vec3 windTangent = normalize(wind) - N * dot(normalize(wind), N);
 			float gustLean = clamp(windVal, 0.0, 1.5) * grassW * windFade;
 
-			finalAlbedo = oklab2rgb(vec4(wind, 1.0)).rgb;
+			// finalAlbedo = oklab2rgb(vec4(wind, 1.0)).rgb;
 			// finalAlbedo = windVal * wind;
 			// roughness = 1.0;
 			// N = vec3(0,1,0);

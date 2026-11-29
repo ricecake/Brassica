@@ -1,593 +1,193 @@
 #version 460
 #extension GL_EXT_mesh_shader : require
 
-layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
-layout(triangles, max_vertices = 128, max_primitives = 128) out;
+#define WORKGROUP_SIZE  64u
+#define MAX_BLADES      32u
+#define CROSS_SECTIONS  4u   // 3 segments along blade
+#define VERTS_PER_BLADE 8u   // CROSS_SECTIONS * 2
+#define PRIMS_PER_BLADE 6u   // (CROSS_SECTIONS - 1) * 2
+#define MAX_VERTS       (MAX_BLADES * VERTS_PER_BLADE)
+#define MAX_PRIMS       (MAX_BLADES * PRIMS_PER_BLADE)
+
+layout(local_size_x = WORKGROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = MAX_VERTS, max_primitives = MAX_PRIMS) out;
 
 #include "bindless.glsl"
 #include "common.glsl"
-#include "terrain.glsl"
 
-layout(push_constant) uniform FoliagePushConstants {
-	uvec4 gridParams; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
-	uint  clipmapIndex;
-	uint  minMaxIndex;
-	uint  biomeIndex; // reserved -- see FoliageNode.hpp
-	uint  weatherBiomeIndex;
-	float windTime;
-	float lodBaseRange;
-	float lodScaleFactor;
-	float baseTileSize;
-	float flowerRatio;
-	float fernRatio;
-	float rockRatio;
-	float seaweedRatio;
-	float bushRatio;
-	float treeRatio;
-	float lengthMultiplier;
-	float widthMultiplier;
-	float densityMultiplier;
-	float windMultiplier;
-	float rigidityMultiplier;
-	uint  biomeTableIndex;
-	float baseScale;
-	float waterLevel;
-	uint  terrainNumLevels;
-	uint  foliageFlags; // bit 0: terrain occlusion culling
-	uint  hizIndex; // unused here -- HiZ occlusion is task-shader-only; keeps layout matching foliage.task
-}
-params;
-
-struct FoliageTaskPayload {
-	vec2  relTileMinXZ[32];
-	float tileSize[32];
-	uint  lodLevel[32];
+struct GrassPatchPayload {
+	vec3  relPatchPos;
+	float patchRadius;
+	vec3  groundNormal;
+	float targetBlades;
+	vec3  windVec;
+	uint  patchSeed;
+	vec4  colorBottom;
+	vec4  colorTop;
+	float heightScale;
+	float widthScale;
+	float coverageWidthBoost;
+	float rigidity;
+	float fade;
+	float clumpLeanYaw;
+	float windCrest;
+	uint  _pad0;
 };
 
-taskPayloadSharedEXT FoliageTaskPayload payload;
+taskPayloadSharedEXT GrassPatchPayload patches[32];
 
-layout(location = 0) out vec3  outWorldPos[];
-layout(location = 1) out vec3  outNormal[];
-layout(location = 2) out vec2  outUV[];
-layout(location = 3) out vec4  outColor[];
+layout(location = 0) out vec3      outWorldPos[];
+layout(location = 1) out vec3      outNormal[];
+layout(location = 2) out vec2      outUV[];
+layout(location = 3) out vec4      outColor[];
 layout(location = 4) flat out uint outMaterialType[];
-layout(location = 5) out float outFade[]; // per-item LOD fade -- foliage.frag's distance/dither discard
+layout(location = 5) out float     outFade[];
 
-// One texel-row per Whittaker biome index (FoliageBiomeTableTexture, FoliageManager-owned):
-// texel 0 colorTop, 1 colorBottom, 2 (height,width,density,flowerRatio),
-// 3 (rigidity,heightVariance,widthVariance,windInfluence), 4 (colorVariability,enabled,_,_).
-vec4 fetchBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
-	return texelFetch(
-		sampler2D(uTextures2D[nonuniformEXT(biomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
-		ivec2(int(texelX), int(biomeIdx)),
-		0
-	);
+// Jahrmann & Wimmer (i3D 2017): preserves quadratic Bezier arc length under deflection
+void makePersistentLength(vec3 p0, inout vec3 p1, inout vec3 p2, float targetLen) {
+	float chordLen  = length(p2 - p0);
+	float polyLen   = length(p1 - p0) + length(p2 - p1);
+	float approxLen = (2.0 * chordLen + polyLen) * (1.0 / 3.0);
+	float scale     = targetLen / max(approxLen, 1e-5);
+	vec3  d01       = p1 - p0;
+	vec3  d12       = p2 - p1;
+	p1              = p0 + d01 * scale;
+	p2              = p1 + d12 * scale;
 }
 
-// Rodrigues' rotation formula for 3D vector rotation around arbitrary axis
-vec3 rotateVector(vec3 v, vec3 axis, float angle) {
-	if (abs(angle) < 1e-5) return v;
-	float s = sin(angle);
-	float c = cos(angle);
-	return v * c + cross(axis, v) * s + axis * dot(axis, v) * (1.0 - c);
+vec3 evalBezier(vec3 p0, vec3 p1, vec3 p2, float t) {
+	vec3 a = mix(p0, p1, t);
+	vec3 b = mix(p1, p2, t);
+	return mix(a, b, t);
 }
 
-// Ported from boidish's getWindDeflectionAngleAndAxis: bends a blade like a rigid rod pivoting
-// at its base (rotation) instead of shearing its cross-sections sideways by a fixed offset
-// (the old `+ sway * t*t` approach), so it keeps its real length under wind instead of
-// stretching. windMag/windDir come from this clump's already-computed scalar sway (Brassica has
-// no wind-field texture to sample a real per-blade wind vector from, unlike boidish); rigidity
-// resists weak wind entirely (threshold) and soft-clamps strong wind (tanh) instead of letting
-// it swing without bound. Per-blade tilt/sway variety (itemSeed-driven, matching boidish's own
-// windHash(seed+8888u)/windHash(seed+4321u) pattern) keeps blades from all swaying in lockstep.
-vec3 bendBladeVertex(vec3 initialRelativePos, float v, float windMag, vec3 windDir, float rigidity, uint itemSeed) {
-	float clampedRigidity = clamp(rigidity, 0.0, 0.99);
-	const float maxDeflection = 1.3;
-	float windThreshold = clampedRigidity * 2.0;
-	float effectiveWindStrength = max(0.0, windMag - windThreshold);
-	float resistedWindStrength = maxDeflection * tanh(effectiveWindStrength * 0.15 / maxDeflection);
-
-	float bendFactor = 1.0 - clampedRigidity;
-	float windBendAngle = bendFactor * resistedWindStrength * pow(v, 1.2) * smoothstep(0.05, 1.0, v);
-
-	float tiltFactor = (pcg_hash(itemSeed + 8888u) * 2.0 - 1.0) * 0.15;
-	float tiltAngle = tiltFactor * v;
-	float randomSway = (pcg_hash(itemSeed + 4321u) * 2.0 - 1.0) * 0.05 * v * v;
-
-	vec3 combinedDeflection = vec3(randomSway, 0.0, tiltAngle) + windDir * windBendAngle;
-	float totalBendAngle = length(combinedDeflection);
-	if (totalBendAngle <= 0.0001) {
-		return initialRelativePos;
-	}
-	vec3 rotationAxis = normalize(cross(vec3(0.0, 1.0, 0.0), normalize(combinedDeflection)));
-	return rotateVector(initialRelativePos, rotationAxis, totalBendAngle);
+vec3 evalBezierDerivative(vec3 p0, vec3 p1, vec3 p2, float t) {
+	return 2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1);
 }
 
-void emitBladeItem(
-	vec3  basePos,
-	float heightScale,
-	float widthScale,
-	uint  foliageType, // 0 Grass, 4 Seaweed
-	float angle,
-	float distToCam,
-	vec3  sway,
-	float windTimeB,
-	vec2  itemWorldXZ,
-	uint  itemSeed,
-	vec3  terrainNormal,
-	vec4  bColorTop,
-	vec4  bColorBottom,
-	float colorVariability,
-	float rigidity,
-	float fade,
-	inout uint vCount,
-	inout uint pCount
+void buildBlade(
+	GrassPatchPayload patchData,
+	vec3              tangent,
+	vec3              bitangent,
+	uint              bladeId,
+	float             lodFracScale,
+	out vec3          p0,
+	out vec3          p1,
+	out vec3          p2,
+	out vec3          sideVec,
+	out float         baseWidth,
+	out vec4          tipColor
 ) {
-	float height = (0.8 + pcg_hash(itemSeed + 2u) * 0.6) * heightScale * params.lengthMultiplier;
-	float width = (0.08 + pcg_hash(itemSeed + 3u) * 0.04) * widthScale * params.widthMultiplier;
-	if (foliageType == 4u) {
-		height *= 2.2;
-		width *= 1.5;
-	}
-	// Boidish-style distance width boost: without it, a blade thin enough to look right up
-	// close shrinks under a pixel and shimmers/vanishes at range long before its LOD ring fade
-	// would otherwise hide it.
-	width *= 1.0 + 2.0 * smoothstep(64.0, 128.0, distToCam);
+	uint seed = patchData.patchSeed ^ (bladeId * 747796405u + 2891336453u);
 
-	// windMag/windDir: this clump's scalar sway reinterpreted as a 2D wind vector (Brassica has
-	// no wind-field texture to sample a real one from, unlike boidish's getWindAtPosition).
-	float windMag = length(sway.xz);
-	vec3  windDir = (windMag > 0.001) ? normalize(vec3(sway.x, 0.0, sway.z)) : vec3(1.0, 0.0, 0.0);
+	// 1. Uniform area disk scatter projected onto the terrain tangent plane
+	float alpha      = pcg_hash(seed + 1u) * TAU;
+	float r          = patchData.patchRadius * sqrt(pcg_hash(seed + 2u));
+	vec2  diskOffset = vec2(cos(alpha), sin(alpha)) * r;
+	p0               = patchData.relPatchPos + tangent * diskOffset.x + bitangent * diskOffset.y;
 
-	vec4 bottomColor = bColorBottom;
-	vec4 topColor = bColorTop;
-	if (foliageType == 4u) {
-		bottomColor = vec4(0.05, 0.25, 0.15, 1.0);
-		topColor = vec4(0.10, 0.50, 0.28, 1.0);
-	}
-	vec3 colorJitter =
-		(vec3(pcg_hash(itemSeed + 5u), pcg_hash(itemSeed + 6u), pcg_hash(itemSeed + 7u)) * 2.0 - 1.0) *
-		colorVariability;
-	topColor.rgb = clamp(topColor.rgb + colorJitter, 0.0, 1.0);
+	// 2. Clump-coherent blade yaw: fans outward from clump center + subtle per-blade jitter
+	float radialFan  = mix(patchData.clumpLeanYaw, alpha, 0.55);
+	float beta       = radialFan + (pcg_hash(seed + 3u) * 2.0 - 1.0) * 0.55;
+	vec3  bladeDir   = tangent * cos(beta) + bitangent * sin(beta);
+	sideVec          = normalize(cross(patchData.groundNormal, bladeDir));
 
-	vec3  viewDirHoriz = normalize(vec3(basePos.x, 0.0, basePos.z) + vec3(1e-4, 0.0, 1e-4));
-	vec3  camRightHoriz = vec3(-viewDirHoriz.z, 0.0, viewDirHoriz.x);
-	vec3  bladeDir = vec3(cos(angle), 0.0, sin(angle));
-	vec3  fixedSide = vec3(-bladeDir.z, 0.0, bladeDir.x);
-	// Boidish billboard floor: never less than 75% camera-facing, even right up close -- a purely
-	// fixed-orientation blade can go edge-on (and visually vanish) whenever the camera direction
-	// happens to line up with it, which clamp(dist/40,0,1)'s 0%-at-distance-0 floor allowed.
-	float facingBlend = max(0.75, smoothstep(5.5, 50.0, distToCam));
-	vec3  sideAxis = normalize(mix(fixedSide, camRightHoriz, facingBlend));
-	float taperExp = (foliageType == 4u) ? 1.5 : 2.0;
+	// 3. Tight secondary per-blade variation (primary variation is clump-level in task shader)
+	float height     = (0.85 + pcg_hash(seed + 4u) * 0.30) * patchData.heightScale * lodFracScale;
+	baseWidth        = (0.55 + pcg_hash(seed + 5u) * 0.25) * patchData.widthScale * lodFracScale * patchData.coverageWidthBoost;
 
-	uint vBase = vCount;
-	// 5 segments along blade (6 cross-sections = 12 vertices, 10 triangles)
-	const float crossV[6] = float[6](0.0, 0.2, 0.4, 0.6, 0.8, 1.0);
-	for (uint s = 0u; s < 6u; ++s) {
-		float t = crossV[s];
-		float halfW = width * (1.0 - pow(t, taperExp)) * 0.5;
-		vec3  bentOffset = bendBladeVertex(vec3(0.0, height * t, 0.0), t, windMag, windDir, rigidity, itemSeed);
-		vec3  centerAtT = basePos + bentOffset;
-		vec3  left = centerAtT - sideAxis * halfW;
-		vec3  right = centerAtT + sideAxis * halfW;
-		vec4  col = mix(bottomColor, topColor, t);
+	// 4. Smooth progressive Bezier arc (avoids the 90-degree P1 elbow kink at the tip)
+	vec3  up          = normalize(mix(vec3(0.0, 1.0, 0.0), patchData.groundNormal, 0.65));
+	vec3  tangentWind = patchData.windVec - up * dot(patchData.windVec, up);
+	float flutter     = 0.90 + 0.20 * pcg_hash(seed + 6u);
+	float windResp    = (1.0 - patchData.rigidity) * flutter;
 
-		vec3 viewLeft = mat3(uViewMatrix) * left;
-		gl_MeshVerticesEXT[vBase + s * 2u].gl_Position = uProjMatrix * vec4(viewLeft, 1.0);
-		outWorldPos[vBase + s * 2u] = left + uCameraPosition.xyz;
-		outNormal[vBase + s * 2u] = terrainNormal;
-		outUV[vBase + s * 2u] = vec2(0.0, t);
-		outColor[vBase + s * 2u] = col;
-		outMaterialType[vBase + s * 2u] = foliageType;
-		outFade[vBase + s * 2u] = fade;
+	vec3  totalBend   = bladeDir * (height * 0.32) + tangentWind * windResp;
+	p1                = p0 + up * (height * 0.55) + totalBend * 0.25;
+	p2                = p0 + up * height + totalBend;
 
-		vec3 viewRight = mat3(uViewMatrix) * right;
-		gl_MeshVerticesEXT[vBase + s * 2u + 1u].gl_Position = uProjMatrix * vec4(viewRight, 1.0);
-		outWorldPos[vBase + s * 2u + 1u] = right + uCameraPosition.xyz;
-		outNormal[vBase + s * 2u + 1u] = terrainNormal;
-		outUV[vBase + s * 2u + 1u] = vec2(1.0, t);
-		outColor[vBase + s * 2u + 1u] = col;
-		outMaterialType[vBase + s * 2u + 1u] = foliageType;
-		outFade[vBase + s * 2u + 1u] = fade;
-	}
+	makePersistentLength(p0, p1, p2, height);
 
-	uint pBase = pCount;
-	for (uint s = 0u; s < 5u; ++s) {
-		uint i0 = vBase + s * 2u;
-		gl_PrimitiveTriangleIndicesEXT[pBase + s * 2u] = uvec3(i0, i0 + 1u, i0 + 2u);
-		gl_PrimitiveTriangleIndicesEXT[pBase + s * 2u + 1u] = uvec3(i0 + 1u, i0 + 3u, i0 + 2u);
-	}
-
-	vCount += 12u;
-	pCount += 10u;
-}
-
-void emitFlowerItem(
-	vec3  basePos,
-	float heightScale,
-	float widthScale,
-	float angle,
-	vec3  sway,
-	uint  itemSeed,
-	vec3  terrainNormal,
-	vec4  bColorBottom,
-	float fade,
-	inout uint vCount,
-	inout uint pCount
-) {
-	float height = (0.6 + pcg_hash(itemSeed + 2u) * 0.4) * heightScale * params.lengthMultiplier * 1.2;
-	// Widened from the original (0.05 + hash*0.03) -- the head profile below sizes itself off
-	// `height`, not `width`, so this only thickens the stem.
-	float width = (0.09 + pcg_hash(itemSeed + 3u) * 0.05) * widthScale * params.widthMultiplier;
-
-	vec3 fwdDir = vec3(cos(angle), 0.0, sin(angle));
-	vec3 sideDir = vec3(-fwdDir.z, 0.0, fwdDir.x) * width * 0.5;
-
-	uint vBase = vCount;
-	// Stem: 3 segments (4 cross-sections = 8 vertices, 6 triangles)
-	const float stemV[4] = float[4](0.0, 0.3, 0.6, 0.85);
-	for (uint s = 0u; s < 4u; ++s) {
-		float t = stemV[s];
-		vec3  stemCenter = basePos + vec3(0.0, height * t, 0.0) + sway * (t * t);
-		vec3  left = stemCenter - sideDir * (1.0 - t * 0.3);
-		vec3  right = stemCenter + sideDir * (1.0 - t * 0.3);
-
-		vec3 viewL = mat3(uViewMatrix) * left;
-		gl_MeshVerticesEXT[vBase + s * 2u].gl_Position = uProjMatrix * vec4(viewL, 1.0);
-		outWorldPos[vBase + s * 2u] = left + uCameraPosition.xyz;
-		outNormal[vBase + s * 2u] = terrainNormal;
-		outUV[vBase + s * 2u] = vec2(0.0, t);
-		outColor[vBase + s * 2u] = bColorBottom;
-		outMaterialType[vBase + s * 2u] = 2u;
-		outFade[vBase + s * 2u] = fade;
-
-		vec3 viewR = mat3(uViewMatrix) * right;
-		gl_MeshVerticesEXT[vBase + s * 2u + 1u].gl_Position = uProjMatrix * vec4(viewR, 1.0);
-		outWorldPos[vBase + s * 2u + 1u] = right + uCameraPosition.xyz;
-		outNormal[vBase + s * 2u + 1u] = terrainNormal;
-		outUV[vBase + s * 2u + 1u] = vec2(1.0, t);
-		outColor[vBase + s * 2u + 1u] = bColorBottom;
-		outMaterialType[vBase + s * 2u + 1u] = 2u;
-		outFade[vBase + s * 2u + 1u] = fade;
-	}
-
-	for (uint s = 0u; s < 3u; ++s) {
-		uint i0 = vBase + s * 2u;
-		gl_PrimitiveTriangleIndicesEXT[pCount + s * 2u] = uvec3(i0, i0 + 1u, i0 + 2u);
-		gl_PrimitiveTriangleIndicesEXT[pCount + s * 2u + 1u] = uvec3(i0 + 1u, i0 + 3u, i0 + 2u);
-	}
-	pCount += 6u;
-
-	// Boidish Flower Head Profile: 4 profile styles (Diamond, Bell, Star, Heart)
-	uint  headProfile = uint(pcg_hash(itemSeed + 8u) * 4.0) & 3u;
-	float headSize = height * 0.45;
-	vec3  tipCenter = basePos + vec3(0.0, height, 0.0) + sway;
-
-	float hue = pcg_hash(itemSeed + 9u);
-	vec4  petalColor;
-	if (hue < 0.25) {
-		petalColor = vec4(0.98, 0.85, 0.15, 1.0); // Sunflower Yellow
-	} else if (hue < 0.50) {
-		petalColor = vec4(0.95, 0.25, 0.55, 1.0); // Vivid Pink
-	} else if (hue < 0.75) {
-		petalColor = vec4(0.55, 0.30, 0.90, 1.0); // Deep Lavender
-	} else {
-		petalColor = vec4(0.95, 0.95, 0.98, 1.0); // Porcelain White
-	}
-	vec4 centerColor = vec4(0.98, 0.80, 0.20, 1.0); // Golden center disk
-
-	// Center disk vertex
-	uint vHeadCenter = vBase + 8u;
-	vec3 viewC = mat3(uViewMatrix) * tipCenter;
-	gl_MeshVerticesEXT[vHeadCenter].gl_Position = uProjMatrix * vec4(viewC, 1.0);
-	outWorldPos[vHeadCenter] = tipCenter + uCameraPosition.xyz;
-	outNormal[vHeadCenter] = vec3(0.0, 1.0, 0.0);
-	outUV[vHeadCenter] = vec2(0.5, 0.5);
-	outColor[vHeadCenter] = centerColor;
-	outMaterialType[vHeadCenter] = 2u;
-	outFade[vHeadCenter] = fade;
-
-	// 8 radial petal vertices around flower head
-	uint vPetalBase = vBase + 9u;
-	for (uint i = 0u; i < 8u; ++i) {
-		float pAngle = float(i) * (TAU / 8.0);
-		float radProfile = 1.0;
-		float dropY = 0.0;
-
-		if (headProfile == 0u) { // Diamond
-			radProfile = (i % 2u == 0u) ? 1.0 : 0.5;
-		} else if (headProfile == 1u) { // Bell
-			radProfile = 0.85;
-			dropY = -headSize * 0.35;
-		} else if (headProfile == 2u) { // Star
-			radProfile = (i % 2u == 0u) ? 1.1 : 0.35;
-		} else { // Heart / Wide
-			radProfile = 0.6 + 0.5 * sin(pAngle * 2.0);
-		}
-
-		vec3 pOffset = vec3(cos(pAngle) * radProfile, dropY / headSize, sin(pAngle) * radProfile) * headSize;
-		vec3 pPos = tipCenter + pOffset;
-
-		vec3 viewP = mat3(uViewMatrix) * pPos;
-		gl_MeshVerticesEXT[vPetalBase + i].gl_Position = uProjMatrix * vec4(viewP, 1.0);
-		outWorldPos[vPetalBase + i] = pPos + uCameraPosition.xyz;
-		outNormal[vPetalBase + i] = normalize(vec3(cos(pAngle), 0.5, sin(pAngle)));
-		outUV[vPetalBase + i] = vec2(0.5) + vec2(cos(pAngle), sin(pAngle)) * 0.5;
-		outColor[vPetalBase + i] = petalColor;
-		outMaterialType[vPetalBase + i] = 2u;
-		outFade[vPetalBase + i] = fade;
-
-		uint pIdx = pCount + i;
-		uint nextI = (i + 1u) % 8u;
-		gl_PrimitiveTriangleIndicesEXT[pIdx] = uvec3(vHeadCenter, vPetalBase + i, vPetalBase + nextI);
-	}
-
-	vCount += 17u;
-	pCount += 8u;
-}
-
-void emitFernItem(
-	vec3  basePos,
-	float heightScale,
-	float widthScale,
-	float angle,
-	vec3  sway,
-	uint  itemSeed,
-	vec3  terrainNormal,
-	vec4  bColorTop,
-	vec4  bColorBottom,
-	float fade,
-	inout uint vCount,
-	inout uint pCount
-) {
-	float height = (1.0 + pcg_hash(itemSeed + 2u) * 0.5) * heightScale * params.lengthMultiplier * 1.3;
-	float width = (0.10 + pcg_hash(itemSeed + 3u) * 0.05) * widthScale * params.widthMultiplier * 1.8;
-
-	vec4 fernBottom = mix(vec4(0.03, 0.18, 0.05, 1.0), bColorBottom, 0.35);
-	vec4 fernTop = mix(vec4(0.12, 0.58, 0.14, 1.0), bColorTop, 0.35);
-
-	uint vBase = vCount;
-	uint pBase = pCount;
-
-	// Boidish 6-frond fern rosette structure
-	const float crossV[5] = float[5](0.0, 0.25, 0.50, 0.75, 1.0);
-
-	for (uint f = 0u; f < 6u; ++f) {
-		float frondYaw = angle + float(f) * (TAU / 6.0) + (pcg_hash(itemSeed + 20u + f) * 0.25 - 0.125);
-		vec3  forward = vec3(sin(frondYaw), 0.0, cos(frondYaw));
-		vec3  right = vec3(cos(frondYaw), 0.0, -sin(frondYaw));
-
-		float frondLen = height * (0.75 + pcg_hash(itemSeed + 30u + f) * 0.35);
-		float heightScaleF = frondLen * 0.45;
-
-		uint fVertBase = vBase + f * 10u;
-		for (uint s = 0u; s < 5u; ++s) {
-			float v = crossV[s];
-
-			// Boidish frond width profile: thin base, swells at 30% length, tapers to point
-			float widthProfile = smoothstep(0.0, 0.3, v) * (1.0 - v);
-			float halfW = width * 1.8 * widthProfile;
-
-			// Boidish arching equation
-			float x_fwd = v * frondLen;
-			float y_up = heightScaleF * (sin(v * 2.0) - 0.3 * v * v);
-
-			vec3 unbentPos = basePos + forward * x_fwd + vec3(0.0, y_up, 0.0) + sway * (v * v);
-
-			// Wind deflection rotation
-			float windBendAngle = sway.x * 0.6 * pow(v, 1.2);
-			vec3  relPos = unbentPos - basePos;
-			vec3  bentRelPos = rotateVector(relPos, right, windBendAngle);
-			vec3  frondPos = basePos + bentRelPos;
-
-			// Frond tangent and normal calculation
-			vec3 tangent = normalize(forward * frondLen + vec3(0.0, heightScaleF * (2.0 * cos(v * 2.0) - 0.6 * v), 0.0));
-			vec3 norm = normalize(cross(tangent, right));
-			if (norm.y < 0.0) norm = -norm;
-			norm = rotateVector(norm, right, windBendAngle);
-
-			vec3  leftPt = frondPos - right * halfW;
-			vec3  rightPt = frondPos + right * halfW;
-			vec4  col = mix(fernBottom, fernTop, v);
-
-			uint li = fVertBase + s * 2u;
-			vec3 viewL = mat3(uViewMatrix) * leftPt;
-			gl_MeshVerticesEXT[li].gl_Position = uProjMatrix * vec4(viewL, 1.0);
-			outWorldPos[li] = leftPt + uCameraPosition.xyz;
-			outNormal[li] = norm;
-			outUV[li] = vec2(0.0, v);
-			outColor[li] = col;
-			outMaterialType[li] = 1u;
-			outFade[li] = fade;
-
-			uint ri = li + 1u;
-			vec3 viewR = mat3(uViewMatrix) * rightPt;
-			gl_MeshVerticesEXT[ri].gl_Position = uProjMatrix * vec4(viewR, 1.0);
-			outWorldPos[ri] = rightPt + uCameraPosition.xyz;
-			outNormal[ri] = norm;
-			outUV[ri] = vec2(1.0, v);
-			outColor[ri] = col;
-			outMaterialType[ri] = 1u;
-			outFade[ri] = fade;
-		}
-
-		uint fp = pBase + f * 8u;
-		for (uint s = 0u; s < 4u; ++s) {
-			uint i0 = fVertBase + s * 2u;
-			gl_PrimitiveTriangleIndicesEXT[fp + s * 2u] = uvec3(i0, i0 + 1u, i0 + 2u);
-			gl_PrimitiveTriangleIndicesEXT[fp + s * 2u + 1u] = uvec3(i0 + 1u, i0 + 3u, i0 + 2u);
-		}
-	}
-
-	vCount += 60u;
-	pCount += 48u;
+	// 5. Subtle blade tint + Ghost of Tsushima wind-wave crest sheen
+	float shadeJitter = (pcg_hash(seed + 7u) * 2.0 - 1.0) * 0.06;
+	vec3  crestTint   = patchData.colorTop.rgb * (0.28 * patchData.windCrest);
+	tipColor          = vec4(clamp(patchData.colorTop.rgb + shadeJitter + crestTint, 0.0, 1.0), patchData.colorTop.a);
 }
 
 void main() {
-	uint clumpGlobalIdx = gl_WorkGroupID.x;
-	uint tileIdx = clumpGlobalIdx >> 4u;
-	uint clumpLocal = clumpGlobalIdx & 15u;
+	uint tid               = gl_LocalInvocationID.x;
+	GrassPatchPayload data = patches[gl_WorkGroupID.x];
 
-	vec2  relTileMin = payload.relTileMinXZ[tileIdx];
-	float tileSize = payload.tileSize[tileIdx];
-	uint  lodLevel = payload.lodLevel[tileIdx];
-
-	if (params.densityMultiplier <= 0.001) {
+	float targetBlades = clamp(data.targetBlades, 0.0, float(MAX_BLADES));
+	uint  bladeCount   = uint(ceil(targetBlades));
+	if (bladeCount == 0u) {
 		SetMeshOutputsEXT(0u, 0u);
 		return;
 	}
 
-	// 4x4 grid of world-space jitter cells per tile (clumpLocal selects one). Cell size is 1/4
-	// the tile's own size -- 16 cells = 16 clumps.
-	float cellStep = tileSize * 0.25;
-	vec2  tileMinWorld = uCameraPosition.xz + relTileMin;
-	ivec2 cellCoord0 = ivec2(floor(tileMinWorld / cellStep + 0.001));
-	ivec2 cellOffset = ivec2(int(clumpLocal & 3u), int(clumpLocal >> 2u));
-	ivec2 cellCoord = cellCoord0 + cellOffset;
+	float fracPart      = fract(targetBlades);
+	float lastBladeFrac = (fracPart > 0.0) ? fracPart : 1.0;
 
-	uint cellSeed = hashUint(uint(cellCoord.x) * 1973u ^ uint(cellCoord.y) * 9277u ^ (lodLevel * 101u));
+	uint totalVerts = bladeCount * VERTS_PER_BLADE;
+	uint totalPrims = bladeCount * PRIMS_PER_BLADE;
 
-	vec2 cellCenterWorld = (vec2(cellCoord) + 0.5) * cellStep;
-	vec2 jitter = (vec2(pcg_hash(cellSeed + 11u), pcg_hash(cellSeed + 23u)) * 2.0 - 1.0) * (cellStep * 0.45);
-	vec2 clumpCenterWorld = cellCenterWorld + jitter;
-	vec2 clumpCenterRel = clumpCenterWorld - uCameraPosition.xz;
+	SetMeshOutputsEXT(totalVerts, totalPrims);
 
-	float distToCam = length(clumpCenterRel);
-	float dropOff = terrainDropOff(clumpCenterWorld);
+	vec3 upRef     = (abs(data.groundNormal.y) > 0.999) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+	vec3 tangent   = normalize(cross(upRef, data.groundNormal));
+	vec3 bitangent = cross(data.groundNormal, tangent);
 
-	uint sampleLOD = (distToCam < 400.0) ? 0u : min(lodLevel, 2u);
-	vec4 terrainSample = sampleTerrainClipmap(params.clipmapIndex, clumpCenterWorld, sampleLOD, params.gridParams.w);
-	float terrainHeight = terrainSample.r - dropOff;
-	vec3  terrainNormal = (length(terrainSample.gba) >= 0.1) ? normalize(terrainSample.gba) : vec3(0.0, 1.0, 0.0);
+	mat3 viewRot   = mat3(uViewMatrix);
 
-	if (terrainHeight < -50.0 || terrainNormal.y < 0.55) {
-		SetMeshOutputsEXT(0u, 0u);
-		return;
+	for (uint v = tid; v < totalVerts; v += WORKGROUP_SIZE) {
+		uint  bladeId   = v / VERTS_PER_BLADE;
+		uint  localVert = v % VERTS_PER_BLADE;
+		uint  row       = localVert >> 1u;
+		float edgeSign  = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
+
+		float lodFrac   = (bladeId == bladeCount - 1u) ? lastBladeFrac : 1.0;
+
+		vec3  p0, p1, p2, sideVec;
+		float baseWidth;
+		vec4  tipColor;
+		buildBlade(data, tangent, bitangent, bladeId, lodFrac, p0, p1, p2, sideVec, baseWidth, tipColor);
+
+		float t          = float(row) / float(CROSS_SECTIONS - 1u);
+		float halfW      = 0.5 * baseWidth * (1.0 - t * t);
+
+		vec3  spinePos   = evalBezier(p0, p1, p2, t);
+		vec3  spineDeriv = normalize(evalBezierDerivative(p0, p1, p2, t));
+
+		// Geometric normal with subtle cross-blade V-fold curvature, blended into groundNormal
+		// so blades integrate smoothly with terrain lighting instead of shading dark/noisy.
+		vec3  geomNormal = normalize(cross(spineDeriv, sideVec) + sideVec * (edgeSign * 0.28));
+		if (dot(geomNormal, data.groundNormal) < 0.0) {
+			geomNormal = -geomNormal;
+		}
+		vec3  normal     = normalize(mix(data.groundNormal, geomNormal, mix(0.20, 0.45, t)));
+
+		vec3  relPos     = spinePos + sideVec * (edgeSign * halfW);
+		vec3  viewPos    = viewRot * relPos;
+
+		gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+		outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+		outNormal[v]                      = normal;
+		outUV[v]                          = vec2(edgeSign * 0.5 + 0.5, t);
+		outColor[v]                       = mix(data.colorBottom, tipColor, t);
+		outMaterialType[v]                = 0u;
+		outFade[v]                        = data.fade;
 	}
 
-	bool isUnderwater = (terrainHeight < params.waterLevel - 0.2);
+	for (uint p = tid; p < totalPrims; p += WORKGROUP_SIZE) {
+		uint bladeId   = p / PRIMS_PER_BLADE;
+		uint localPrim = p % PRIMS_PER_BLADE;
+		uint quadIdx   = localPrim >> 1u;
+		uint vBase     = bladeId * VERTS_PER_BLADE + quadIdx * 2u;
 
-	vec4  weatherSample = sampleTerrainWeatherBiome(
-		params.weatherBiomeIndex, vec3(clumpCenterWorld.x, terrainHeight, clumpCenterWorld.y)
-	);
-	float temp = weatherSample.r;
-	float moisture = weatherSample.g;
-	float severity = weatherSample.b;
-	float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
-	WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
-	uint  biomeIdx = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+		uvec3 tri = ((localPrim & 1u) == 0u)
+			? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
+			: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
 
-	vec4 bColorTop = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 0u);
-	vec4 bColorBottom = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 1u);
-	vec4 bHWDF = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 2u); // height,width,density,flowerRatio
-	vec4 bRHWW = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 3u); // rigidity,heightVar,widthVar,windInfl
-	vec4 bCVE = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 4u); // colorVariability,enabled,_,_
-
-	if (bCVE.y < 0.5) {
-		SetMeshOutputsEXT(0u, 0u);
-		return;
+		gl_PrimitiveTriangleIndicesEXT[p] = tri;
 	}
-
-	float lodRange = max(params.lodBaseRange, 1.0);
-	uint  bladesInTile = 64u;
-	if (lodLevel >= 4u || distToCam > lodRange * 7.5) {
-		bladesInTile = 8u;
-	} else if (lodLevel >= 2u || distToCam > lodRange * 3.0) {
-		bladesInTile = 16u;
-	} else if (lodLevel >= 1u || distToCam > lodRange * 1.5) {
-		bladesInTile = 32u;
-	}
-	float biomeDensity = max(bHWDF.z, 0.0);
-	uint  scaledBlades = uint(round(float(bladesInTile) * params.densityMultiplier * biomeDensity));
-	uint  itemsPerClump = clamp(scaledBlades / 16u, 1u, 4u);
-
-	float ringHalfExtent = max(tileSize * float(max(params.gridParams.y, 1u)) * 0.5, 1.0);
-	float fade = 1.0 - smoothstep(ringHalfExtent * 0.7, ringHalfExtent, distToCam);
-
-	float windScale = params.windMultiplier * max(bRHWW.w, 0.0);
-	float rigidity = max(params.rigidityMultiplier * max(bRHWW.x, 0.1), 0.05);
-	float windStrength =
-		sin(params.windTime * (2.5 * windScale) + clumpCenterRel.x * 0.15 + clumpCenterRel.y * 0.15) *
-		(0.25 * windScale / rigidity);
-
-	uint vCount = 0u;
-	uint pCount = 0u;
-
-	for (uint b = 0u; b < itemsPerClump; ++b) {
-		uint  itemSeed = cellSeed + b * 17u + 1000u;
-		float angle = pcg_hash(itemSeed) * TAU;
-		float radius = pcg_hash(itemSeed + 1u) * cellStep * 0.4;
-		vec2  offset = vec2(cos(angle), sin(angle)) * radius;
-
-		vec2 itemWorldXZ = clumpCenterWorld + offset;
-		vec2 itemRelXZ = clumpCenterRel + offset;
-
-		uint foliageType = 0u; // 0 Grass, 1 Fern, 2 Flower, 4 Seaweed
-
-		// Rock/bush/tree are gone from this live path entirely (Stage 5.2's DecorPopulationNode
-		// persistently populates real ManifoldRockAsset/ManifoldBranchingTreeAsset model instances
-		// instead) -- see the plan's Stage 5.1 cleanup note. Underwater used to be a 75/25 seaweed/
-		// rock split; with rock's live slot gone there's no remaining non-plant underwater filler,
-		// so underwater clumps are seaweed unconditionally now -- a real, communicated side effect
-		// of this cleanup, not a silent change to seaweed's own behavior.
-		if (isUnderwater) {
-			foliageType = 4u;
-		} else {
-			float sel = pcg_hash(itemSeed + 4u);
-			float cumulative = params.flowerRatio * bHWDF.w;
-			if (sel < cumulative) {
-				foliageType = 2u;
-			} else {
-				cumulative += params.fernRatio;
-				if (sel < cumulative) {
-					foliageType = 1u;
-				} else {
-					cumulative += params.seaweedRatio;
-					foliageType = (sel < cumulative) ? 4u : 0u;
-				}
-			}
-		}
-
-		uint itemVerts;
-		uint itemPrims;
-		if (foliageType == 1u) {
-			itemVerts = 60u;
-			itemPrims = 48u;
-		} else if (foliageType == 2u) {
-			itemVerts = 17u;
-			itemPrims = 14u;
-		} else {
-			itemVerts = 12u;
-			itemPrims = 10u;
-		}
-
-		if (vCount + itemVerts > 128u || pCount + itemPrims > 128u) {
-			break;
-		}
-
-		vec3  basePos = vec3(itemRelXZ.x, terrainHeight - uCameraPosition.y, itemRelXZ.y);
-		float heightScale = bHWDF.x * fade;
-		// Must shrink with fade the same way heightScale does -- leaving width full-size while
-		// height shrinks toward the LOD ring's outer edge turns each item into a tall thin sliver
-		// right before it fades out, instead of shrinking uniformly.
-		float widthScale = bHWDF.y * fade;
-		vec3  sway = vec3(windStrength, 0.0, windStrength);
-
-		if (foliageType == 1u) {
-			emitFernItem(
-				basePos, heightScale, widthScale, angle, sway, itemSeed, terrainNormal, bColorTop, bColorBottom, fade,
-				vCount, pCount
-			);
-		} else if (foliageType == 2u) {
-			emitFlowerItem(basePos, heightScale, widthScale, angle, sway, itemSeed, terrainNormal, bColorBottom, fade, vCount, pCount);
-		} else {
-			emitBladeItem(
-				basePos, heightScale, widthScale, foliageType, angle, distToCam, sway, params.windTime, itemWorldXZ,
-				itemSeed, terrainNormal, bColorTop, bColorBottom, bCVE.x, rigidity, fade, vCount, pCount
-			);
-		}
-	}
-
-	SetMeshOutputsEXT(vCount, pCount);
 }
