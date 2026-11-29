@@ -2,6 +2,8 @@
 #include "noise/trig_noise.glsl"
 #include "helpers/hash.glsl"
 #include "helpers/distribution.glsl"
+#include "lygia/math/lengthSq.glsl"
+
 
 // Computes the quadratic smooth maximum and its analytical derivative weights.
 // Returns a vec3:
@@ -1127,4 +1129,14 @@ vec3 RotateByQuat(vec4 q, vec3 v) {
 // space once per instance (the plan's own phrase), rather than per joint.
 vec3 InverseRotateByQuat(vec4 q, vec3 v) {
 	return RotateByQuat(vec4(-q.xyz, q.w), v);
+}
+
+// Project vector a onto vector b
+vec3 project(vec3 a, vec3 b) {
+    return b * (dot(a, b) / lengthSq(b));
+}
+
+// Orthonormal / Rejection component (a perpendicular to b)
+vec3 reject(vec3 a, vec3 b) {
+    return a - project(a, b);
 }

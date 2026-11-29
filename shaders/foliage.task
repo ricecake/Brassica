@@ -84,9 +84,9 @@ vec3 evaluateRollingWind(vec2 worldXZ, vec3 baseWind, float timeSec, out float w
 	float across    = dot(worldXZ, crossDir);
 
 	// Primary macro rolling swell (~34m wavelength) + angled secondary swell (~14m) + local gust (~3.5m)
-	float swell1    = sin(along * 0.185 - timeSec * 2.4 + sin(across * 0.06) * 1.5);
-	float swell2    = sin((along * 0.82 + across * 0.57) * 0.44 - timeSec * 3.3);
-	float gust      = sin(along * 1.75 - across * 1.15 - timeSec * 5.2);
+	float swell1    = sin(0.0051*along * 0.185 - timeSec * 2.4 + sin(0.0051*across * 0.06) * 1.5);
+	float swell2    = sin(0.0051*(along * 0.82 + across * 0.57) * 0.44 - timeSec * 3.3);
+	float gust      = sin(0.0051*along * 1.75 - across * 1.15 - timeSec * 5.2);
 
 	float wave      = swell1 * 0.55 + swell2 * 0.30 + gust * 0.15;
 	waveCrest       = smoothstep(-0.2, 0.95, wave);

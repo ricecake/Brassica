@@ -191,6 +191,6 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 	// float mask = smoothstep(0.0, 2*length(baseDir), length(dir));
 	// return vec3(pow(0.5+0.5*sin(5*exp(-5*windValPhase.x)),2));
 	// return dir *pow((0.5+0.5*sin(exp(-0.1*length(windValPhase)))), 2);// * mix(1.0, 0.5+0.5*sin(mask+exp(-mag*uTime)), mask);
-	return dir * (0.70+0.30*sin(3*exp(-5*windValPhase.y)));
+	return dir * mix(1.0, (0.70+0.30*sin(3*exp(-5*windValPhase.y))), smoothstep(0.1, 0.4, length(project(windGrad3D, dir))));
 	// return prevailing + (0.5 * local + mix(local, curl, 0.125*gust));
 }

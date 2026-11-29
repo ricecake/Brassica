@@ -5,6 +5,7 @@
 #include "helpers/wind.glsl"
 #include "lygia/generative/psrdnoise.glsl"
 #include "lygia/color/space.glsl"
+#include "lygia/color/hueShift.glsl"
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
@@ -319,6 +320,11 @@ void main() {
 		float toksvigVariance = (1.0 - clamp(1.0 / max(lenN, 0.001), 0.0, 1.0)) / max(lenN, 0.001);
 		roughness = sqrt(clamp(roughness * roughness + toksvigVariance, 0.0, 1.0));
 	}
+
+	float wiggleMask = smoothstep(-0.05, 1.5, roughness);
+	float wiggle = wiggleMask*dot_noise_fbm(worldPos*cascade.frequencies.y, 3, mediumVal);
+	// finalAlbedo = wiggleMask*hueShift(vec4(finalAlbedo, 1.0), wiggle).rgb;
+	finalAlbedo = wiggleMask*hueShift(finalAlbedo, wiggle);
 
 	// finalAlbedo.r = mCell.regionID;
 	// finalAlbedo *= smoothstep(0, 0.1, mCell.edgeDist);
