@@ -28,9 +28,9 @@ void main() {
 		}
 	}
 
-	if (bayerDither4x4(gl_FragCoord.xy) >= coverage) {
-		discard;
-	}
+	// if (bayerDither4x4(gl_FragCoord.xy) >= coverage) {
+	// 	discard;
+	// }
 
 	vec3 relPos = inWorldPos - uCameraPosition.xyz;
 	float roughness = 0.5;
@@ -60,9 +60,6 @@ void main() {
 	// even at ground level."
 	outPosition = vec4(relPos, 0.0);
 	vec3 N = normalize(inNormal);
-	if (!gl_FrontFacing) {
-		// N = -N;
-	}
 	outNormal = vec4(N, roughness);
 		// outAlbedo = vec4(inColor.rgb*smoothstep(0, 0.05, mCell.edgeDist), inColor.a);
 	outAlbedo = vec4(inColor.rgb, inColor.a);

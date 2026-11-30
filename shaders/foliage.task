@@ -170,10 +170,22 @@ void main() {
 			vec3 relMaxB = vec3(patchCenterRel.x + patchRadius, yMax, patchCenterRel.y + patchRadius);
 
 			mat4 viewProjRel = uProjMatrix * mat4(mat3(uViewMatrix));
-			if (isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(2.0, 5.0, 2.0), -10.0)) {
-				float distToCam = length(patchCenterRel);
-				float dropOff   = terrainDropOff(patchCenterWorld);
-				uint  sampleLOD = (distToCam < 400.0) ? 0u : min(lodLevel, 2u);
+			// In main(), right after computing patchCenterRel and distToCam:
+			uint  maxRingIdx     = max(params.gridParams.x, 1u) - 1u;
+			float maxRingScale   = exp2(float(maxRingIdx));
+			float maxHalfExtent  = max(baseSize * maxRingScale * float(max(tilesPerRow, 1u)) * 0.5, 1.0);
+			float maxGrassExtent = min(maxHalfExtent, 1500.0);
+			float distToCam = length(patchCenterRel);
+
+			if (distToCam < maxGrassExtent && isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(2.0, 5.0, 2.0), -10.0)) {
+				float dropOff = terrainDropOff(patchCenterWorld);
+
+				// Select the finest clipmap ring whose world extent actually covers patchCenterRel
+				float baseTexel       = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
+				float clipHalfExtent0 = 0.5 * float(params.gridParams.w) * baseTexel;
+				float chebyshevDist   = max(abs(patchCenterRel.x), abs(patchCenterRel.y));
+				uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
+				uint  sampleLOD       = clamp(max(lodLevel, minValidLOD), 0u, max(params.terrainNumLevels, 1u) - 1u);
 
 				vec4  terrainSample = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
 				float terrainHeight = terrainSample.r - dropOff;
@@ -194,11 +206,12 @@ void main() {
 					vec3 tightMinB = vec3(patchCenterRel.x - patchRadius, terrainHeight - 1.0 - uCameraPosition.y, patchCenterRel.y - patchRadius);
 					vec3 tightMaxB = vec3(patchCenterRel.x + patchRadius, terrainHeight + 4.0 - uCameraPosition.y, patchCenterRel.y + patchRadius);
 
-					if (params.hizIndex > 0u) {
-						if (isAABBOccludedByHiZ(tightMinB, tightMaxB, viewProjRel, params.hizIndex)) {
-							validSurface = false;
-						}
-					} else if (params.minMaxIndex > 0u) {
+					// if (params.hizIndex > 0u) {
+					// 	if (isAABBOccludedByHiZ(tightMinB, tightMaxB, viewProjRel, params.hizIndex)) {
+					// 		validSurface = false;
+					// 	}
+					// } else
+					if (params.minMaxIndex > 0u) {
 						TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(
 							params.minMaxIndex,
 							params.gridParams.w,
@@ -236,10 +249,10 @@ void main() {
 						uint  maxRingIdx     = max(params.gridParams.x, 1u) - 1u;
 						float maxRingScale   = getLODScale(float(maxRingIdx));
 						float maxHalfExtent  = max(baseSize * maxRingScale * float(max(tilesPerRow, 1u)) * 0.5, 1.0);
-						float fade           = 1.0 - smoothstep(maxHalfExtent * 0.78, maxHalfExtent, distToCam);
+						float fade           = 1.0 - smoothstep(maxGrassExtent * 0.78, maxGrassExtent, distToCam);
 
 						float lodRange       = max(params.lodBaseRange, 1.0);
-						float distFactor     = 1.0 - smoothstep(lodRange * 2.0, maxHalfExtent * 0.85, distToCam);
+						float distFactor     = 1.0 - smoothstep(lodRange * 2.0, maxGrassExtent * 0.85, distToCam);
 						float baseBlades     = mix(6.0, float(MAX_BLADES_PER_PATCH), distFactor);
 
 						float biomeDensity   = max(bHWDF.z, 0.0);

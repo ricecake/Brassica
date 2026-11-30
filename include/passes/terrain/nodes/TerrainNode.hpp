@@ -19,6 +19,9 @@
 #include "render/PipelineLibrary.hpp"
 #include "Shader.hpp"
 #include "ShaderWatcher.hpp"
+#include <cmath>
+#include "ServiceLocator.hpp"
+#include "passes/foliage/IFoliageManager.hpp"
 
 namespace brassica {
 
@@ -147,7 +150,10 @@ namespace brassica {
 				auto props = mgr->GetGlobalProperties();
 
 				push.grassDensityMultiplier = props.enabled ? props.densityMultiplier : 0.0f;
-				push.grassMaxExtent = std::min(props.baseTileSize, 6.0f) * pow(props.lodScaleFactor, float(props.maxLODs - 1)) * props.tilesPerRow * 0.5f;
+				const float maxHalfExtent = std::min(props.baseTileSize, 6.0f) *
+						std::exp2(static_cast<float>(std::max(props.maxLODs, 1u) - 1u)) *
+						static_cast<float>(props.tilesPerRow) * 0.5f;
+					push.grassMaxExtent = std::min(maxHalfExtent, 1500.0f);
 			}
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};
