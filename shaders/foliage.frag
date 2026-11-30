@@ -28,9 +28,9 @@ void main() {
 		}
 	}
 
-	// if (bayerDither4x4(gl_FragCoord.xy) >= coverage) {
-	// 	discard;
-	// }
+	if (bayerDither4x4(gl_FragCoord.xy) >= coverage) {
+		discard;
+	}
 
 	vec3 relPos = inWorldPos - uCameraPosition.xyz;
 	float roughness = 0.5;

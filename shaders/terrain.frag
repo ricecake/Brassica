@@ -39,7 +39,6 @@ vec4 fetchFoliageBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
 	);
 }
 
-
 // Integer hash immune to large planetary worldXZ precision loss
 vec4 pebbleHash24(ivec2 p) {
 	uvec4 q = uvec4(ivec4(p.x, p.y, p.x * 1597334677, p.y * 3812015801));
@@ -205,6 +204,82 @@ PebbleSample samplePebbleField(
 	return field;
 }
 
+struct SandSample {
+	float height;    // [0..1] ripple + grain relief
+	vec2  gradXZ;    // Analytical dH/d(worldXZ)
+	float troughAO;  // [0..1] subtle darkening in ripple troughs
+	float grain;     // [0..1] granular sand variation
+	float sparkle;   // [0..1] sparse quartz crystal micro-glints
+};
+
+SandSample evalSandOctave(
+	vec2  worldXZ,
+	vec2  rippleDir,
+	float freq,
+	float amplitude,
+	float skew,
+	float warpVal,
+	vec2  warpGradXZ
+) {
+	// Spatial phase warp creates natural Y-junction bifurcations in ripple trains
+	float phase = dot(worldXZ, rippleDir) * freq + warpVal;
+	vec2  gradPhase = rippleDir * freq + warpGradXZ;
+
+	// Skewed sine wave: shallow windward/seaward slope, steeper leeward slip-face
+	float warpedPhase = phase + skew * sin(phase);
+	float height      = 0.5 + 0.5 * sin(warpedPhase);
+
+	float dWarped_dPhase = 1.0 + skew * cos(phase);
+	float dh_dPhase      = 0.5 * cos(warpedPhase) * dWarped_dPhase;
+
+	SandSample s;
+	s.height   = height;
+	s.gradXZ   = amplitude * dh_dPhase * gradPhase;
+	s.troughAO = mix(0.84, 1.0, smoothstep(0.0, 0.65, height));
+	s.grain    = 0.5;
+	s.sparkle  = 0.0;
+	return s;
+}
+
+SandSample sampleSandField(
+	vec2  worldXZ,
+	vec2  rippleDir,
+	float fineOctaveFade,
+	float mediumVal,
+	float microVal,
+	vec2  mediumGrad,
+	vec2  microGrad
+) {
+	// Primary ripple train (~6.2 crests/m, ~16cm wavelength)
+	float warp1 = mediumVal * 2.1 + microVal * 0.55;
+	vec2  grad1 = mediumGrad * 2.1 + microGrad * 0.55;
+	SandSample sand = evalSandOctave(worldXZ, rippleDir, 6.2, 0.042, 0.44, warp1, grad1);
+
+	// Secondary cross-ripples & fine micro-grains inside 8.5m
+	if (fineOctaveFade > 0.01) {
+		vec2 orthoDir = vec2(-rippleDir.y, rippleDir.x);
+		vec2 subDir   = normalize(mix(rippleDir, orthoDir, 0.28));
+		float warp2   = microVal * 1.6 - mediumVal * 0.7;
+		vec2  grad2   = microGrad * 1.6 - mediumGrad * 0.7;
+
+		SandSample fine = evalSandOctave(
+			worldXZ, subDir, 21.0, 0.014 * fineOctaveFade, 0.30, warp2, grad2
+		);
+
+		sand.height    = mix(sand.height, fine.height, 0.24 * fineOctaveFade);
+		sand.gradXZ   += fine.gradXZ;
+		sand.troughAO *= mix(1.0, fine.troughAO, 0.5 * fineOctaveFade);
+
+		// Sub-centimeter sand grains & sparse quartz crystal glints
+		ivec2 grainCell = ivec2(floor(worldXZ * 135.0));
+		vec4  gh        = pebbleHash24(grainCell + ivec2(71, 19));
+		sand.grain      = mix(0.5, gh.x, fineOctaveFade);
+		sand.sparkle    = step(0.92, gh.y) * (0.4 + 0.6 * gh.z) * fineOctaveFade;
+	}
+
+	return sand;
+}
+
 struct MudCrackSample {
 	float height;    // [0..1] 0 = deep fissure floor, ~0.78 = plate center, 1.0 = curled rim
 	vec2  gradXZ;    // Analytical dH/d(worldXZ)
@@ -363,6 +438,7 @@ void applyDistantGrassCover(
 	float       macroVal,
 	float       mediumVal,
 	float       microVal,
+	float       shoreSuppress,
 	inout vec3  albedo,
 	inout float metallic,
 	inout float roughness,
@@ -379,7 +455,8 @@ void applyDistantGrassCover(
 	float slopeMask  = smoothstep(0.48, 0.64, worldNormal.y + edgeJitter * 0.04);
 	float waterMask  = smoothstep(waterLevel - 0.15, waterLevel + 0.45, worldPos.y + edgeJitter * 0.15);
 	float heightMask = smoothstep(-55.0, -45.0, worldPos.y);
-	float envMask    = slopeMask * waterMask * heightMask;
+	// float envMask    = slopeMask * waterMask * heightMask;
+	float envMask = slopeMask * waterMask * heightMask * (1.0 - shoreSuppress);
 	if (envMask <= 0.001) {
 		return;
 	}
@@ -584,6 +661,89 @@ void main() {
 	float palT = clamp(0.60 + 0.25 * palNoise + 0.15 * (moisture - 0.5) + 0.10 * (N.y - 0.7), 0.0, 1.0);
 	vec3 paletteColor = evalCosinePalette(palA, palB, palC, palD, palT);
 
+// -------------------------------------------------------------------------
+	// 0.5. Ocean Coast vs. Inland River/Lake Shoreline Substrate Classification
+	// -------------------------------------------------------------------------
+	float seaLevel       = params.waterLevel;
+	bool  isOceanWater   = (inWaterLevel <= seaLevel + 0.35);
+	float heightAboveH2O = worldPos.y - inWaterLevel;
+	float slopeFlat      = smoothstep(0.45, 0.88, N.y);
+
+	// Shore band narrows on steep cliffs and widens across gentle beaches/bars
+	float maxShoreHeight = mix(0.45, 3.1, slopeFlat) + 0.45 * macroVal;
+	float shoreBand = smoothstep(-1.6, -0.15, heightAboveH2O)
+	                * (1.0 - smoothstep(0.15, max(0.35, maxShoreHeight), heightAboveH2O));
+
+	float shoreSandWeight = 0.0;
+	float shoreMudWeight  = 0.0;
+	float shoreRockWeight = 0.0;
+	float shoreWetness    = 0.0;
+
+	if (shoreBand > 0.001) {
+		float coastSelector = clamp(0.5 + 0.35 * warpNoise.x + 0.25 * macroVal, 0.0, 1.0);
+
+		if (isOceanWater) {
+			// Ocean coasts: strictly sandy beaches or rocky headlands (never mud)
+			float rockyCoast = clamp((1.0 - smoothstep(0.58, 0.82, N.y)) * 0.85
+			                       + rockW * 0.65
+			                       + smoothstep(0.58, 0.82, coastSelector) * 0.70, 0.0, 1.0);
+			shoreRockWeight = shoreBand * rockyCoast;
+			shoreSandWeight = shoreBand * (1.0 - rockyCoast);
+		} else {
+			// Rivers & lakes: vary along banks between rocky, sandy, muddy, or vegetated
+			float bankSelector = clamp(0.5 + 0.38 * warpNoise.y + 0.22 * macroVal, 0.0, 1.0);
+			float steepBank    = 1.0 - smoothstep(0.60, 0.82, N.y);
+
+			// Keep some lush banks grassy so not every river/lake edge is bare
+			float vegetatedBank = smoothstep(0.45, 0.80, moisture)
+			                    * smoothstep(0.66, 0.88, bankSelector)
+			                    * (1.0 - steepBank);
+			float exposedBank   = shoreBand * (1.0 - vegetatedBank * 0.85);
+
+			float rockShare = clamp(steepBank * 0.90 + rockW * 0.65 + (1.0 - smoothstep(0.14, 0.32, bankSelector)) * 0.75, 0.0, 1.0);
+			float remShare  = 1.0 - rockShare;
+
+			// Wetter/silty reaches favor mud; drier/higher-energy reaches favor sandbars
+			float mudBias   = clamp(smoothstep(0.22, 0.62, moisture) * 0.65 + smoothstep(0.30, 0.62, bankSelector) * 0.55, 0.0, 1.0);
+			shoreRockWeight = exposedBank * rockShare;
+			shoreMudWeight  = exposedBank * remShare * mudBias;
+			shoreSandWeight = exposedBank * remShare * (1.0 - mudBias);
+		}
+
+		// Suppress grass over bare beaches, mudbanks, and rocky shores
+		float bareShore = clamp(shoreSandWeight + shoreMudWeight + shoreRockWeight, 0.0, 1.0);
+		grassW *= (1.0 - bareShore * 0.92);
+		sandW   = max(sandW, shoreSandWeight);
+		rockW   = max(rockW, shoreRockWeight);
+
+		// Macro beach sand tint
+		if (shoreSandWeight > 0.001) {
+			vec3 warmBeachSand = mix(vec3(0.56, 0.49, 0.37), paletteColor * vec3(1.25, 1.15, 0.95), 0.30);
+			finalAlbedo = mix(finalAlbedo, warmBeachSand, shoreSandWeight * 0.85);
+			roughness   = mix(roughness, 0.82, shoreSandWeight * 0.70);
+		}
+
+		// Macro river/lake alluvial mud tint
+		if (shoreMudWeight > 0.001) {
+			vec3 bankMudCol = mix(vec3(0.17, 0.14, 0.11), paletteColor * 0.45, 0.35);
+			finalAlbedo = mix(finalAlbedo, bankMudCol, shoreMudWeight * 0.88);
+			roughness   = mix(roughness, 0.68, shoreMudWeight * 0.70);
+		}
+
+		// Macro coastal/riverbed rock tint
+		if (shoreRockWeight > 0.001) {
+			vec3 shoreStoneCol = mix(vec3(0.22, 0.22, 0.23), paletteColor * 0.65, 0.35);
+			finalAlbedo = mix(finalAlbedo, shoreStoneCol, shoreRockWeight * 0.80);
+			roughness   = mix(roughness, 0.76, shoreRockWeight * 0.60);
+		}
+
+		// Wet swash zone right at the waterline (-0.35m to +0.48m)
+		float swashJitter = mediumVal * 0.12 + microVal * 0.05;
+		shoreWetness = bareShore
+		             * smoothstep(-0.65, -0.05, heightAboveH2O + swashJitter)
+		             * (1.0 - smoothstep(0.12, 0.52, heightAboveH2O + swashJitter));
+	}
+
 	// 1. Climate biome color blending: enhance greenness in moist regions
 	if (grassW > 0.01) {
 		vec3 lushGreen = mix(paletteColor, vec3(0.12, 0.48, 0.10), smoothstep(0.35, 0.75, moisture) * 0.5);
@@ -720,57 +880,93 @@ void main() {
 
 
 // -------------------------------------------------------------------------
-	// 5.5. Close-Range Biome Substrate: Cracked Mud & Multi-Mineral Pebbles
+	// 5.5. Close-Range Biome Substrate: Sand Ripples, Mud & Multi-Mineral Pebbles
 	// -------------------------------------------------------------------------
 	float microDetailFade = 1.0 - smoothstep(10.0, 22.0, camDist);
 	if (microDetailFade > 0.001) {
-		float flatMask     = smoothstep(0.62, 0.86, N.y);
+		float flatMask     = smoothstep(0.60, 0.86, N.y);
 		float snowSuppress = 1.0 - smoothstep(0.15, 0.55, snowW);
 		float turfSuppress = 1.0 - smoothstep(0.35, 0.80, grassW * smoothstep(0.28, 0.68, moisture));
 		float baseSurface  = flatMask * snowSuppress * turfSuppress * microDetailFade;
 
-		float fineFade = 1.0 - smoothstep(3.5, 8.5, camDist);
-		float paraFade = 1.0 - smoothstep(6.0, 13.0, camDist);
+		float fineFade  = 1.0 - smoothstep(3.5, 8.5, camDist);
+		float paraFade  = 1.0 - smoothstep(6.0, 13.0, camDist);
 		vec2  offsetDir = viewDir.xz / (max(viewDir.y, 0.0) + 0.45);
 
-		float mudCrackMask = 0.0;
+		// A. Wind & Wave-Rippled Sand (dry dunes + ocean/river/lake beaches)
+		float sandCoverage = clamp(max(sandW, shoreSandWeight) * baseSurface, 0.0, 1.0);
+		if (sandCoverage > 0.005) {
+			// Waves refract parallel to shoreline (along N.xz); wind drives inland ripples
+			vec2 shoreNormalXZ = (length(N.xz) > 1e-3) ? normalize(N.xz) : windTangent.xz;
+			vec2 windDirXZ     = (length(windTangent.xz) > 1e-3) ? normalize(windTangent.xz) : vec2(1.0, 0.0);
+			vec2 rippleDir     = normalize(mix(windDirXZ, shoreNormalXZ, shoreSandWeight));
 
-		// A. Cracked Mud (mostly dry silty/clay flats, dry lakebeds, receding shorelines)
-		// Peaks around moisture 0.14..0.38, suppressed on pure loose sand or steep bedrock
-		float dryClayBand = smoothstep(0.04, 0.16, moisture) * (1.0 - smoothstep(0.32, 0.52, moisture));
+			SandSample sand = sampleSandField(
+				worldXZ, rippleDir, fineFade, mediumVal, microVal, mediumGrad, microGrad
+			);
+
+			if (paraFade > 0.001) {
+				float sandDepth   = 0.018 * paraFade * sandCoverage * (1.0 - shoreWetness * 0.7);
+				vec2  shiftedSand = worldXZ - offsetDir * (1.0 - sand.height) * sandDepth;
+				sand = sampleSandField(
+					shiftedSand, rippleDir, fineFade, mediumVal, microVal, mediumGrad, microGrad
+				);
+			}
+
+			// Wave swash washes ripples flatter near the waterline
+			float rippleRelief = mix(1.0, 0.25, shoreWetness);
+			vec3  sandBase     = mix(finalAlbedo, vec3(0.60, 0.52, 0.39), 0.30);
+			vec3  sandAlbedo   = sandBase * mix(0.90, 1.10, sand.grain) * mix(1.0, sand.troughAO, rippleRelief);
+
+			finalAlbedo = mix(finalAlbedo, sandAlbedo, sandCoverage);
+			roughness   = mix(roughness, 0.84, sandCoverage * (1.0 - shoreWetness));
+			// Dry sand gets sparse quartz crystal glints
+			glint       = mix(glint, max(glint, sand.sparkle * 0.65), sandCoverage * (1.0 - shoreWetness));
+
+			perturbedGradSum += sand.gradXZ * (0.48 * sandCoverage * rippleRelief);
+		}
+
+		// B. Cracked & Wet Bank Mud (dry clay flats + inland river/lake mudbanks)
+		float dryClayBand  = smoothstep(0.04, 0.16, moisture) * (1.0 - smoothstep(0.32, 0.52, moisture));
 		float siltSoilMask = (1.0 - smoothstep(0.45, 0.85, rockW)) * (1.0 - smoothstep(0.55, 0.90, sandW));
 		float mudPatch     = smoothstep(-0.30, 0.40, macroVal * 0.65 + mediumVal * 0.35);
-		float mudCoverage  = clamp(dryClayBand * siltSoilMask * (0.45 + 0.55 * mudPatch) * baseSurface, 0.0, 1.0);
+		float inlandMud    = dryClayBand * siltSoilMask * (0.45 + 0.55 * mudPatch);
+		float mudCoverage  = clamp(max(inlandMud, shoreMudWeight) * baseSurface, 0.0, 1.0);
+		if (isOceanWater && shoreBand > 0.25) {
+			mudCoverage = 0.0;
+		}
 
+		float mudCrackMask = 0.0;
 		if (mudCoverage > 0.005) {
-			float desiccation = clamp(1.0 - smoothstep(0.10, 0.40, moisture), 0.15, 1.0);
+			// Wet bank mud near the waterline stays cohesive; higher banks & dry flats crack open
+			float bankDryness = mix(1.0, smoothstep(0.25, 1.6, heightAboveH2O), shoreMudWeight);
+			float desiccation = clamp((1.0 - smoothstep(0.10, 0.42, moisture)) * bankDryness, 0.12, 1.0);
+
 			MudCrackSample mud = sampleMudCrackField(
 				worldXZ, desiccation, fineFade, mediumVal, microVal, mediumGrad, microGrad
 			);
 
 			if (paraFade > 0.001) {
-				float mudDepth = 0.038 * paraFade * mudCoverage;
-				vec2 shiftedMudXZ = worldXZ - offsetDir * (1.0 - mud.height) * mudDepth;
+				float mudDepth    = 0.038 * paraFade * mudCoverage * bankDryness;
+				vec2  shiftedMudXZ = worldXZ - offsetDir * (1.0 - mud.height) * mudDepth;
 				mud = sampleMudCrackField(
 					shiftedMudXZ, desiccation, fineFade, mediumVal, microVal, mediumGrad, microGrad
 				);
 			}
 
-			mudCrackMask = mud.crackMask * mudCoverage;
+			float crackStrength = mud.crackMask * bankDryness;
+			mudCrackMask = crackStrength * mudCoverage;
 
-			// Baked dusty clay cap on curled rims, darker damp-toned silt inside cracks
-			vec3 clayBase  = mix(finalAlbedo, vec3(0.34, 0.28, 0.21), 0.35);
-			vec3 driedCap  = clayBase * mix(0.94, 1.16, mud.plateTint) + vec3(0.035, 0.030, 0.022) * mud.rimMask;
-			vec3 crackFill = clayBase * 0.32;
+			vec3 clayBase  = mix(finalAlbedo, vec3(0.32, 0.26, 0.20), 0.35);
+			vec3 driedCap  = clayBase * mix(0.94, 1.16, mud.plateTint) + vec3(0.035, 0.030, 0.022) * mud.rimMask * bankDryness;
+			vec3 crackFill = clayBase * 0.30;
 
-			vec3 mudAlbedo = mix(driedCap, crackFill, mud.crackMask) * mud.cavityAO;
+			vec3 mudAlbedo = mix(driedCap, crackFill, crackStrength) * mix(1.0, mud.cavityAO, bankDryness);
 			finalAlbedo    = mix(finalAlbedo, mudAlbedo, mudCoverage);
 
-			// Baked clay plates are chalky matte; cracks trap residual moisture
-			float mudRough = mix(0.93, 0.72, mud.crackMask * smoothstep(0.12, 0.38, moisture));
+			float mudRough = mix(0.92, 0.68, crackStrength * smoothstep(0.12, 0.38, moisture));
 			roughness      = mix(roughness, mudRough, mudCoverage);
 
-			// If raining, water pools inside the mud fissures first
 			if (hasWeather && cloudCoverage > 0.25) {
 				float puddlePool = mudCrackMask * smoothstep(0.25, 0.75, cloudCoverage);
 				finalAlbedo *= mix(1.0, 0.62, puddlePool);
@@ -778,44 +974,50 @@ void main() {
 				glint        = mix(glint, 0.95, puddlePool * 0.90);
 			}
 
-			perturbedGradSum += mud.gradXZ * (0.55 * mudCoverage);
+			perturbedGradSum += mud.gradXZ * (0.55 * mudCoverage * bankDryness);
 		}
 
-		// B. Multi-Mineral Pebbles (shorelines, scree, gravelly arid flats, sparse crack grit)
-		float shoreMask   = smoothstep(2.8, 0.15, abs(worldPos.y - inWaterLevel));
-		float dryAridMask = smoothstep(0.55, 0.08, moisture) * (0.35 + 0.65 * max(rockW, sandW));
-		float screeMask   = rockW * smoothstep(0.55, 0.85, N.y);
-		float patchClump  = smoothstep(-0.35, 0.45, macroVal * 0.6 + mediumVal * 0.4);
+		// C. Multi-Mineral Pebbles & Cobbles (rocky shores, river gravel, scree, arid flats)
+		float shorePebbleMask = max(shoreRockWeight, shoreSandWeight * 0.28);
+		float dryAridMask     = smoothstep(0.55, 0.08, moisture) * (0.35 + 0.65 * max(rockW, sandW));
+		float screeMask       = rockW * smoothstep(0.55, 0.85, N.y);
+		float patchClump      = smoothstep(-0.35, 0.45, macroVal * 0.6 + mediumVal * 0.4);
 
-		float pebbleCoverage = clamp(max(max(shoreMask, dryAridMask), screeMask) * (0.35 + 0.65 * patchClump), 0.0, 1.0);
+		float pebbleCoverage = clamp(max(max(shorePebbleMask, dryAridMask), screeMask) * (0.35 + 0.65 * patchClump), 0.0, 1.0);
 		pebbleCoverage      *= baseSurface;
-		// Keep mud plate centers clear, but allow sparse windblown grit inside mud cracks
 		pebbleCoverage      *= mix(1.0 - mudCoverage * 0.85, 0.55, mudCrackMask);
 
 		if (pebbleCoverage > 0.005) {
-			float angularity = clamp(mix(0.85, 0.15, shoreMask) * (0.5 + 0.5 * rockW), 0.1, 1.0);
+			float angularity = clamp(mix(0.85, 0.14, shoreBand) * (0.5 + 0.5 * rockW), 0.1, 1.0);
 			PebbleSample peb = samplePebbleField(worldXZ, pebbleCoverage, angularity, fineFade);
 
 			if (paraFade > 0.001) {
 				float depthScale = 0.032 * paraFade * pebbleCoverage;
-				vec2 shiftedXZ   = worldXZ - offsetDir * (1.0 - clamp(peb.height, 0.0, 1.0)) * depthScale;
+				vec2  shiftedXZ  = worldXZ - offsetDir * (1.0 - clamp(peb.height, 0.0, 1.0)) * depthScale;
 				peb = samplePebbleField(shiftedXZ, pebbleCoverage, angularity, fineFade);
 			}
 
 			float stoneBlend = peb.mask * pebbleCoverage;
 			vec3 stoneAlbedo = evalPebbleMineralAlbedo(
-				peb.mineralSeed, finalAlbedo, paletteColor, shoreMask, microVal
+				peb.mineralSeed, finalAlbedo, paletteColor, shoreBand, microVal
 			);
 
 			float gapAO = mix(0.72, 1.0, peb.mask) * peb.cavityAO;
 			finalAlbedo = mix(finalAlbedo, stoneAlbedo, stoneBlend) * mix(1.0, gapAO, pebbleCoverage);
 
-			float stoneRough = mix(0.84, 0.42, shoreMask * (1.0 - angularity * 0.5));
+			float stoneRough = mix(0.84, 0.40, shoreBand * (1.0 - angularity * 0.5));
 			roughness = mix(roughness, stoneRough, stoneBlend);
 			glint     = mix(glint, 0.24 * (1.0 - angularity), stoneBlend * step(0.76, peb.mineralSeed.y));
 
 			perturbedGradSum += peb.gradXZ * (0.42 * pebbleCoverage);
 		}
+	}
+
+	// Apply wet waterline darkening & specular sheen after all close-up substrates
+	if (shoreWetness > 0.001) {
+		finalAlbedo *= mix(1.0, 0.56, shoreWetness);
+		roughness    = mix(roughness, 0.10, shoreWetness * 0.88);
+		glint        = mix(glint, 0.88, shoreWetness * 0.85);
 	}
 
 	// -------------------------------------------------------------------------
@@ -870,6 +1072,7 @@ void main() {
 		macroVal,
 		mediumVal,
 		microVal,
+		clamp(shoreSandWeight + shoreMudWeight + shoreRockWeight, 0.0, 1.0),
 		finalAlbedo,
 		metallic,
 		roughness,

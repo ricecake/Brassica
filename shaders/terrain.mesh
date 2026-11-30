@@ -206,7 +206,7 @@ void main() {
 	float sandWeight = 0.0;
 	if (normal.y > 0.4) {
 		float distToWater = abs(height - localWaterLevel);
-		if (distToWater < 6.0) {
+		if (distToWater < 10.0) {
 			float shoreFactor = (1.0 - smoothstep(0.0, 6.0, distToWater)) * smoothstep(0.4, 0.8, normal.y);
 			sandWeight = shoreFactor * 0.85;
 			vec3 sandColor = mix(vec3(0.82, 0.75, 0.55), regionalRockColor * 1.15, 0.25);
