@@ -159,6 +159,11 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 	float mask = smoothstep(0.75, 1, amp+dot_noise_fbm(0.00125*cross(vec3(0,1,0), base)*(worldPos+dgrad), 2, 0.25*timeSec));
 	// Can the dot be made to cause the arc to go to the side by changing mix angles via gradient drop?
 	// Do something like dot/cross noise, but use world position to project onto a sphere, and use sphere radius as a sort of tile measure?
+	// What about useing noise to define size of gust ball, then a noise vector for direction offset, and scale by angle distance to constrained random ball?
+	// use a warped world pos to get vague shape deformation, then use dot noise and grad to get size and an offset, and a width.
+	// Blend to a fading curl as the dot fades or the distance fades, cumulative.  So tangled wind at the front quickly turns to the cohesive circle edge, and to the side there's
+	// some decent strength noise that fades in passing.  Like a turbulence wake.  Scope the core area to be a curved ... toenail shape at the front?
+	// Difference of two elipse with equal major axis and different minor axis.
 	return clamp(dot(dgrad, base),0,1)*0.5*(base+0.1*dgrad)*(0.90+0.10*sin(amp+mask+timeSec));
 
 	// if (amp * mask < 0.75) {
