@@ -59,6 +59,9 @@ struct UnderstoryPatchPayload {
 	float widthScale;    // Biome * global width multiplier
 	float rigidity;      // Wind resistance in [0, 0.95]
 	float fade;          // Distance dither fade forwarded to foliage.frag
+	float windCrest;     // Rolling gust crest intensity in [0, 1.5]
+	float windTime;      // Animation time in seconds for per-frond/stem flutter
+	vec2  _pad0;
 };
 
 taskPayloadSharedEXT UnderstoryPatchPayload patches[32];
@@ -71,6 +74,29 @@ vec4 fetchBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
 		ivec2(int(texelX), int(biomeIdx)),
 		0
 	);
+}
+
+// Layered directional wind waves synchronized with grass rolling gusts
+vec3 evaluateRollingWind(vec2 worldXZ, vec3 baseWind, float timeSec, out float waveCrest) {
+	float baseSpeed = length(baseWind.xz);
+	vec2  windDir   = (baseSpeed > 1e-4) ? (baseWind.xz / baseSpeed) : vec2(0.866, 0.5);
+	vec2  crossDir  = vec2(-windDir.y, windDir.x);
+
+	float along     = dot(worldXZ, windDir);
+	float across    = dot(worldXZ, crossDir);
+
+	float swell1    = sin(0.0051*along * 0.185 - timeSec * 2.4 + sin(0.0051*across * 0.06) * 1.5);
+	float swell2    = sin(0.0051*(along * 0.82 + across * 0.57) * 0.44 - timeSec * 3.3);
+	float gust      = sin(0.0051*along * 1.75 - across * 1.15 - timeSec * 5.2);
+
+	float wave      = swell1 * 0.55 + swell2 * 0.30 + gust * 0.15;
+	waveCrest       = smoothstep(-0.2, 0.95, wave);
+
+	float amplitude = max(baseSpeed, 0.45) * (0.65 + 0.65 * (wave * 0.5 + 0.5));
+	vec2  swirl     = crossDir * (swell2 * 0.28 * amplitude);
+	vec2  horizWind = windDir * amplitude + swirl;
+
+	return vec3(horizWind.x, 0.0, horizWind.y);
 }
 
 void main() {
@@ -100,7 +126,8 @@ void main() {
 
 		// Wider base tile (12.0m -> 6.0m patch spacing) keeps lower-density plants well-packed per workgroup
 		float baseSize  = (params.baseTileSize > 0.0) ? max(params.baseTileSize * 0.75, 10.0) : 12.0;
-		float lodScale  = getLODScale(float(lodLevel));
+		float scaleBase = max(params.lodScaleFactor, 1.1);
+		float lodScale  = pow(scaleBase, float(lodLevel));
 		float tileSize  = baseSize * lodScale;
 		float texelSize = ((uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5) * lodScale;
 
@@ -113,7 +140,7 @@ void main() {
 		// 1. Exclude tiles fully covered by the next finer LOD ring
 		bool coveredByFinerLOD = false;
 		if (lodLevel > 0u) {
-			float prevScale     = getLODScale(float(lodLevel - 1u));
+			float prevScale     = pow(scaleBase, float(lodLevel - 1u));
 			float prevTileSize  = baseSize * prevScale;
 			float prevTexelSize = ((uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5) * prevScale;
 			vec2  prevSnap      = floor(uCameraPosition.xz / prevTexelSize) * prevTexelSize;
@@ -126,7 +153,6 @@ void main() {
 		}
 
 		if (!coveredByFinerLOD) {
-			// 2. World-anchored 2x2 sub-cell coordinates inside the tile (salted by foliageType so ferns/flowers don't overlap)
 			float cellStep        = tileSize * 0.5;
 			vec2  tileMinWorld    = uCameraPosition.xz + tileMinRel;
 			ivec2 cellCoord0      = ivec2(floor(tileMinWorld / cellStep + 0.001));
@@ -143,116 +169,129 @@ void main() {
 			vec2 patchCenterWorld = cellCenterWorld + jitter;
 			vec2 patchCenterRel   = patchCenterWorld - uCameraPosition.xz;
 			float patchRadius     = cellStep * 0.65;
+			float distToCam       = length(patchCenterRel);
 
-			// Coarse AABB frustum cull
-			float yMin = -200.0 - uCameraPosition.y;
-			float yMax = 1500.0 - uCameraPosition.y;
-			if (params.minMaxIndex > 0u) {
-				vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, patchCenterWorld, lodLevel, params.gridParams.w);
-				yMin = minMax.x - 5.0 - uCameraPosition.y;
-				yMax = minMax.y + 10.0 - uCameraPosition.y;
-			}
-			vec3 relMinB = vec3(patchCenterRel.x - patchRadius, yMin, patchCenterRel.y - patchRadius);
-			vec3 relMaxB = vec3(patchCenterRel.x + patchRadius, yMax, patchCenterRel.y + patchRadius);
+			uint  maxRingIdx          = maxActiveLODs - 1u;
+			float maxHalfExtent       = baseSize * pow(scaleBase, float(maxRingIdx)) * float(max(tilesPerRow, 1u)) * 0.5;
+			float maxUnderstoryExtent = max(min(maxHalfExtent * 0.92, max(params.lodBaseRange * 20.0, 450.0)), 1.0);
 
-			mat4 viewProjRel = uProjMatrix * mat4(mat3(uViewMatrix));
-			if (isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(2.0, 5.0, 2.0), -10.0)) {
-				float distToCam = length(patchCenterRel);
-				float dropOff   = terrainDropOff(patchCenterWorld);
-				uint  sampleLOD = (distToCam < 400.0) ? 0u : min(lodLevel, 2u);
+			if (distToCam < maxUnderstoryExtent) {
+				uint maxTerrainMip = max(params.terrainNumLevels, 1u) - 1u;
+				uint minMaxLevel   = min(lodLevel, maxTerrainMip);
 
-				vec4  terrainSample = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
-				float terrainHeight = terrainSample.r - dropOff;
-				vec3  terrainNormal = octahedralUVToDirection(terrainSample.ba);
-				if (any(isnan(terrainNormal)) || dot(terrainNormal, terrainNormal) < 0.01) {
-					terrainNormal = vec3(0.0, 1.0, 0.0);
-				} else {
-					terrainNormal = normalize(terrainNormal);
+				float yMin = -200.0 - uCameraPosition.y;
+				float yMax = 1500.0 - uCameraPosition.y;
+				if (params.minMaxIndex > 0u) {
+					vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, patchCenterWorld, minMaxLevel, params.gridParams.w);
+					yMin = minMax.x - 15.0 - uCameraPosition.y;
+					yMax = minMax.y + 25.0 - uCameraPosition.y;
 				}
+				vec3 relMinB = vec3(patchCenterRel.x - patchRadius, yMin, patchCenterRel.y - patchRadius);
+				vec3 relMaxB = vec3(patchCenterRel.x + patchRadius, yMax, patchCenterRel.y + patchRadius);
 
-				bool validSurface =
-					terrainHeight >= -50.0 &&
-					terrainHeight >= params.waterLevel + 0.05 &&
-					terrainNormal.y >= 0.60;
+				mat4 viewProjRel = uProjMatrix * mat4(mat3(uViewMatrix));
+				if (isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(4.0, 10.0, 4.0), -20.0)) {
+					float dropOff = terrainDropOff(patchCenterWorld);
 
-				// 3. Tight AABB occlusion cull
-				if (validSurface && lodLevel >= 1u && (params.foliageFlags & 1u) != 0u) {
-					vec3 tightMinB = vec3(patchCenterRel.x - patchRadius, terrainHeight - 1.0 - uCameraPosition.y, patchCenterRel.y - patchRadius);
-					vec3 tightMaxB = vec3(patchCenterRel.x + patchRadius, terrainHeight + 3.0 - uCameraPosition.y, patchCenterRel.y + patchRadius);
+					float baseTexel       = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
+					float clipHalfExtent0 = 0.5 * float(params.gridParams.w) * baseTexel;
+					float chebyshevDist   = max(abs(patchCenterRel.x), abs(patchCenterRel.y));
+					uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
+					uint  sampleLOD       = clamp(max(lodLevel, minValidLOD), 0u, maxTerrainMip);
 
-					if (params.hizIndex > 0u) {
-						if (isAABBOccludedByHiZ(tightMinB, tightMaxB, viewProjRel, params.hizIndex)) {
-							validSurface = false;
-						}
-					} else if (params.minMaxIndex > 0u) {
-						TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(
-							params.minMaxIndex,
-							params.gridParams.w,
-							params.terrainNumLevels,
-							params.waterLevel
-						);
-						float occlusionSlack = patchRadius * 2.0 + 10.0;
-						if (isAABBOccludedByTerrain(occCtx, tightMinB + uCameraPosition.xyz, tightMaxB + uCameraPosition.xyz, occlusionSlack)) {
-							validSurface = false;
+					vec4  terrainSample = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
+					float terrainHeight = terrainSample.r - dropOff;
+					vec3  terrainNormal = octahedralUVToDirection(terrainSample.ba);
+					if (any(isnan(terrainNormal)) || dot(terrainNormal, terrainNormal) < 0.01) {
+						terrainNormal = vec3(0.0, 1.0, 0.0);
+					} else {
+						terrainNormal = normalize(terrainNormal);
+					}
+
+					bool validSurface =
+						terrainHeight >= -50.0 &&
+						terrainHeight >= params.waterLevel + 0.05 &&
+						terrainNormal.y >= 0.60;
+
+					if (validSurface && distToCam > max(params.lodBaseRange * 2.0, 64.0) && (params.foliageFlags & 1u) != 0u) {
+						float heightHeadroom = max(12.0, patchRadius * 1.5);
+						vec3 tightMinB = vec3(patchCenterRel.x - patchRadius, terrainHeight - 2.0 - uCameraPosition.y, patchCenterRel.y - patchRadius);
+						vec3 tightMaxB = vec3(patchCenterRel.x + patchRadius, terrainHeight + heightHeadroom - uCameraPosition.y, patchCenterRel.y + patchRadius);
+
+						if (params.hizIndex > 0u) {
+							if (isAABBOccludedByHiZ(tightMinB, tightMaxB, viewProjRel, params.hizIndex)) {
+								validSurface = false;
+							}
+						} else if (params.minMaxIndex > 0u) {
+							TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(
+								params.minMaxIndex,
+								params.gridParams.w,
+								params.terrainNumLevels,
+								params.waterLevel
+							);
+							float occlusionSlack = patchRadius * 2.0 + 25.0;
+							if (isAABBOccludedByTerrain(occCtx, tightMinB + uCameraPosition.xyz, tightMaxB + uCameraPosition.xyz, occlusionSlack)) {
+								validSurface = false;
+							}
 						}
 					}
-				}
 
-				// 4. Biome ratio gate & instance count
-				if (validSurface) {
-					vec4 weatherSample = sampleTerrainWeatherBiome(
-						params.weatherBiomeIndex,
-						vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y)
-					);
-					float temp       = weatherSample.r;
-					float moisture   = weatherSample.g;
-					float severity   = weatherSample.b;
-					float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
-					WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
-					uint biomeIdx    = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+					if (validSurface) {
+						vec4 weatherSample = sampleTerrainWeatherBiome(
+							params.weatherBiomeIndex,
+							vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y)
+						);
+						float temp       = weatherSample.g;
+						float moisture   = weatherSample.b;
+						float severity   = weatherSample.a;
+						float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
+						WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
+						uint biomeIdx    = uint(clamp(wb.biomeIndex, 0.0, 9.0));
 
-					vec4 bColorTop    = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 0u);
-					vec4 bColorBottom = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 1u);
-					vec4 bHWDF        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 2u); // height, width, density, flowerRatio
-					vec4 bRHWW        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 3u); // rigidity, heightVar, widthVar, windInfl
-					vec4 bCVE         = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 4u); // colorVariability, enabled, _, _
+						vec4 bColorTop    = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 0u);
+						vec4 bColorBottom = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 1u);
+						vec4 bHWDF        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 2u);
+						vec4 bRHWW        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 3u);
+						vec4 bCVE         = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 4u);
 
-					if (bCVE.y >= 0.5) {
-						uint  maxRingIdx    = maxActiveLODs - 1u;
-						float maxRingScale  = getLODScale(float(maxRingIdx));
-						float maxHalfExtent = max(baseSize * maxRingScale * float(max(tilesPerRow, 1u)) * 0.5, 1.0);
-						float fade          = 1.0 - smoothstep(maxHalfExtent * 0.72, maxHalfExtent, distToCam);
+						if (bCVE.y >= 0.5) {
+							float fade = 1.0 - smoothstep(maxUnderstoryExtent * 0.72, maxUnderstoryExtent, distToCam);
 
-						float biomeMod = (foliageType == FOLIAGE_TYPE_FLOWER)
-							? max(bHWDF.w, 0.0)
-							: clamp(bHWDF.z, 0.0, 1.5);
+							float biomeMod = (foliageType == FOLIAGE_TYPE_FLOWER)
+								? max(bHWDF.w, 0.0)
+								: clamp(bHWDF.z, 0.0, 1.5);
 
-						float effectiveDensity = clamp(typeRatio * biomeMod * params.densityMultiplier * 2.5, 0.0, 1.0);
-						float spawnRoll        = pcg_hash(cellSeed + 59u);
+							float effectiveDensity = clamp(typeRatio * biomeMod * params.densityMultiplier * 2.5, 0.0, 1.0);
+							float spawnRoll        = pcg_hash(cellSeed + 59u);
 
-						if (fade > 0.01 && spawnRoll < effectiveDensity) {
-							uint maxInst = (foliageType == FOLIAGE_TYPE_FLOWER) ? MAX_FLOWERS_PER_PATCH : MAX_FERNS_PER_PATCH;
-							float distFalloff = 1.0 - smoothstep(maxHalfExtent * 0.25, maxHalfExtent * 0.90, distToCam);
-							float rawCount = mix(1.0, float(maxInst), effectiveDensity * distFalloff);
-							uint instCount = clamp(uint(round(rawCount)), 1u, maxInst);
+							if (fade > 0.01 && spawnRoll < effectiveDensity) {
+								uint  maxInst     = (foliageType == FOLIAGE_TYPE_FLOWER) ? MAX_FLOWERS_PER_PATCH : MAX_FERNS_PER_PATCH;
+								float distFalloff = 1.0 - smoothstep(maxUnderstoryExtent * 0.25, maxUnderstoryExtent * 0.90, distToCam);
+								float rawCount    = mix(1.0, float(maxInst), effectiveDensity * distFalloff);
+								uint  instCount   = clamp(uint(round(rawCount)), 1u, maxInst);
 
-							vec3  worldPos = vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y);
-							vec3  rawWind  = getLocalWind(worldPos, uTimeMs);
-							float windInf  = params.windMultiplier * max(bRHWW.w, 0.0);
+								vec3  worldPos    = vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y);
+								vec3  rawWind     = getLocalWind(worldPos, uTimeMs);
+								float windInf     = params.windMultiplier * max(bRHWW.w, 0.0);
+								float waveCrest   = 0.0;
+								vec3  rollingWind = evaluateRollingWind(patchCenterWorld, rawWind, params.windTime, waveCrest) * windInf;
 
-							outPatch.relPatchPos   = vec3(patchCenterRel.x, terrainHeight - uCameraPosition.y, patchCenterRel.y);
-							outPatch.patchRadius   = patchRadius;
-							outPatch.groundNormal  = terrainNormal;
-							outPatch.instanceCount = instCount;
-							outPatch.windVec       = vec3(rawWind.x, 0.0, rawWind.z) * windInf;
-							outPatch.patchSeed     = cellSeed;
-							outPatch.colorBottom   = bColorBottom;
-							outPatch.colorTop      = bColorTop;
-							outPatch.heightScale   = bHWDF.x * params.lengthMultiplier;
-							outPatch.widthScale    = bHWDF.y * params.widthMultiplier;
-							outPatch.rigidity      = clamp(params.rigidityMultiplier * max(bRHWW.x, 0.05), 0.0, 0.95);
-							outPatch.fade          = fade;
-							visible                = true;
+								outPatch.relPatchPos   = vec3(patchCenterRel.x, terrainHeight - uCameraPosition.y, patchCenterRel.y);
+								outPatch.patchRadius   = patchRadius;
+								outPatch.groundNormal  = terrainNormal;
+								outPatch.instanceCount = instCount;
+								outPatch.windVec       = rollingWind;
+								outPatch.patchSeed     = cellSeed;
+								outPatch.colorBottom   = bColorBottom;
+								outPatch.colorTop      = bColorTop;
+								outPatch.heightScale   = bHWDF.x * params.lengthMultiplier;
+								outPatch.widthScale    = bHWDF.y * params.widthMultiplier;
+								outPatch.rigidity      = clamp(params.rigidityMultiplier * max(bRHWW.x, 0.05), 0.0, 0.95);
+								outPatch.fade          = fade;
+								outPatch.windCrest     = waveCrest * clamp(windInf, 0.0, 1.5);
+								outPatch.windTime      = params.windTime;
+								visible                = true;
+							}
 						}
 					}
 				}

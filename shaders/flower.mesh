@@ -29,6 +29,9 @@ struct UnderstoryPatchPayload {
 	float widthScale;
 	float rigidity;
 	float fade;
+	float windCrest;
+	float windTime;
+	vec2  _pad0;
 };
 
 taskPayloadSharedEXT UnderstoryPatchPayload patches[32];
@@ -80,9 +83,12 @@ void main() {
 	vec3 tangent   = normalize(cross(upRef, data.groundNormal));
 	vec3 bitangent = cross(data.groundNormal, tangent);
 
-	mat3 viewRot     = mat3(uViewMatrix);
-	vec3 up          = normalize(mix(vec3(0.0, 1.0, 0.0), data.groundNormal, 0.75));
-	vec3 tangentWind = data.windVec - up * dot(data.windVec, up);
+mat3  viewRot     = mat3(uViewMatrix);
+	vec3  up          = normalize(mix(vec3(0.0, 1.0, 0.0), data.groundNormal, 0.75));
+	vec3  tangentWind = data.windVec - up * dot(data.windVec, up);
+	float windSpeed   = length(tangentWind);
+	vec3  windDir     = (windSpeed > 1e-4) ? (tangentWind / windSpeed) : tangent;
+	vec3  windCross   = normalize(cross(up, windDir));
 
 	for (uint v = tid; v < totalVerts; v += WORKGROUP_SIZE) {
 		uint flowerId  = v / VERTS_PER_FLOWER;
@@ -103,12 +109,19 @@ void main() {
 		float height     = (0.55 + pcg_hash(seed + 4u) * 0.35) * data.heightScale;
 		float stemWidth  = (0.5 + pcg_hash(seed + 5u) * 0.025) * data.widthScale;
 
-		float flutter    = 0.85 + 0.30 * pcg_hash(seed + 6u);
-		float windResp   = (1.0 - data.rigidity) * flutter * 0.75;
+		// Cantilever stem deflection + top-heavy blossom bob/nod in gusts
+		float compliance = (1.0 - data.rigidity) * (0.85 + 0.30 * pcg_hash(seed + 6u));
+		float load       = min(windSpeed * compliance * 0.80, height * 0.78);
+		float stemPhase  = dot((p0 + uCameraPosition.xyz).xz, windDir.xz) * 2.2 + pcg_hash(seed + 7u) * TAU;
+		float nodOsc     = sin(data.windTime * 3.4 + stemPhase) * (0.075 * height * data.windCrest * compliance);
+		float swayOsc    = cos(data.windTime * 2.7 + stemPhase * 1.3) * (0.045 * height * data.windCrest * compliance);
 
-		vec3 totalBend   = leanDir * (height * 0.18) + tangentWind * windResp;
-		vec3 p1          = p0 + up * (height * 0.55) + totalBend * 0.25;
-		vec3 p2          = p0 + up * height + totalBend;
+		vec3  windBend   = windDir * max(load + nodOsc, 0.0) + windCross * swayOsc;
+		vec3  totalBend  = leanDir * (height * 0.16) + windBend;
+		float bendRatio  = clamp(length(totalBend) / max(height, 1e-4), 0.0, 1.0);
+
+		vec3 p1 = p0 + up * (height * (0.55 - 0.08 * bendRatio)) + totalBend * 0.20;
+		vec3 p2 = p0 + up * height + totalBend;
 		makePersistentLength(p0, p1, p2, height);
 
 		vec3  relPos;
@@ -117,49 +130,44 @@ void main() {
 		vec4  color;
 
 		if (localVert < 8u) {
-			// Stem cross-sections (4 rows x 2 edges)
 			uint  row      = localVert >> 1u;
 			float edgeSign = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
 			float t        = (float(row) / float(STEM_SECTIONS - 1u)) * 0.92;
 			float halfW    = 0.5 * stemWidth * (1.0 - t * 0.35);
 
-			vec3 spinePos   = evalBezier(p0, p1, p2, t);
-			vec3 spineDeriv = normalize(evalBezierDerivative(p0, p1, p2, t));
-			vec3 geomNorm   = normalize(cross(spineDeriv, sideVec));
-			if (dot(geomNorm, data.groundNormal) < 0.0) {
-				geomNorm = -geomNorm;
-			}
-
-			relPos = spinePos + sideVec * (edgeSign * halfW);
-			normal = normalize(mix(data.groundNormal, geomNorm, 0.35));
-			uv     = vec2(edgeSign * 0.5 + 0.5, t);
-			color  = data.colorBottom;
+			vec3 spinePos  = evalBezier(p0, p1, p2, t);
+			relPos         = spinePos + sideVec * (edgeSign * halfW);
+			vec3 domeNorm  = normalize((relPos - p0) + data.groundNormal * max(height, 0.25));
+			normal         = normalize(mix(data.groundNormal, domeNorm, mix(0.15, 0.40, t)));
+			uv             = vec2(edgeSign * 0.5 + 0.5, t);
+			color          = data.colorBottom;
 		} else {
-			// Blossom head at p2, oriented to the bent stem tip tangent
-			vec3 tipTangent = normalize(evalBezierDerivative(p0, p1, p2, 1.0));
-			vec3 headForward = normalize(cross(sideVec, tipTangent));
+			// Gimbal-safe blossom basis oriented to the bent stem tip + subtle wind-nod pitch
+			vec3 rawTip      = normalize(evalBezierDerivative(p0, p1, p2, 1.0));
+			vec3 tipTangent  = normalize(rawTip + windDir * (0.28 * bendRatio));
+			vec3 frameRef    = (abs(dot(tipTangent, tangent)) > 0.92) ? bitangent : tangent;
+			vec3 headForward = normalize(cross(frameRef, tipTangent));
 			vec3 headRight   = cross(tipTangent, headForward);
 
 			float hue = pcg_hash(seed + 9u);
 			vec4  petalColor;
 			if (hue < 0.25) {
-				petalColor = vec4(0.98, 0.85, 0.15, 1.0); // Sunflower Yellow
+				petalColor = vec4(0.98, 0.85, 0.15, 1.0);
 			} else if (hue < 0.50) {
-				petalColor = vec4(0.95, 0.25, 0.55, 1.0); // Vivid Pink
+				petalColor = vec4(0.95, 0.25, 0.55, 1.0);
 			} else if (hue < 0.75) {
-				petalColor = vec4(0.55, 0.30, 0.90, 1.0); // Deep Lavender
+				petalColor = vec4(0.55, 0.30, 0.90, 1.0);
 			} else {
-				petalColor = vec4(0.95, 0.95, 0.98, 1.0); // Porcelain White
+				petalColor = vec4(0.95, 0.95, 0.98, 1.0);
 			}
+			petalColor.rgb = clamp(petalColor.rgb * (1.0 + 0.14 * data.windCrest), 0.0, 1.0);
 
 			if (localVert == 8u) {
-				// Golden center disk
 				relPos = p2 + tipTangent * (height * 0.03);
-				normal = tipTangent;
+				normal = normalize(mix(data.groundNormal, tipTangent, 0.65));
 				uv     = vec2(0.5, 0.5);
 				color  = vec4(0.98, 0.80, 0.20, 1.0);
 			} else {
-				// 8 radial petals (4 head profiles: Diamond, Bell, Star, Heart)
 				uint  petalIdx    = localVert - 9u;
 				uint  headProfile = uint(pcg_hash(seed + 8u) * 4.0) & 3u;
 				float headSize    = height * 0.42;
@@ -167,14 +175,14 @@ void main() {
 
 				float radProfile  = 1.0;
 				float lift        = 0.08;
-				if (headProfile == 0u) {        // Diamond
+				if (headProfile == 0u) {
 					radProfile = ((petalIdx & 1u) == 0u) ? 1.0 : 0.5;
-				} else if (headProfile == 1u) { // Bell
+				} else if (headProfile == 1u) {
 					radProfile = 0.85;
 					lift       = -0.35;
-				} else if (headProfile == 2u) { // Star
+				} else if (headProfile == 2u) {
 					radProfile = ((petalIdx & 1u) == 0u) ? 1.1 : 0.35;
-				} else {                        // Heart / Wide
+				} else {
 					radProfile = 0.6 + 0.5 * sin(pAngle * 2.0);
 				}
 
@@ -182,7 +190,7 @@ void main() {
 				vec3 pOffset   = (radialDir * radProfile + tipTangent * lift) * headSize;
 
 				relPos = p2 + pOffset;
-				normal = normalize(tipTangent + radialDir * 0.45);
+				normal = normalize(mix(data.groundNormal, normalize(tipTangent + radialDir * 0.45), 0.65));
 				uv     = vec2(0.5) + vec2(cos(pAngle), sin(pAngle)) * 0.5;
 				color  = petalColor;
 			}
@@ -194,7 +202,7 @@ void main() {
 		outNormal[v]                      = normal;
 		outUV[v]                          = uv;
 		outColor[v]                       = color;
-		outMaterialType[v]                = 2u; // Flower
+		outMaterialType[v]                = 2u;
 		outFade[v]                        = data.fade;
 	}
 
