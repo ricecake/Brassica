@@ -1,0 +1,221 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+#define WORKGROUP_SIZE    64u
+#define MAX_FLOWERS       6u
+#define STEM_SECTIONS     4u   // 3 stem segments = 8 vertices, 6 triangles
+#define PETAL_VERTS       8u   // 1 center disk + 8 radial petal vertices = 9 vertices, 8 triangles
+#define VERTS_PER_FLOWER  17u  // 8 stem + 9 head
+#define PRIMS_PER_FLOWER  14u  // 6 stem + 8 head
+#define MAX_VERTS         (MAX_FLOWERS * VERTS_PER_FLOWER) // 102
+#define MAX_PRIMS         (MAX_FLOWERS * PRIMS_PER_FLOWER) // 84
+
+layout(local_size_x = WORKGROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = MAX_VERTS, max_primitives = MAX_PRIMS) out;
+
+#include "bindless.glsl"
+#include "common.glsl"
+
+struct UnderstoryPatchPayload {
+	vec3  relPatchPos;
+	float patchRadius;
+	vec3  groundNormal;
+	uint  instanceCount;
+	vec3  windVec;
+	uint  patchSeed;
+	vec4  colorBottom;
+	vec4  colorTop;
+	float heightScale;
+	float widthScale;
+	float rigidity;
+	float fade;
+};
+
+taskPayloadSharedEXT UnderstoryPatchPayload patches[32];
+
+layout(location = 0) out vec3      outWorldPos[];
+layout(location = 1) out vec3      outNormal[];
+layout(location = 2) out vec2      outUV[];
+layout(location = 3) out vec4      outColor[];
+layout(location = 4) flat out uint outMaterialType[];
+layout(location = 5) out float     outFade[];
+
+void makePersistentLength(vec3 p0, inout vec3 p1, inout vec3 p2, float targetLen) {
+	float chordLen  = length(p2 - p0);
+	float polyLen   = length(p1 - p0) + length(p2 - p1);
+	float approxLen = (2.0 * chordLen + polyLen) * (1.0 / 3.0);
+	float scale     = targetLen / max(approxLen, 1e-5);
+	vec3  d01       = p1 - p0;
+	vec3  d12       = p2 - p1;
+	p1              = p0 + d01 * scale;
+	p2              = p1 + d12 * scale;
+}
+
+vec3 evalBezier(vec3 p0, vec3 p1, vec3 p2, float t) {
+	vec3 a = mix(p0, p1, t);
+	vec3 b = mix(p1, p2, t);
+	return mix(a, b, t);
+}
+
+vec3 evalBezierDerivative(vec3 p0, vec3 p1, vec3 p2, float t) {
+	return 2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1);
+}
+
+void main() {
+	uint tid                    = gl_LocalInvocationID.x;
+	UnderstoryPatchPayload data = patches[gl_WorkGroupID.x];
+
+	uint flowerCount = clamp(data.instanceCount, 0u, MAX_FLOWERS);
+	if (flowerCount == 0u) {
+		SetMeshOutputsEXT(0u, 0u);
+		return;
+	}
+
+	uint totalVerts = flowerCount * VERTS_PER_FLOWER;
+	uint totalPrims = flowerCount * PRIMS_PER_FLOWER;
+
+	SetMeshOutputsEXT(totalVerts, totalPrims);
+
+	vec3 upRef     = (abs(data.groundNormal.y) > 0.999) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+	vec3 tangent   = normalize(cross(upRef, data.groundNormal));
+	vec3 bitangent = cross(data.groundNormal, tangent);
+
+	mat3 viewRot     = mat3(uViewMatrix);
+	vec3 up          = normalize(mix(vec3(0.0, 1.0, 0.0), data.groundNormal, 0.75));
+	vec3 tangentWind = data.windVec - up * dot(data.windVec, up);
+
+	for (uint v = tid; v < totalVerts; v += WORKGROUP_SIZE) {
+		uint flowerId  = v / VERTS_PER_FLOWER;
+		uint localVert = v % VERTS_PER_FLOWER;
+
+		uint seed = data.patchSeed ^ (flowerId * 747796405u + 2891336453u);
+
+		// Scatter flower base in terrain tangent plane
+		float alpha      = pcg_hash(seed + 1u) * TAU;
+		float r          = data.patchRadius * sqrt(pcg_hash(seed + 2u));
+		vec2  diskOffset = vec2(cos(alpha), sin(alpha)) * r;
+		vec3  p0         = data.relPatchPos + tangent * diskOffset.x + bitangent * diskOffset.y;
+
+		float beta       = pcg_hash(seed + 3u) * TAU;
+		vec3  leanDir    = tangent * cos(beta) + bitangent * sin(beta);
+		vec3  sideVec    = normalize(cross(data.groundNormal, leanDir));
+
+		float height     = (0.55 + pcg_hash(seed + 4u) * 0.35) * data.heightScale;
+		float stemWidth  = (0.5 + pcg_hash(seed + 5u) * 0.025) * data.widthScale;
+
+		float flutter    = 0.85 + 0.30 * pcg_hash(seed + 6u);
+		float windResp   = (1.0 - data.rigidity) * flutter * 0.75;
+
+		vec3 totalBend   = leanDir * (height * 0.18) + tangentWind * windResp;
+		vec3 p1          = p0 + up * (height * 0.55) + totalBend * 0.25;
+		vec3 p2          = p0 + up * height + totalBend;
+		makePersistentLength(p0, p1, p2, height);
+
+		vec3  relPos;
+		vec3  normal;
+		vec2  uv;
+		vec4  color;
+
+		if (localVert < 8u) {
+			// Stem cross-sections (4 rows x 2 edges)
+			uint  row      = localVert >> 1u;
+			float edgeSign = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
+			float t        = (float(row) / float(STEM_SECTIONS - 1u)) * 0.92;
+			float halfW    = 0.5 * stemWidth * (1.0 - t * 0.35);
+
+			vec3 spinePos   = evalBezier(p0, p1, p2, t);
+			vec3 spineDeriv = normalize(evalBezierDerivative(p0, p1, p2, t));
+			vec3 geomNorm   = normalize(cross(spineDeriv, sideVec));
+			if (dot(geomNorm, data.groundNormal) < 0.0) {
+				geomNorm = -geomNorm;
+			}
+
+			relPos = spinePos + sideVec * (edgeSign * halfW);
+			normal = normalize(mix(data.groundNormal, geomNorm, 0.35));
+			uv     = vec2(edgeSign * 0.5 + 0.5, t);
+			color  = data.colorBottom;
+		} else {
+			// Blossom head at p2, oriented to the bent stem tip tangent
+			vec3 tipTangent = normalize(evalBezierDerivative(p0, p1, p2, 1.0));
+			vec3 headForward = normalize(cross(sideVec, tipTangent));
+			vec3 headRight   = cross(tipTangent, headForward);
+
+			float hue = pcg_hash(seed + 9u);
+			vec4  petalColor;
+			if (hue < 0.25) {
+				petalColor = vec4(0.98, 0.85, 0.15, 1.0); // Sunflower Yellow
+			} else if (hue < 0.50) {
+				petalColor = vec4(0.95, 0.25, 0.55, 1.0); // Vivid Pink
+			} else if (hue < 0.75) {
+				petalColor = vec4(0.55, 0.30, 0.90, 1.0); // Deep Lavender
+			} else {
+				petalColor = vec4(0.95, 0.95, 0.98, 1.0); // Porcelain White
+			}
+
+			if (localVert == 8u) {
+				// Golden center disk
+				relPos = p2 + tipTangent * (height * 0.03);
+				normal = tipTangent;
+				uv     = vec2(0.5, 0.5);
+				color  = vec4(0.98, 0.80, 0.20, 1.0);
+			} else {
+				// 8 radial petals (4 head profiles: Diamond, Bell, Star, Heart)
+				uint  petalIdx    = localVert - 9u;
+				uint  headProfile = uint(pcg_hash(seed + 8u) * 4.0) & 3u;
+				float headSize    = height * 0.42;
+				float pAngle      = float(petalIdx) * (TAU / float(PETAL_VERTS));
+
+				float radProfile  = 1.0;
+				float lift        = 0.08;
+				if (headProfile == 0u) {        // Diamond
+					radProfile = ((petalIdx & 1u) == 0u) ? 1.0 : 0.5;
+				} else if (headProfile == 1u) { // Bell
+					radProfile = 0.85;
+					lift       = -0.35;
+				} else if (headProfile == 2u) { // Star
+					radProfile = ((petalIdx & 1u) == 0u) ? 1.1 : 0.35;
+				} else {                        // Heart / Wide
+					radProfile = 0.6 + 0.5 * sin(pAngle * 2.0);
+				}
+
+				vec3 radialDir = headRight * cos(pAngle) + headForward * sin(pAngle);
+				vec3 pOffset   = (radialDir * radProfile + tipTangent * lift) * headSize;
+
+				relPos = p2 + pOffset;
+				normal = normalize(tipTangent + radialDir * 0.45);
+				uv     = vec2(0.5) + vec2(cos(pAngle), sin(pAngle)) * 0.5;
+				color  = petalColor;
+			}
+		}
+
+		vec3 viewPos = viewRot * relPos;
+		gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+		outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+		outNormal[v]                      = normal;
+		outUV[v]                          = uv;
+		outColor[v]                       = color;
+		outMaterialType[v]                = 2u; // Flower
+		outFade[v]                        = data.fade;
+	}
+
+	for (uint p = tid; p < totalPrims; p += WORKGROUP_SIZE) {
+		uint flowerId  = p / PRIMS_PER_FLOWER;
+		uint localPrim = p % PRIMS_PER_FLOWER;
+		uint vBase     = flowerId * VERTS_PER_FLOWER;
+
+		uvec3 tri;
+		if (localPrim < 6u) {
+			uint quadIdx = localPrim >> 1u;
+			uint sBase   = vBase + quadIdx * 2u;
+			tri = ((localPrim & 1u) == 0u)
+				? uvec3(sBase + 0u, sBase + 1u, sBase + 2u)
+				: uvec3(sBase + 1u, sBase + 3u, sBase + 2u);
+		} else {
+			uint i     = localPrim - 6u;
+			uint nextI = (i + 1u) & 7u;
+			tri = uvec3(vBase + 8u, vBase + 9u + i, vBase + 9u + nextI);
+		}
+
+		gl_PrimitiveTriangleIndicesEXT[p] = tri;
+	}
+}

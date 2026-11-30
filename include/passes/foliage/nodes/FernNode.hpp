@@ -10,7 +10,7 @@
 
 #include "graph/Execution.hpp"
 #include "graph/SetupBuilder.hpp"
-#include "passes/foliage/FoliageNode.hpp"
+#include "passes/foliage/nodes/FoliageNode.hpp"
 #include "passes/foliage/IFoliageManager.hpp"
 #include "passes/foliage/resources.hpp"
 #include "render/NodeCommands.hpp"

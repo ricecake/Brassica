@@ -1,0 +1,163 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+#define WORKGROUP_SIZE   64u
+#define MAX_FERNS        2u
+#define FRONDS_PER_FERN  6u
+#define CROSS_SECTIONS   5u   // 4 segments along each frond (matches foliage.frag leaflet frequency)
+#define VERTS_PER_FROND  10u  // CROSS_SECTIONS * 2
+#define PRIMS_PER_FROND  8u   // (CROSS_SECTIONS - 1) * 2
+#define VERTS_PER_FERN   (FRONDS_PER_FERN * VERTS_PER_FROND) // 60
+#define PRIMS_PER_FERN   (FRONDS_PER_FERN * PRIMS_PER_FROND) // 48
+#define MAX_VERTS        (MAX_FERNS * VERTS_PER_FERN)        // 120
+#define MAX_PRIMS        (MAX_FERNS * PRIMS_PER_FERN)        // 96
+
+layout(local_size_x = WORKGROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = MAX_VERTS, max_primitives = MAX_PRIMS) out;
+
+#include "bindless.glsl"
+#include "common.glsl"
+
+struct UnderstoryPatchPayload {
+	vec3  relPatchPos;
+	float patchRadius;
+	vec3  groundNormal;
+	uint  instanceCount;
+	vec3  windVec;
+	uint  patchSeed;
+	vec4  colorBottom;
+	vec4  colorTop;
+	float heightScale;
+	float widthScale;
+	float rigidity;
+	float fade;
+};
+
+taskPayloadSharedEXT UnderstoryPatchPayload patches[32];
+
+layout(location = 0) out vec3      outWorldPos[];
+layout(location = 1) out vec3      outNormal[];
+layout(location = 2) out vec2      outUV[];
+layout(location = 3) out vec4      outColor[];
+layout(location = 4) flat out uint outMaterialType[];
+layout(location = 5) out float     outFade[];
+
+void makePersistentLength(vec3 p0, inout vec3 p1, inout vec3 p2, float targetLen) {
+	float chordLen  = length(p2 - p0);
+	float polyLen   = length(p1 - p0) + length(p2 - p1);
+	float approxLen = (2.0 * chordLen + polyLen) * (1.0 / 3.0);
+	float scale     = targetLen / max(approxLen, 1e-5);
+	vec3  d01       = p1 - p0;
+	vec3  d12       = p2 - p1;
+	p1              = p0 + d01 * scale;
+	p2              = p1 + d12 * scale;
+}
+
+vec3 evalBezier(vec3 p0, vec3 p1, vec3 p2, float t) {
+	vec3 a = mix(p0, p1, t);
+	vec3 b = mix(p1, p2, t);
+	return mix(a, b, t);
+}
+
+vec3 evalBezierDerivative(vec3 p0, vec3 p1, vec3 p2, float t) {
+	return 2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1);
+}
+
+void main() {
+	uint tid                    = gl_LocalInvocationID.x;
+	UnderstoryPatchPayload data = patches[gl_WorkGroupID.x];
+
+	uint fernCount = clamp(data.instanceCount, 0u, MAX_FERNS);
+	if (fernCount == 0u) {
+		SetMeshOutputsEXT(0u, 0u);
+		return;
+	}
+
+	uint totalVerts = fernCount * VERTS_PER_FERN;
+	uint totalPrims = fernCount * PRIMS_PER_FERN;
+
+	SetMeshOutputsEXT(totalVerts, totalPrims);
+
+	vec3 upRef     = (abs(data.groundNormal.y) > 0.999) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+	vec3 tangent   = normalize(cross(upRef, data.groundNormal));
+	vec3 bitangent = cross(data.groundNormal, tangent);
+
+	vec4 fernBottom = mix(vec4(0.03, 0.18, 0.05, 1.0), data.colorBottom, 0.35);
+	vec4 fernTop    = mix(vec4(0.12, 0.58, 0.14, 1.0), data.colorTop, 0.35);
+
+	mat3 viewRot    = mat3(uViewMatrix);
+	vec3 up         = normalize(mix(vec3(0.0, 1.0, 0.0), data.groundNormal, 0.70));
+	vec3 tangentWind = data.windVec - up * dot(data.windVec, up);
+
+	for (uint v = tid; v < totalVerts; v += WORKGROUP_SIZE) {
+		uint  frondGlobal = v / VERTS_PER_FROND;
+		uint  fernId      = frondGlobal / FRONDS_PER_FERN;
+		uint  frondIdx    = frondGlobal % FRONDS_PER_FERN;
+		uint  localVert   = v % VERTS_PER_FROND;
+		uint  row         = localVert >> 1u;
+		float edgeSign    = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
+
+		uint fernSeed  = data.patchSeed ^ (fernId * 747796405u + 2891336453u);
+		uint frondSeed = fernSeed ^ (frondIdx * 2654435761u + 1013904223u);
+
+		// Rosette center projected onto terrain tangent plane
+		float alpha      = pcg_hash(fernSeed + 1u) * TAU;
+		float r          = data.patchRadius * sqrt(pcg_hash(fernSeed + 2u));
+		vec2  diskOffset = vec2(cos(alpha), sin(alpha)) * r;
+		vec3  p0         = data.relPatchPos + tangent * diskOffset.x + bitangent * diskOffset.y;
+
+		float baseYaw    = pcg_hash(fernSeed + 3u) * TAU;
+		float frondYaw   = baseYaw + float(frondIdx) * (TAU / float(FRONDS_PER_FERN)) + (pcg_hash(frondSeed + 1u) * 0.30 - 0.15);
+		vec3  frondDir   = tangent * cos(frondYaw) + bitangent * sin(frondYaw);
+		vec3  sideVec    = normalize(cross(data.groundNormal, frondDir));
+
+		float fernHeight = (0.75 + pcg_hash(fernSeed + 4u) * 0.40) * data.heightScale;
+		float frondLen   = fernHeight * (0.80 + pcg_hash(frondSeed + 2u) * 0.35);
+		float maxWidth   = (0.28 + pcg_hash(fernSeed + 5u) * 0.10) * data.widthScale * 1.6;
+
+		// Graceful outward-arching Bezier frond + length-preserving wind sway
+		float flutter  = 0.85 + 0.30 * pcg_hash(frondSeed + 3u);
+		float windResp = (1.0 - data.rigidity) * flutter * 0.65;
+
+		vec3 p1 = p0 + up * (frondLen * 0.58) + frondDir * (frondLen * 0.42) + tangentWind * (windResp * 0.25);
+		vec3 p2 = p0 + up * (frondLen * 0.24) + frondDir * (frondLen * 0.96) + tangentWind * windResp;
+		makePersistentLength(p0, p1, p2, frondLen);
+
+		float t            = float(row) / float(CROSS_SECTIONS - 1u);
+		float widthProfile = smoothstep(0.0, 0.25, t) * (1.0 - t * 0.85);
+		float halfW        = 0.5 * maxWidth * widthProfile;
+
+		vec3 spinePos   = evalBezier(p0, p1, p2, t);
+		vec3 spineDeriv = normalize(evalBezierDerivative(p0, p1, p2, t));
+
+		vec3 geomNormal = normalize(cross(spineDeriv, sideVec) + sideVec * (edgeSign * 0.25));
+		if (dot(geomNormal, data.groundNormal) < 0.0) {
+			geomNormal = -geomNormal;
+		}
+		vec3 normal = normalize(mix(data.groundNormal, geomNormal, 0.45));
+
+		vec3 relPos  = spinePos + sideVec * (edgeSign * halfW);
+		vec3 viewPos = viewRot * relPos;
+
+		gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+		outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+		outNormal[v]                      = normal;
+		outUV[v]                          = vec2(edgeSign * 0.5 + 0.5, t);
+		outColor[v]                       = mix(fernBottom, fernTop, t);
+		outMaterialType[v]                = 1u; // Fern (triggers leaflet dither in foliage.frag)
+		outFade[v]                        = data.fade;
+	}
+
+	for (uint p = tid; p < totalPrims; p += WORKGROUP_SIZE) {
+		uint frondGlobal = p / PRIMS_PER_FROND;
+		uint localPrim   = p % PRIMS_PER_FROND;
+		uint quadIdx     = localPrim >> 1u;
+		uint vBase       = frondGlobal * VERTS_PER_FROND + quadIdx * 2u;
+
+		uvec3 tri = ((localPrim & 1u) == 0u)
+			? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
+			: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
+
+		gl_PrimitiveTriangleIndicesEXT[p] = tri;
+	}
+}

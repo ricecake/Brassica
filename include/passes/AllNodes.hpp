@@ -58,3 +58,5 @@
 #include "passes/postprocess/nodes/TonemapNode.hpp"
 #include "passes/volumetrics/nodes/VolumetricFroxelGenNode.hpp"
 #include "passes/water/nodes/WaterNode.hpp"
+#include "passes/foliage/nodes/FernNode.hpp"
+#include "passes/foliage/nodes/FlowerNode.hpp"
