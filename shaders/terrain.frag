@@ -12,6 +12,7 @@ layout(location = 1) in vec3 inNormal;
 layout(location = 2) in vec4 inAlbedo;
 layout(location = 3) in vec4 inMaterial;
 layout(location = 4) in vec4 inMaterialWeights; // x=grass, y=rock, z=sand, w=snow
+layout(location = 5) in float inWaterLevel;
 
 layout(push_constant) uniform TerrainPushConstants {
 	uvec4 gridParams; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
@@ -20,12 +21,90 @@ layout(push_constant) uniform TerrainPushConstants {
 	uint  biomeIndex;
 	float waterLevel;
 	uint  weatherBiomeIndex;
+	uint  biomeTableIndex;
+	float grassDensityMultiplier;
+	float grassMaxExtent;
 } params;
 
 layout(location = 0) out vec4 outPosition;
 layout(location = 1) out vec4 outNormal;
 layout(location = 2) out vec4 outAlbedo;
 layout(location = 3) out vec4 outMaterial;
+
+vec4 fetchFoliageBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
+	return texelFetch(
+		sampler2D(uTextures2D[nonuniformEXT(biomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
+		ivec2(int(texelX), int(biomeIdx)),
+		0
+	);
+}
+
+void applyDistantGrassCover(
+	vec3        worldPos,
+	vec3        worldNormal,
+	float       waterLevel,
+	uint        weatherBiomeIndex,
+	uint        biomeTableIndex,
+	float       grassMaxExtent,
+	float       grassDensityMult,
+	inout vec3  albedo,
+	inout float roughness
+) {
+	if (grassDensityMult <= 0.001 || biomeTableIndex == 0u) {
+		return;
+	}
+
+	// Match foliage.task's exact slope and shoreline cutoffs
+	float slopeMask = smoothstep(0.50, 0.62, worldNormal.y);
+	float waterMask = smoothstep(waterLevel - 0.2, waterLevel + 0.35, worldPos.y);
+	float heightMask = smoothstep(-55.0, -45.0, worldPos.y);
+	float envMask   = slopeMask * waterMask * heightMask;
+	if (envMask <= 0.001) {
+		return;
+	}
+
+	vec4 weatherSample = sampleTerrainWeatherBiome(weatherBiomeIndex, worldPos);
+	float temp         = weatherSample.g;
+	float moisture     = weatherSample.b;
+	float severity     = weatherSample.a;
+	float precipType   = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
+	WhittakerBiome wb  = evaluateWhittakerBiome(temp, moisture, severity, precipType);
+	uint biomeIdx      = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+
+	vec4 bColorTop    = fetchFoliageBiomeTexel(biomeTableIndex, biomeIdx, 0u);
+	vec4 bColorBottom = fetchFoliageBiomeTexel(biomeTableIndex, biomeIdx, 1u);
+	vec4 bHWDF        = fetchFoliageBiomeTexel(biomeTableIndex, biomeIdx, 2u); // height, width, density, flowerRatio
+	vec4 bCVE         = fetchFoliageBiomeTexel(biomeTableIndex, biomeIdx, 4u); // colorVariability, enabled, _, _
+
+	if (bCVE.y < 0.5) {
+		return;
+	}
+
+	float coverage = clamp(bHWDF.z * grassDensityMult, 0.0, 1.0) * envMask;
+	if (coverage <= 0.001) {
+		return;
+	}
+
+	// Exact same radial fade curve as foliage.task
+	float distToCam = length(worldPos.xz - uCameraPosition.xz);
+	float grassFade = 1.0 - smoothstep(grassMaxExtent * 0.78, grassMaxExtent, distToCam);
+
+	// Low-frequency meadow mottling matching clump colorVariability so distant fields aren't uniform
+	float macroNoise = sin(worldPos.x * 0.043 + sin(worldPos.z * 0.031) * 1.7) *
+	                   cos(worldPos.z * 0.037 - sin(worldPos.x * 0.029) * 1.3);
+	vec3 canopyTint  = clamp(bColorTop.rgb + macroNoise * (bCVE.x * 0.45), 0.0, 1.0);
+
+	// Inside 3D grass ring (grassFade -> 1): root/thatch shadow base
+	// Outside 3D grass ring (grassFade -> 0): grazing-angle canopy average
+	vec3 thatchColor = bColorBottom.rgb * 0.65;
+	vec3 canopyColor = mix(bColorBottom.rgb, canopyTint, 0.68);
+	vec3 groundGrass = mix(canopyColor, thatchColor, grassFade);
+
+	// Stronger replacement in the far field where 3D blades vanish; partial thatch blend up close
+	float blendWeight = coverage * mix(0.92, 0.55, grassFade);
+	albedo            = mix(albedo, groundGrass, blendWeight);
+	roughness         = mix(roughness, 0.55, blendWeight);
+}
 
 void main() {
 	vec3 worldPos = inPosition + uCameraPosition.xyz;
@@ -34,6 +113,7 @@ void main() {
 
 	// OrganicMacroCell mCell = generateOrganicMacroCell(worldXZ, 0.5, 3);
 	// OrganicPlateData mCell = getOrganicPlate(worldXZ*(0.5+0.5*cross_noise_fbm(worldPos*0.00005, 2, sin(uTime*0.001+0.5*dot_noise(worldPos*0.0005, 0.01*uTime))*0.1).xz), 0.00025, 3.0);
+	// OrganicPlateData mCell = getOrganicPlate(worldXZ+abs(100*cross_noise_fbm(0.05*worldPos, 2, 0.0).xz), 0.005, 3.0);
 
 
 	vec3 N = normalize(inNormal);
@@ -118,8 +198,8 @@ void main() {
 	// Stationary 3-Tier Dynamic LOD Base Noises (aligned with generation.glsl)
 	// -------------------------------------------------------------------------
 	float lodDistanceScale = 0.001;
-	float baseFrequency = 0.050;
-	float growthFactor = 2.0;
+	float baseFrequency = 0.25;
+	float growthFactor = 1.550;
 
 	NoiseCascade cascade = calculateDynamicLOD(
 		effDist * lodDistanceScale,
@@ -132,24 +212,27 @@ void main() {
 	vec3 noisePosS = warpedPos * cascade.frequencies.z; // Micro (5m close up)
 
 	vec3 macroGrad3D;
-	vec2 macroValPhase = phasorNoise3DGrad(noisePosL, 1.0, waveF, windTangent, 0.68, 0.0, macroGrad3D);
-	float macroVal = macroValPhase.x / max(length(macroValPhase), 0.0001);
+	float macroVal = psrdnoise(noisePosL, vec3(0.0), 0.0, macroGrad3D);
+	// vec2 macroValPhase = phasorNoise3DGrad(noisePosL, 1.0, waveF, windTangent, 0.68, 0.0, macroGrad3D);
+	// float macroVal = macroValPhase.x / max(length(macroValPhase), 0.0001);
 
 	vec3 mediumGrad3D;
-	vec2 mediumValPhase = phasorNoise3DGrad(noisePosM, 1.0, waveF, windTangent, 0.68, 0.0, mediumGrad3D);
-	float mediumVal = mediumValPhase.x / max(length(mediumValPhase), 0.0001);
+	float mediumVal = psrdnoise(noisePosM, vec3(0.0), 0.0, mediumGrad3D);
+	// vec2 mediumValPhase = phasorNoise3DGrad(noisePosM, 1.0, waveF, windTangent, 0.68, 0.0, mediumGrad3D);
+	// float mediumVal = mediumValPhase.x / max(length(mediumValPhase), 0.0001);
 
 	vec3 microGrad3D;
-	vec2 microValPhase = phasorNoise3DGrad(noisePosS, 1.0, waveF, windTangent, 0.68, 0.0, microGrad3D);
-	float microVal = microValPhase.x / max(length(microValPhase), 0.0001);
+	float microVal = psrdnoise(noisePosS, vec3(0.0), 0.0, microGrad3D);
+	// vec2 microValPhase = phasorNoise3DGrad(noisePosS, 1.0, waveF, windTangent, 0.68, 0.0, microGrad3D);
+	// float microVal = microValPhase.x / max(length(microValPhase), 0.0001);
 
 	vec2 macroGrad  = macroGrad3D.xz * cascade.frequencies.x;
 	vec2 mediumGrad = mediumGrad3D.xz * cascade.frequencies.y;
 	vec2 microGrad  = microGrad3D.xz * cascade.frequencies.z;
 
-	macroGrad  /= (1.0 + length(macroGrad));
-	mediumGrad /= (1.0 + length(mediumGrad));
-	microGrad  /= (1.0 + length(microGrad));
+	// macroGrad  /= (1.0 + length(macroGrad));
+	// mediumGrad /= (1.0 + length(mediumGrad));
+	// microGrad  /= (1.0 + length(microGrad));
 
 	float wMacroColor  = cascade.weights.x;
 	float wMediumColor = cascade.weights.y;
@@ -321,11 +404,13 @@ void main() {
 		roughness = sqrt(clamp(roughness * roughness + toksvigVariance, 0.0, 1.0));
 	}
 
-	float wiggleMask = smoothstep(-0.05, 1.5, roughness);
-	float wiggle = wiggleMask*dot_noise_fbm(worldPos*cascade.frequencies.y, 3, mediumVal);
-	// finalAlbedo = wiggleMask*hueShift(vec4(finalAlbedo, 1.0), wiggle).rgb;
-	finalAlbedo = wiggleMask*hueShift(finalAlbedo, wiggle);
+	// float wiggleMask = smoothstep(-0.05, 1.5, roughness);
+	// float wiggle = wiggleMask*dot_noise_fbm(worldPos*cascade.frequencies.y, 3, mediumVal);
+	// // float wiggle = wiggleMask*dot_noise_fbm(worldPos*(0.5+mCell.regionID)*cascade.frequencies.y, 3, mediumVal);
+	// // finalAlbedo = wiggleMask*hueShift(vec4(finalAlbedo, 1.0), wiggle).rgb;
+	// finalAlbedo = wiggleMask*hueShift(finalAlbedo, wiggle);
 
+	// finalAlbedo *= 5*mCell.regionID;
 	// finalAlbedo.r = mCell.regionID;
 	// finalAlbedo *= smoothstep(0, 0.1, mCell.edgeDist);
 	// finalAlbedo = vec3(0.5+0.5*(dot_noise_dir(worldPos*0.25, uTime, normalize(cross(vec3(sin(uTime*0.1),1,0), normalize(N))))*0.25), 0, 0);
@@ -334,6 +419,18 @@ void main() {
 	// finalAlbedo = mCellS.barycentric;
 	// finalAlbedo = getLocalWind(worldPos, uTimeMs);
 	// roughness *= 1.0+dot(N, getLocalWind(worldPos, uTimeMs));
+
+applyDistantGrassCover(
+	        worldPos,
+	        N,
+	       params.waterLevel,
+	        params.weatherBiomeIndex,
+	        params.biomeTableIndex,
+	       params.grassMaxExtent,
+	       params.grassDensityMultiplier,
+	finalAlbedo,
+	roughness
+);
 
 	float windFade = 1.0 - smoothstep(5000, 10000, effDist);
 	if (windFade > 0.0) {
@@ -391,6 +488,11 @@ void main() {
 	// 	roughness = clamp(roughness - 0.12 * gustLean, 0.20, 0.98);
 	// }
 
+	float waterDepth = max(0.0, inWaterLevel - worldPos.y);
+	if (waterDepth > 0 && (uCameraPosition.y - inWaterLevel) <= 50.0) {
+		vec3 caustic = band(-0.1, 0.1, 0.1*waterDepth/4.0, pow(dot_noise_fbm(worldPos+normalize(N*vec3(sin(uTime), 1.0, -cos(uTime))), 3, uTime*0.125),2)) * vec3(10.0) * exp(-waterDepth * 0.135);
+		finalAlbedo *= max(vec3(1.0), caustic);
+	}
 
 	outPosition = vec4(inPosition, 0.0);
 	outNormal   = vec4(normalize(N), 1.0);

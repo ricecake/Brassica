@@ -157,9 +157,33 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 	vec3 dgrad;
 	float amp = (0.5+0.5*dot_noise_fbm(0.015*worldPos, 2, 0.25*timeSec, dgrad));
 	float mask = smoothstep(0.75, 1, amp+dot_noise_fbm(0.00125*cross(vec3(0,1,0), base)*(worldPos+dgrad), 2, 0.25*timeSec));
-	if (amp * mask < 0.5) {
-		return 0.5*(base+0.1*dgrad)*(0.90+0.10*sin(amp+mask+timeSec));
-	}
+	// Can the dot be made to cause the arc to go to the side by changing mix angles via gradient drop?
+	// Do something like dot/cross noise, but use world position to project onto a sphere, and use sphere radius as a sort of tile measure?
+	return clamp(dot(dgrad, base),0,1)*0.5*(base+0.1*dgrad)*(0.90+0.10*sin(amp+mask+timeSec));
+
+	// if (amp * mask < 0.75) {
+	// 	return 0.5*(base+0.1*dgrad)*(0.90+0.10*sin(amp+mask+timeSec));
+	// }
+
+	// vec3 prevailing = amp*base*mask;
+	// vec2 baseDir      = (prevailing.xz);
+	// mat3 grad;
+	// cross_noise_fbm((vec3(worldPos.x, 0.0, worldPos.z)+dgrad)*0.01, 2, 0.0625*timeSec, grad);
+	// vec3 meanderNoise = get_curl(grad);
+	// float angleOffset = meanderNoise.x * 0.35;
+	// float ca = cos(angleOffset);
+	// float sa = sin(angleOffset);
+	// vec2 dir2D = vec2(ca * baseDir.x - sa * baseDir.y, sa * baseDir.x + ca * baseDir.y);
+
+	// vec3 dir = vec3(dir2D.x, 0.0, dir2D.y);
+	// vec3 windGrad3D;
+	// vec2 windValPhase = phasorNoise3DGrad(worldPos*0.0001, 1.0, dir, (dir), 0.0, 0.01*timeSec, windGrad3D);
+
+	// float mag = length(dir);
+	// return dir * mix(1.0, (0.70+0.30*sin(3*exp(-5*windValPhase.y))), smoothstep(0.1, 0.4, length(project(windGrad3D, dir))));
+
+
+/*
 	vec3 prevailing = amp*base*mask;
 	// vec3 prevailing = getPrevailingWind3(worldPos);
 	// vec3 T = cross(prevailing, vec3(0,1,0));
@@ -193,4 +217,5 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 	// return dir *pow((0.5+0.5*sin(exp(-0.1*length(windValPhase)))), 2);// * mix(1.0, 0.5+0.5*sin(mask+exp(-mag*uTime)), mask);
 	return dir * mix(1.0, (0.70+0.30*sin(3*exp(-5*windValPhase.y))), smoothstep(0.1, 0.4, length(project(windGrad3D, dir))));
 	// return prevailing + (0.5 * local + mix(local, curl, 0.125*gust));
+*/
 }

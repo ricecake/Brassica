@@ -43,9 +43,12 @@ namespace brassica {
 		std::uint32_t biomeIndex{0};
 		float         waterLevel{0.0f};
 		std::uint32_t weatherBiomeIndex{0};
+		std::uint32_t biomeTableIndex{0};
+		float grassDensityMultiplier{1.0f};
+		float grassMaxExtent{1024.0f};
 	};
 
-	static_assert(sizeof(TerrainPushConstants) == 36, "TerrainPushConstants size must be 36 bytes");
+	static_assert(sizeof(TerrainPushConstants) == 48, "TerrainPushConstants size must be 48 bytes");
 
 	// Replaces TerrainPass: no per-node descriptor set (UpdateClipmapDescriptor and its set-1
 	// layout/pool are gone), no push-constant/descriptor mismatch between task and mesh stages --
@@ -127,6 +130,7 @@ namespace brassica {
 			r.Read<TerrainMinMaxTexture>();
 			r.Read<TerrainBiomeTexture>();
 			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<FoliageBiomeTableTexture>();
 			r.ReadPrevious<ShadingRateMap>().ShadingRateTexelSize(
 				{s_shadingRateTileWidth, s_shadingRateTileHeight}
 			);
@@ -137,6 +141,14 @@ namespace brassica {
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
 			push.biomeIndex = ctx.Index<TerrainBiomeTexture>();
 			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.biomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
+			if (ServiceLocator::Instance().Has<IFoliageManager>()) {
+				auto mgr = ServiceLocator::Instance().Get<IFoliageManager>();
+				auto props = mgr->GetGlobalProperties();
+
+				push.grassDensityMultiplier = props.enabled ? props.densityMultiplier : 0.0f;
+				push.grassMaxExtent = std::min(props.baseTileSize, 6.0f) * pow(props.lodScaleFactor, float(props.maxLODs - 1)) * props.tilesPerRow * 0.5f;
+			}
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};
 			std::array<vk::Format, 4>      colorFormats{

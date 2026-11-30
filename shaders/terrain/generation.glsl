@@ -875,21 +875,22 @@ MicroDetailResult evaluateMicroDetail(
         float w = amp * nyquistFade;
 
         vec3 grad3D;
-        vec2 valPhase = phasorNoise3DGrad(warpedPos * freq, 1.0, waveF, windTangent, 0.68, 0.0, grad3D);
-        float mag = length(valPhase);
+        // vec2 valPhase = phasorNoise3DGrad(warpedPos * freq, 1.0, waveF, windTangent, 0.68, 0.0, grad3D);
+        // float mag = length(valPhase);
+        float mag = psrdnoise(warpedPos * freq, vec3(0.0), 0.0, grad3D);
 
-        // Attenuate near destructive-interference nulls where phase and its gradient singularize
-        float nullFade = smoothstep(0.05, 0.35, mag);
-        if (nullFade > 0.0 && !any(isnan(grad3D.xz)) && !any(isinf(grad3D.xz))) {
-            float phasorCos = (valPhase.x / max(mag, 1e-4)) * nullFade;
+        // // Attenuate near destructive-interference nulls where phase and its gradient singularize
+        // float nullFade = smoothstep(0.05, 0.35, mag);
+        // if (nullFade > 0.0 && !any(isnan(grad3D.xz)) && !any(isinf(grad3D.xz))) {
+        //     float phasorCos = (valPhase.x / max(mag, 1e-4)) * nullFade;
 
-            // Soft-clamp grad3D against 1/r phase-singularity spikes while preserving 2*PI slope scale
-            vec2 safeGrad = grad3D.xz / (1.0 + length(grad3D.xz) / 6.2831853);
-            vec2 dHdxz = safeGrad * freq * w * nullFade;
+        //     // Soft-clamp grad3D against 1/r phase-singularity spikes while preserving 2*PI slope scale
+        //     vec2 safeGrad = grad3D.xz / (1.0 + length(grad3D.xz) / 6.2831853);
+        //     vec2 dHdxz = safeGrad * freq * w * nullFade;
 
-            res.height_delta += phasorCos * w;
-            res.slope_delta  += vec2(dHdxz.x, poleFlipped ? -dHdxz.y : dHdxz.y);
-        }
+        //     res.height_delta += phasorCos * w;
+        //     res.slope_delta  += vec2(dHdxz.x, poleFlipped ? -dHdxz.y : dHdxz.y);
+        // }
 
         freq *= 2.0;
         amp *= 0.5;

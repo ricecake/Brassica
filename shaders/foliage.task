@@ -218,9 +218,9 @@ void main() {
 						params.weatherBiomeIndex,
 						vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y)
 					);
-					float temp       = weatherSample.r;
-					float moisture   = weatherSample.g;
-					float severity   = weatherSample.b;
+					float temp       = weatherSample.g;
+					float moisture   = weatherSample.b;
+					float severity   = weatherSample.a;
 					float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
 					WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
 					uint biomeIdx    = uint(clamp(wb.biomeIndex, 0.0, 9.0));
