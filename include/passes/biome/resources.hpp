@@ -43,10 +43,6 @@ namespace brassica {
 		static constexpr std::uint32_t kDim = constants::Weather::kCoverageTextureDim;
 	};
 
-	struct TerrainWeatherPingPongTexture: WeatherBiomeImage2D<TerrainWeatherPingPongTexture> {
-		static constexpr std::uint32_t kDim = constants::Weather::kSimTextureDim;
-	};
-
 	struct TerrainWeatherMapATexture: WeatherBiomeImage2D<TerrainWeatherMapATexture> {
 		static constexpr std::uint32_t kDim = constants::Weather::kCoverageTextureDim;
 	};
