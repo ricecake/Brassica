@@ -31,7 +31,8 @@ namespace brassica {
 		std::uint32_t skyViewIndex{0};
 		std::uint32_t weatherBiomeIndex{0};
 		std::uint32_t cloudShadowIndex{0};
-		std::uint32_t volumeIndex{0}; // sampled bindless index for CloudDetailVolume
+		std::uint32_t volumeIndex{0};
+		std::uint32_t azimuthGuideIndex{0}; // sampled bindless index for CloudAzimuthGuideTexture
 		std::uint32_t colorStorageIdx{0};
 		std::uint32_t transmittanceStorageIdx{0};
 		std::uint32_t depthStorageIdx{0};
@@ -39,6 +40,7 @@ namespace brassica {
 		std::uint32_t outputWidth{0};
 		std::uint32_t outputHeight{0};
 		float         deltaTime{0.016f};
+		std::uint32_t pad{0};
 	};
 
 	// Raymarches CloudDetailVolume into CloudColor/CloudTransmittance (the visible result) and
@@ -92,6 +94,7 @@ namespace brassica {
 			// glow localization, climate_ca.comp/cloud_raymarch.comp), not the reserved
 			// GpuLightsBuffer light-slot range -- those are for terrain/fog lighting instead.
 			r.Read<LightningStrikePool>();
+			r.Read<CloudAzimuthGuideTexture>();
 			r.Create<CloudColor>();
 			r.Create<CloudTransmittance>();
 			r.Create<CloudDepth>();
@@ -106,6 +109,7 @@ namespace brassica {
 			push.skyViewIndex = ctx.Index<SkyViewLUT>();
 			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
 			push.cloudShadowIndex = ctx.Index<CloudShadowMap>();
+			push.azimuthGuideIndex = ctx.Index<CloudAzimuthGuideTexture>();
 			push.colorStorageIdx = ctx.StorageIndex<CloudColor>();
 			push.transmittanceStorageIdx = ctx.StorageIndex<CloudTransmittance>();
 			push.depthStorageIdx = ctx.StorageIndex<CloudDepth>();

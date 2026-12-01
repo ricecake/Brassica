@@ -60,3 +60,4 @@
 #include "passes/water/nodes/WaterNode.hpp"
 #include "passes/foliage/nodes/FernNode.hpp"
 #include "passes/foliage/nodes/FlowerNode.hpp"
+#include "passes/clouds/nodes/CloudAzimuthGuideNode.hpp"

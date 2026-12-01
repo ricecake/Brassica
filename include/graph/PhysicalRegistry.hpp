@@ -140,6 +140,7 @@ namespace brassica::graph {
 			std::uint32_t           sampledImage3DBinding = 5;
 			std::uint32_t           storageBufferBinding = 6;
 			std::uint32_t           stencilImage2DBinding = 7;
+			std::uint32_t           sampledUintImage2DBinding = 8;
 
 			// The always-bound frame set (set 0) -- just the per-frame UBO. Genuinely varies by
 			// active frame index (Engine::DrawFrame rebuilds this every frame); this registry

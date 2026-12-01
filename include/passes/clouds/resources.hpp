@@ -116,4 +116,13 @@ namespace brassica {
 	// "history depth" resource needed beyond this channel).
 	struct CloudMoments: ScreenImage2D<CloudMoments, graph::Lifetime::Persistent>, detail::CloudRaymarchOutputShape {};
 
+	struct CloudAzimuthGuideTexture : FixedImage2D<CloudAzimuthGuideTexture, graph::Lifetime::Persistent> {
+		static constexpr std::uint32_t kWidth = 1024;
+		static constexpr std::uint32_t kHeight = 1;
+		static constexpr vk::Format kFormat = vk::Format::eR32G32B32A32Uint;
+		static constexpr vk::ImageUsageFlags kUsage = vk::ImageUsageFlagBits::eStorage |
+			vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+
+	};
+
 } // namespace brassica
