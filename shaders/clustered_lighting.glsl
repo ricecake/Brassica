@@ -1,16 +1,89 @@
 #ifndef BRASSICA_CLUSTERED_LIGHTING_GLSL
 #define BRASSICA_CLUSTERED_LIGHTING_GLSL
 
+#include "bindless_tlas.glsl"
 #include "lighting.glsl"
+#include "terrain.glsl"
 #include "helpers/lighting.glsl"
 #include "helpers/octahedral.glsl"
+#include "helpers/cloud_shadow.glsl"
 #include "atmosphere/common.glsl"
 #include "helpers/whittaker.glsl"
 #include "external/lygia/lighting/common/gtaoMultiBounce.glsl"
 
-// getClusterIndex() now lives in lighting.glsl (this file's own #include above already pulls
-// it in) -- shared with shaders/volumetric_froxel_gen.comp, which needs it without this file's
-// heavier PBR/GTAO includes.
+// Decor (trees/bushes/rocks) shadow occlusion test against DecorTLAS.
+// Returns 1.0 (unoccluded) or 0.0 (occluded).
+float evaluateDecorShadow(vec3 rayOrigin, vec3 rayDir, uint tlasIndex) {
+	if (tlasIndex == 0u || tlasIndex == 0xFFFFFFFFu) {
+		return 1.0;
+	}
+
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(
+		rq,
+		uTLAS[nonuniformEXT(tlasIndex)],
+		gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+		0xFF,
+		rayOrigin,
+		0.01,
+		rayDir,
+		10000.0
+	);
+
+	while (rayQueryProceedEXT(rq)) {
+	}
+
+	return rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionNoneEXT ? 1.0 : 0.0;
+}
+
+float evaluateDirectionalShadow(
+	vec3  fragPos,
+	vec3  N,
+	vec3  L,
+	uint  lightIndex,
+	uint  shadowMapIndex,
+	uint  cloudShadowIndex,
+	uint  decorTlasIndex,
+	uvec4 gridParams
+) {
+	const float kPenumbra = 8.0;
+	float softNdotL = clamp(dot(N, L) * kPenumbra, 0.0, 1.0);
+	if (softNdotL <= 0.0) {
+		return 0.0;
+	}
+
+	float shadowMask = softNdotL;
+
+	float cosTheta = clamp(dot(N, L), 0.0, 1.0);
+	float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+	const float minBias = 0.1;
+	const float maxBias = 0.5;
+	vec3 rayOrigin = fragPos + (L * cosTheta * minBias) + (N * sinTheta * maxBias);
+
+	// Terrain shadow map and cloud Beer shadow map are authored for the primary directional light (index 0).
+	if (lightIndex == 0u) {
+		if (shadowMapIndex > 0u && shadowMapIndex != 0xFFFFFFFFu) {
+			float raySoftShadow = evaluateTerrainShadowFromMap(shadowMapIndex, rayOrigin, L, gridParams.w);
+			shadowMask = min(shadowMask, raySoftShadow);
+		}
+
+		if (shadowMask > 0.0) {
+			float decorShadow = evaluateDecorShadow(rayOrigin, L, decorTlasIndex);
+			shadowMask = min(shadowMask, decorShadow);
+		}
+
+		if (shadowMask > 0.0 && cloudShadowIndex > 0u && cloudShadowIndex != 0xFFFFFFFFu && L.y > 0.001) {
+			vec4 cloudShadowData = sampleCloudShadow(cloudShadowIndex, fragPos, L, uCameraPosition.xyz, 320000.0);
+			shadowMask *= cloudShadowData.a;
+		}
+	} else if (L.y > 0.001) {
+		// Secondary directional light (moon) can still use live TLAS ray queries against L.
+		float decorShadow = evaluateDecorShadow(rayOrigin, L, decorTlasIndex);
+		shadowMask = min(shadowMask, decorShadow);
+	}
+
+	return shadowMask;
+}
 
 /**
  * High-level GLSL helper to evaluate clustered local light contribution with Cook-Torrance PBR BRDF.
@@ -27,7 +100,10 @@ LightingResult evaluateClusteredLightContributionPBR(
 	uint  minMaxIndex,
 	uvec4 gridParams, // x = numLODs, w = textureDim -- same layout as every terrain-aware pass's own push constants
 	uint  cpuLightsIndex,
-	uint  gpuLightsIndex
+	uint  gpuLightsIndex,
+	uint  shadowMapIndex,
+	uint  cloudShadowIndex,
+	uint  decorTlasIndex
 ) {
 	vec3 N = normalize(normal);
 	vec3 V = normalize(uCameraPosition.xyz - frag_pos);
@@ -52,9 +128,22 @@ LightingResult evaluateClusteredLightContributionPBR(
 				L,
 				attenuation
 			);
+			if (attenuation <= 0.0) continue;
+
+			float shadowMask = evaluateDirectionalShadow(
+				frag_pos,
+				N,
+				L,
+				i,
+				shadowMapIndex,
+				cloudShadowIndex,
+				decorTlasIndex,
+				gridParams
+			);
+			if (shadowMask <= 0.0) continue;
 
 			vec3 radiance = dirLight.color * (dirLight.intensity * PBR_INTENSITY_BOOST) * attenuation;
-			evaluate_brdf(N, V, L, material, radiance, 1.0, result);
+			evaluate_brdf(N, V, L, material, radiance, shadowMask, result);
 		}
 	}
 
@@ -149,12 +238,6 @@ LightingResult evaluateClusteredLightContributionPBR(
 		evaluate_brdf(N, V, L, material, radiance, 1.0, result);
 	}
 
-	// terrainClipmapLevelFor can return numLevels itself as an "out of clipmap coverage" sentinel
-	// (its own comment in terrain.glsl), not a valid array-layer index -- every other caller
-	// (traceTerrainOcclusion, calculateTerrainSoftShadow) clamps to numLevels-1 before using it;
-	// this one didn't, so most distant terrain (anything past LOD 0's own half-extent) fed an
-	// out-of-bounds layer index into sampleTerrainMinMaxMip, reading undefined data and collapsing
-	// terrainOcc toward 0 almost everywhere.
 	uint  numLevels = max(gridParams.x, 1u);
 	uint  terrainOccLevel = min(terrainClipmapLevelFor(frag_pos.xz, gridParams.w, gridParams.x), numLevels - 1u);
 	float terrainOcc = calculateTerrainOcclusion(frag_pos, minMaxIndex, terrainOccLevel, gridParams.w);
@@ -202,10 +285,6 @@ LightingResult evaluateClusteredLightContributionPBR(
 
 	vec3 multiBounceAO = gtaoMultiBounce(gtaoVal, material.albedo);
 
-	// AO is physically an indirect-light-only effect, but indirect light is a small fraction
-	// of outdoor daylight here, so a pure indirect-only application is nearly invisible.
-	// aoDirectInfluence lets a configurable fraction of it read as contact shadowing on
-	// direct-lit surfaces too, purely for visual legibility of contouring/enclosure.
 	result.color *= mix(vec3(1.0), multiBounceAO, clamp(aoDirectInfluence, 0.0, 1.0));
 
 	vec3 spatialSHAmbient = getSpatialAmbientSH(frag_pos, N);
@@ -217,9 +296,31 @@ LightingResult evaluateClusteredLightContributionPBR(
 	return result;
 }
 
+// Backwards-compatible overloads for unshadowed callers (e.g. forward/translucency passes).
+LightingResult evaluateClusteredLightContributionPBR(
+	vec3  frag_pos,
+	vec3  normal,
+	Material material,
+	uint  skyViewIndex,
+	uint  weatherBiomeIndex,
+	uint  gtaoIndex,
+	vec2  uv,
+	float aoDirectInfluence,
+	uint  minMaxIndex,
+	uvec4 gridParams,
+	uint  cpuLightsIndex,
+	uint  gpuLightsIndex
+) {
+	return evaluateClusteredLightContributionPBR(
+		frag_pos, normal, material, skyViewIndex, weatherBiomeIndex, gtaoIndex, uv,
+		aoDirectInfluence, minMaxIndex, gridParams, cpuLightsIndex, gpuLightsIndex,
+		0u, 0u, 0u
+	);
+}
+
 LightingResult evaluateClusteredLightContributionPBR(vec3 frag_pos, vec3 normal, Material material) {
 	return evaluateClusteredLightContributionPBR(
-		frag_pos, normal, material, 0u, 0u, 0u, vec2(0.5), 0.0, 0u, uvec4(0), 0u, 0u
+		frag_pos, normal, material, 0u, 0u, 0u, vec2(0.5), 0.0, 0u, uvec4(0), 0u, 0u, 0u, 0u, 0u
 	);
 }
 
