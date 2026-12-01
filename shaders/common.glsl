@@ -1140,3 +1140,113 @@ vec3 project(vec3 a, vec3 b) {
 vec3 reject(vec3 a, vec3 b) {
     return a - project(a, b);
 }
+
+mat3 axisAngle(vec3 axis, float angle) {
+    vec3 a = normalize(axis);
+    float c = cos(angle);
+    float s = sin(angle);
+    float t = 1.0 - c;
+    return mat3(
+        t * a.x * a.x + c,       t * a.x * a.y + s * a.z, t * a.x * a.z - s * a.y,
+        t * a.x * a.y - s * a.z, t * a.y * a.y + c,       t * a.y * a.z + s * a.x,
+        t * a.x * a.z + s * a.y, t * a.y * a.z - s * a.x, t * a.z * a.z + c
+    );
+}
+
+float gyroid6D(vec3 pA, vec3 pB, out vec3 gradPA, out vec3 gradPB) {
+    const float c = cos(1.17809725); // 3 * pi / 8
+    const float s = sin(1.17809725);
+    mat3 rA = axisAngle(vec3(1.0, 1.61803399, 2.23606798), 1.91063324);
+    mat3 rB = axisAngle(vec3(1.41421356, 1.73205081, 2.71828183), 2.35619449);
+
+    vec3 psiA = rA * (c * pA - s * pB);
+    vec3 psiB = rB * (s * pA + c * pB);
+
+    vec3 sinA = sin(psiA), cosA = cos(psiA);
+    vec3 sinB = sin(psiB), cosB = cos(psiB);
+
+    float val = dot(sinA, cosB) + dot(sinB, cosA.yzx);
+
+    vec3 dPsiA = cosA * cosB - sinA * sinB.zxy;
+    vec3 dPsiB = cosB * cosA.yzx - sinB * sinA;
+
+    vec3 tA = transpose(rA) * dPsiA;
+    vec3 tB = transpose(rB) * dPsiB;
+    gradPA =  c * tA + s * tB;
+    gradPB = -s * tA + c * tB;
+    return val;
+}
+
+// Evaluates periodic 3D gyroid FBM and exact spatial gradient in R^3.
+// phaseOffset: torus angle offset in radians (preserves periodicity for any value)
+// permuteBasis: false for potential phi1, true for orthogonalized potential phi2
+float tilingGyroidFbm3D(
+    vec3 worldPos,
+    vec3 period,
+    vec3 phaseOffset,
+    int octaves,
+    bool permuteBasis,
+    out vec3 outGrad
+) {
+    const float TAU = 6.28318530718;
+    vec3 omega  = TAU / period;
+    vec3 radius = period / TAU;
+    vec3 theta  = omega * worldPos + phaseOffset;
+
+    vec3 cosT = cos(theta);
+    vec3 sinT = sin(theta);
+
+    vec3 pA = radius * cosT;
+    vec3 pB = radius * sinT;
+
+    float sum = 0.0;
+    float amp = 0.5;
+    float freq = 1.0;
+    vec3 totalGradA = vec3(0.0);
+    vec3 totalGradB = vec3(0.0);
+
+    for (int i = 0; i < octaves; ++i) {
+        vec3 gA, gB;
+        if (!permuteBasis) {
+            sum += amp * gyroid6D(pA * freq, pB * freq, gA, gB);
+        } else {
+            // Orthogonal O(6) signed permutation: qA = -pB.yzx, qB = pA.zxy
+            vec3 gQA, gQB;
+            sum += amp * gyroid6D(-pB.yzx * freq, pA.zxy * freq, gQA, gQB);
+            gA =  gQB.yzx;
+            gB = -gQA.zxy;
+        }
+
+        totalGradA += (amp * freq) * gA;
+        totalGradB += (amp * freq) * gB;
+
+        freq *= permuteBasis ? 2.0710678 : 2.031947;
+        amp  *= 0.5;
+    }
+
+    // Isometric pullback J^T: R^6 -> R^3 (radius * omega == 1 cancels out)
+    outGrad = -sinT * totalGradA + cosT * totalGradB;
+    return sum;
+}
+
+vec3 getPeriodicCurlWind3D(
+    vec3 worldPos,
+    vec3 prevailingWind,
+    vec3 period,
+    float loopPhase,
+    float turbulenceSpeed,
+    int octaves
+) {
+    const float TAU = 6.28318530718;
+
+    // Integer cycle multipliers per period make both space and time strictly periodic
+    vec3 timePhase1 = TAU * loopPhase * vec3(1.0, 1.0, -1.0);
+    vec3 timePhase2 = TAU * loopPhase * vec3(-1.0, 2.0, 1.0) + vec3(2.0943951, 4.1887902, 1.0471976);
+
+    vec3 gradPhi1, gradPhi2;
+    tilingGyroidFbm3D(worldPos, period, timePhase1, octaves, false, gradPhi1);
+    tilingGyroidFbm3D(worldPos, period, timePhase2, octaves, true,  gradPhi2);
+
+    vec3 curlVel = cross(gradPhi1, gradPhi2);
+    return prevailingWind + curlVel * turbulenceSpeed;
+}

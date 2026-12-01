@@ -122,15 +122,15 @@ vec3 sampleFogUpTo(vec3 worldRayDir, float d, float ditherOffset, out vec3 outTr
 		outTransmittance = mix(t1, t2, blend);
 	}
 
-	float camAltKM = uCameraPosition.y / 1000.0;
-	float waterLevelKM = u_waterLevel / 1000.0;
-	if (camAltKM < waterLevelKM) {
-		vec3  waterExtCoeff = vec3(0.45, 0.08, 0.03); // Red attenuated fastest
-		float distKM = d / 1000.0;
-		vec3  waterTrans = exp(-waterExtCoeff * distKM);
-		outTransmittance *= waterTrans;
-		scattering *= waterTrans;
-	}
+	// float camAltKM = uCameraPosition.y / 1000.0;
+	// float waterLevelKM = u_waterLevel / 1000.0;
+	// if (camAltKM < waterLevelKM) {
+	// 	vec3  waterExtCoeff = vec3(0.45, 0.08, 0.03); // Red attenuated fastest
+	// 	float distKM = d / 1000.0;
+	// 	vec3  waterTrans = exp(-waterExtCoeff * distKM);
+	// 	outTransmittance *= waterTrans;
+	// 	scattering *= waterTrans;
+	// }
 
 	return scattering;
 }
