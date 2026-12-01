@@ -24,12 +24,27 @@ layout(push_constant) uniform TerrainPushConstants {
 	uint  biomeTableIndex;
 	float grassDensityMultiplier;
 	float grassMaxExtent;
+	uint hydroMapIndex;
 } params;
 
 layout(location = 0) out vec4 outPosition;
 layout(location = 1) out vec4 outNormal;
 layout(location = 2) out vec4 outAlbedo;
 layout(location = 3) out vec4 outMaterial;
+
+
+vec4 sampleHydrologySmooth(uint texIdx, vec2 worldXZ) {
+       float worldExtent = 2.0 * FAKE_PLANET_RADIUS * PI;
+       vec2 uv = fract((worldXZ / worldExtent) + 0.5);
+
+       vec2 texelCoord = uv * vec2(2048) - 0.5;
+       ivec2 p00 = ivec2(floor(texelCoord));
+       vec2 f = fract(texelCoord);
+
+       ivec2 c00 = (p00 + ivec2(0, 0) + 2048) % 2048;
+
+       return SAMPLE_2D_NEAREST_FETCH(texIdx, c00, 0);
+}
 
 vec4 fetchFoliageBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
 	return texelFetch(
@@ -1103,6 +1118,9 @@ void main() {
 		vec3 caustic = band(-0.1, 0.1, 0.1*waterDepth/4.0, pow(dot_noise_fbm(worldPos+normalize(N*vec3(sin(uTime), 1.0, -cos(uTime))), 3, uTime*0.125),2)) * vec3(10.0) * exp(-waterDepth * 0.135);
 		finalAlbedo *= max(vec3(1.0), caustic);
 	}
+
+	// vec4 hydro = sampleHydrologySmooth(params.hydroMapIndex, worldXZ);
+	// finalAlbedo = vec3(abs(hydro.g));
 
 	outPosition = vec4(inPosition, 0.0);
 	outNormal   = vec4(normalize(N), 1.0);

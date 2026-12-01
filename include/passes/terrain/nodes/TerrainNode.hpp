@@ -49,9 +49,10 @@ namespace brassica {
 		std::uint32_t biomeTableIndex{0};
 		float grassDensityMultiplier{1.0f};
 		float grassMaxExtent{1024.0f};
+		std::uint32_t hydroMapIdx{0};
 	};
 
-	static_assert(sizeof(TerrainPushConstants) == 48, "TerrainPushConstants size must be 48 bytes");
+	static_assert(sizeof(TerrainPushConstants) == 52, "TerrainPushConstants size must be 52 bytes");
 
 	// Replaces TerrainPass: no per-node descriptor set (UpdateClipmapDescriptor and its set-1
 	// layout/pool are gone), no push-constant/descriptor mismatch between task and mesh stages --
@@ -134,6 +135,7 @@ namespace brassica {
 			r.Read<TerrainBiomeTexture>();
 			r.Read<TerrainWeatherBiomeTexture>();
 			r.Read<FoliageBiomeTableTexture>();
+			r.Read<TerrainHydroMapTexture>();
 			r.ReadPrevious<ShadingRateMap>().ShadingRateTexelSize(
 				{s_shadingRateTileWidth, s_shadingRateTileHeight}
 			);
@@ -144,6 +146,7 @@ namespace brassica {
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
 			push.biomeIndex = ctx.Index<TerrainBiomeTexture>();
 			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.hydroMapIdx = ctx.Index<TerrainHydroMapTexture>();
 			push.biomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
 			if (ServiceLocator::Instance().Has<IFoliageManager>()) {
 				auto mgr = ServiceLocator::Instance().Get<IFoliageManager>();

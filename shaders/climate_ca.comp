@@ -17,10 +17,13 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(push_constant) uniform ClimateCAPushConstants {
 	uint inMapStorageIdx1;      // Input CA Map 1 (elevation, airMoisture, groundwater, vegetation)
 	uint inMapStorageIdx2;      // Input CA Map 2 (waterLevel, slope, substrate, aerosol)
+	uint inMapStorageIdx3;      // Input CA Map 3 (waterLevel, slope, substrate, aerosol)
 	uint outMapStorageIdx1;     // Output CA Map 1
 	uint outMapStorageIdx2;     // Output CA Map 2
+	uint outMapStorageIdx3;     // Output CA Map 3
 	uint weatherOutStorageIdx;  // Output weather coverage storage image
 	uint biomeOutStorageIdx;    // Output Whittaker biome storage image
+	uint hydroOutStorageIdx;    // Output hydrology map
 	uint textureDim;            // Texture grid dimension (e.g. 2048)
 	uint cellOffset;            // Row offset for partial update
 	uint cellsPerUpdate;        // Number of rows in partial update
@@ -239,6 +242,121 @@ void main() {
 	gwOutflow = min(gwOutflow, me1.groundwater);
 	next1.groundwater = max(0.0, me1.groundwater + rain + (gwInflow - gwOutflow) - soilEvaporation);
 
+
+// --- 7. HYDROLOGY, SENTINEL EROSION & FLOW RECORDING ---
+vec4 me3Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx3)], pos);
+float surfWater = me3Data.r;
+float flowAccum = me3Data.g;
+float hDelta    = me3Data.b;
+float geoAge    = me3Data.a; // 0.0 = fresh/cratered (fast erosion), 1.0 = mature (slow)
+
+// Effective terrain height including current erosion perturbance
+float myBaseH   = me1.elevation;
+float myEffH    = myBaseH + hDelta;
+float oceanLvl  = 0.02; // Matches your existing ocean threshold (me1.elevation <= 0.02)
+
+// 1. Runoff generation: excess rain over saturated soil + shallow water table seepage
+float soilSaturation = smoothstep(0.6, 1.0, next1.groundwater);
+float tableSeepage   = max(0.0, me2.waterLevel - myEffH) * 0.25;
+float runoffAdded    = rain * mix(0.15, 0.95, soilSaturation) + tableSeepage;
+
+// Infiltration back into groundwater if water table is deep
+float infiltration   = min(surfWater, max(0.0, myEffH - me2.waterLevel) * 0.05 * (1.0 - soilSaturation));
+surfWater = max(0.0, surfWater + runoffAdded - infiltration);
+
+// 2. 8-Neighbor kinematic water routing (with diagonal distance weighting)
+const ivec2 nOffsets[8] = ivec2[8](
+	ivec2( 1, 0), ivec2(-1, 0), ivec2(0,  1), ivec2(0, -1),
+	ivec2( 1, 1), ivec2(-1, 1), ivec2(1, -1), ivec2(-1,-1)
+);
+const float nDist[8] = float[8](1.0, 1.0, 1.0, 1.0, 1.4142, 1.4142, 1.4142, 1.4142);
+
+float myTotalH = myEffH + surfWater;
+float weights[8];
+float weightSum = 0.0;
+float maxDrop = 0.0;
+
+for (int i = 0; i < 8; i++) {
+	ivec2 nPos = ivec2((pos.x + nOffsets[i].x + dim) % dim, (pos.y + nOffsets[i].y + dim) % dim);
+	float nBaseH = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], nPos).r;
+	vec4  n3Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx3)], nPos);
+	float nTotalH = (nBaseH + n3Data.b) + n3Data.r;
+
+	float drop = (myTotalH - nTotalH) / nDist[i];
+	if (drop > 0.0) {
+		weights[i] = pow(drop, 1.3); // Slight exponent concentrates flow into dendritic channels
+		weightSum += weights[i];
+		maxDrop = max(maxDrop, drop);
+	} else {
+		weights[i] = 0.0;
+	}
+}
+
+// Compute outgoing surface water & gather incoming water from neighbors
+float outWater = (weightSum > 0.0) ? min(surfWater * 0.85, maxDrop * 0.5) : 0.0;
+float inWater  = 0.0;
+
+for (int i = 0; i < 8; i++) {
+	ivec2 nPos = ivec2((pos.x + nOffsets[i].x + dim) % dim, (pos.y + nOffsets[i].y + dim) % dim);
+	float nBaseH = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], nPos).r;
+	vec4  n3Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx3)], nPos);
+	float nEffH  = nBaseH + n3Data.b;
+	float nSurfW = n3Data.r;
+	float nTotH  = nEffH + nSurfW;
+
+	// If neighbor is higher than us, estimate its share flowing into our cell
+	if (nTotH > myTotalH && nSurfW > 0.0) {
+		float dropToMe = (nTotH - myTotalH) / nDist[i];
+		// Approximate neighbor outflow share using local slope ratio
+		float nOut = min(nSurfW * 0.85, dropToMe * 0.5);
+		inWater += nOut * 0.25; // Conservative inflow fraction; mass-balanced via surfWater cap
+	}
+}
+
+float nextSurfWater = max(0.0, surfWater - outWater + inWater - (BASE_EVAPORATION * 0.5));
+
+// Ocean boundary: clamp surface water above sea level and dampen erosion velocity
+bool isOcean = (myEffH <= oceanLvl);
+if (isOcean) {
+	nextSurfWater = max(0.0, oceanLvl - myEffH);
+}
+
+// 3. Record Flow Accumulation (EMA so rivers adapt to storm shifts without resetting)
+float instantFlux = outWater + inWater;
+float nextFlowAccum = mix(flowAccum, instantFlux, 0.08);
+
+// 4. Sentinel-Modulated Erosion & Deposition
+// Fast geological rate when geoAge ~ 0.0; slows down 50x once matured near 1.0
+float erosionSpeed = mix(0.25, 0.005, smoothstep(0.0, 1.0, geoAge));
+
+// Ground material resistance: high substrate = loose sediment (erodes easily), low = hard bedrock
+// Living vegetation roots also armor the soil against erosion
+float materialErodibility = mix(0.2, 1.0, me2.substrate) * (1.0 - livingVeg * 0.65);
+
+float streamPower = sqrt(nextFlowAccum) * max(maxDrop, 0.001);
+float nextHDelta = hDelta;
+
+if (!isOcean && weightSum > 0.0) {
+	// Carve channels where stream power exceeds threshold
+	float erodeAmount = streamPower * erosionSpeed * materialErodibility;
+	// Prevent carving infinite pits below ocean floor
+	erodeAmount = min(erodeAmount, max(0.0, myEffH - (oceanLvl - 0.01)));
+	nextHDelta -= erodeAmount;
+} else if (flowAccum > 0.002 && maxDrop < 0.002) {
+	// Alluvial fan / river delta deposition where fast water hits flat ground or ocean
+	float depositAmount = flowAccum * erosionSpeed * 0.35;
+	nextHDelta += depositAmount;
+}
+
+// 5. Advance Geological Age Sentinel
+// Cells with active water work or steep scarps mature quickly; untouched desert plateaus stay ready
+float workDone = clamp((instantFlux * 20.0 + maxDrop * 5.0) * 0.05, 0.0, 0.05);
+float nextGeoAge = clamp(geoAge + workDone, 0.0, 1.0);
+
+// Also update dynamic slope in Map2 so vegetation & downstream shaders see carved canyons!
+float nextSlope = clamp(mix(me2.slope, maxDrop * 8.0, 0.1), 0.0, 1.0);
+next2.slope = nextSlope;
+
 	// Write updated CA state to OutMap1 and OutMap2
 	imageStore(
 		uImageStorageRGBA32F[nonuniformEXT(push.outMapStorageIdx1)],
@@ -251,6 +369,19 @@ void main() {
 		pos,
 		vec4(next2.waterLevel, next2.slope, next2.substrate, next2.aerosol)
 	);
+
+	imageStore(
+		uImageStorageRGBA32F[nonuniformEXT(push.outMapStorageIdx3)],
+		pos,
+		vec4(nextSurfWater, nextFlowAccum, nextHDelta, nextGeoAge)
+	);
+
+	imageStore(
+		uImageStorageRGBA32F[nonuniformEXT(push.hydroOutStorageIdx)],
+		pos,
+		vec4(nextSurfWater, nextFlowAccum, nextHDelta, nextGeoAge)
+	);
+
 
 	// // Derive and write outputs for Weather and Biome maps
 	// // Weather map format expected by shaders (e.g., cloud_render, deferred, volumetric_froxel_gen):
