@@ -48,6 +48,90 @@ vec4 pebbleHash24(ivec2 p) {
 	return vec4(q) * (1.0 / 4294967295.0);
 }
 
+
+struct VegGroundSample {
+	float height;       // [0..1] tussock / root-heave / soil clod height
+	vec2  gradXZ;       // Analytical dH/d(worldXZ)
+	float bareSoilMask; // [0..1] winding trails & eroded dirt pockets
+	float mossMask;     // [0..1] damp mossy humps on forest floor / shaded turf
+	float cavityAO;     // [0..1] darkening in inter-tussock channels
+	float microGrain;   // [0..1] soil clod or needle-duff texture
+};
+
+VegGroundSample evalVegetatedGroundField(
+	vec2  worldXZ,
+	float moisture,
+	float forestWeight,
+	float coniferWeight,
+	float fineOctaveFade
+) {
+	// 1. Undulating root-heave / trail carrier (~0.55m wavelength)
+	vec3 g1;
+	float n1 = psrdnoise(vec3(worldXZ.x * 1.8, 11.3, worldXZ.y * 1.8), vec3(0.0), 0.0, g1);
+	vec2 grad1 = g1.xz * 1.8;
+
+	// 2. Grass tussocks / forest root mounds (~18cm wavelength)
+	vec3 g2;
+	float n2 = psrdnoise(vec3(worldXZ.x * 5.5, 27.1, worldXZ.y * 5.5), vec3(0.0), 0.0, g2);
+	vec2 grad2 = g2.xz * 5.5;
+
+	// Smooth dome profile for tussock clumps & root humps
+	float uTussock  = clamp((n2 + 0.35) / 1.05, 0.0, 1.0);
+	float tussockH  = uTussock * uTussock * (3.0 - 2.0 * uTussock);
+	float dTuss_dn2 = (6.0 * uTussock * (1.0 - uTussock)) / 1.05;
+
+	// Winding game trails (thin ridge along n1 == 0) + broader trampled/eroded dirt pockets
+	float trailRidge  = 1.0 - smoothstep(0.03, 0.16, abs(n1));
+	float dirtPocket  = smoothstep(0.56, 0.84, n1 * 0.70 + n2 * 0.30);
+	float bareSoil    = clamp(max(trailRidge * 0.85, dirtPocket), 0.0, 1.0);
+
+	// Flatten tussocks where trails/pockets are compacted bare earth
+	float clumpRelief = mix(1.0, 0.25, bareSoil);
+	float height      = mix(0.5 + 0.5 * n1, tussockH, 0.65 * clumpRelief);
+	vec2  gradXZ      = (0.5 * grad1) * (1.0 - 0.65 * clumpRelief)
+	                  + (dTuss_dn2 * grad2) * (0.65 * clumpRelief) * 0.055;
+
+	// 3. Close-up crumbly soil clods & conifer needle-duff micro-grain (< 8.5m)
+	float microGrain = 0.5;
+	if (fineOctaveFade > 0.01) {
+		vec3 g3;
+		float n3 = psrdnoise(vec3(worldXZ.x * 23.0, 43.7, worldXZ.y * 23.0), vec3(0.0), 0.0, g3);
+		vec2 grad3 = g3.xz * 23.0;
+
+		float clodAmp = mix(0.014, 0.024, bareSoil) * fineOctaveFade;
+		height       += n3 * 0.12 * fineOctaveFade;
+		gradXZ       += grad3 * clodAmp;
+		microGrain    = 0.5 + 0.5 * n3;
+
+		// Fine matted needle/fibrous texture on conifer forest floors
+		if (coniferWeight > 0.05) {
+			ivec2 duffCell = ivec2(floor(worldXZ * 72.0));
+			vec4  dh       = pebbleHash24(duffCell + ivec2(131, 47));
+			float ang      = dh.x * 3.1415926;
+			vec2  f        = fract(worldXZ * 72.0) - 0.5;
+			float along    = abs(f.x * cos(ang) + f.y * sin(ang));
+			float across   = abs(-f.x * sin(ang) + f.y * cos(ang));
+			float needle   = (1.0 - smoothstep(0.06, 0.16, across)) * (1.0 - smoothstep(0.30, 0.48, along));
+			microGrain     = mix(microGrain, mix(0.28, 0.92, needle * dh.y), coniferWeight * fineOctaveFade * 0.75);
+		}
+	}
+
+	// Damp moss favors raised mounds in moist forests and shaded meadows
+	float mossNoise = n1 * 0.55 + n2 * 0.45;
+	float mossMask  = smoothstep(0.32, 0.72, moisture)
+	                * smoothstep(0.10, 0.62, mossNoise + 0.25 * forestWeight)
+	                * (1.0 - bareSoil * 0.85);
+
+	VegGroundSample outVeg;
+	outVeg.height       = clamp(height, 0.0, 1.0);
+	outVeg.gradXZ       = gradXZ;
+	outVeg.bareSoilMask = bareSoil;
+	outVeg.mossMask     = mossMask;
+	outVeg.cavityAO     = mix(0.68, 1.0, smoothstep(0.05, 0.55, tussockH)) * mix(1.0, 0.86, bareSoil);
+	outVeg.microGrain   = microGrain;
+	return outVeg;
+}
+
 struct PebbleSample {
 	float height;      // [0..1] normalized relief height
 	vec2  gradXZ;      // Analytical dH/d(worldXZ)
@@ -439,6 +523,7 @@ void applyDistantGrassCover(
 	float       mediumVal,
 	float       microVal,
 	float       shoreSuppress,
+	float       grassCoverCutout,
 	inout vec3  albedo,
 	inout float metallic,
 	inout float roughness,
@@ -456,7 +541,7 @@ void applyDistantGrassCover(
 	float waterMask  = smoothstep(waterLevel - 0.15, waterLevel + 0.45, worldPos.y + edgeJitter * 0.15);
 	float heightMask = smoothstep(-55.0, -45.0, worldPos.y);
 	// float envMask    = slopeMask * waterMask * heightMask;
-	float envMask = slopeMask * waterMask * heightMask * (1.0 - shoreSuppress);
+	float envMask = slopeMask * waterMask * heightMask * (1.0-grassCoverCutout) * (1.0 - shoreSuppress);
 	if (envMask <= 0.001) {
 		return;
 	}
@@ -580,7 +665,7 @@ void main() {
 	}
 
 
-// View vector and grazing angle for screen-space footprint:
+	// View vector and grazing angle for screen-space footprint:
 	vec3 viewDir = -normalize(inPosition);
 	float NdotV = clamp(abs(dot(N, viewDir)), 0.20, 1.0);
 	float effDist = camDist / NdotV;
@@ -879,15 +964,18 @@ void main() {
 	}
 
 
-// -------------------------------------------------------------------------
+	// -------------------------------------------------------------------------
 	// 5.5. Close-Range Biome Substrate: Sand Ripples, Mud & Multi-Mineral Pebbles
 	// -------------------------------------------------------------------------
-	float microDetailFade = 1.0 - smoothstep(10.0, 22.0, camDist);
+	float microDetailFade  = 1.0 - smoothstep(10.0, 22.0, camDist);
+	float grassCoverCutout = clamp(shoreSandWeight + shoreMudWeight + shoreRockWeight, 0.0, 1.0);
+
 	if (microDetailFade > 0.001) {
 		float flatMask     = smoothstep(0.60, 0.86, N.y);
 		float snowSuppress = 1.0 - smoothstep(0.15, 0.55, snowW);
 		float turfSuppress = 1.0 - smoothstep(0.35, 0.80, grassW * smoothstep(0.28, 0.68, moisture));
-		float baseSurface  = flatMask * snowSuppress * turfSuppress * microDetailFade;
+		float baseSurface  = flatMask * snowSuppress * microDetailFade;
+		float openSurface  = baseSurface * turfSuppress;
 
 		float fineFade  = 1.0 - smoothstep(3.5, 8.5, camDist);
 		float paraFade  = 1.0 - smoothstep(6.0, 13.0, camDist);
@@ -977,15 +1065,73 @@ void main() {
 			perturbedGradSum += mud.gradXZ * (0.55 * mudCoverage * bankDryness);
 		}
 
-		// C. Multi-Mineral Pebbles & Cobbles (rocky shores, river gravel, scree, arid flats)
+		// D. Grassland & Forest Floor (Tussocks, Root Mounds, Trails, Duff & Moss)
+		float vegCoverage = clamp(grassW * (1.0 - grassCoverCutout) * baseSurface, 0.0, 1.0);
+		float vegBareMask = 0.0;
+		float vegMossMask = 0.0;
+
+		if (vegCoverage > 0.005) {
+			uint biomeIdx      = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+			uint treeType      = getWhittakerTreeType(biomeIdx, temp, moisture);
+			float coniferW     = (treeType == 0u) ? 1.0 : 0.0;
+			float savannaW     = (treeType == 3u) ? 1.0 : 0.0;
+			float forestWeight = clamp(smoothstep(0.22, 0.68, moisture) * (1.0 - savannaW * 0.75), 0.0, 1.0);
+
+			VegGroundSample veg = evalVegetatedGroundField(
+				worldXZ, moisture, forestWeight, coniferW, fineFade
+			);
+
+			if (paraFade > 0.001) {
+				float vegDepth   = 0.026 * paraFade * vegCoverage;
+				vec2  shiftedVeg = worldXZ - offsetDir * (1.0 - veg.height) * vegDepth;
+				veg = evalVegetatedGroundField(
+					shiftedVeg, moisture, forestWeight, coniferW, fineFade
+				);
+			}
+
+			vegBareMask = veg.bareSoilMask * vegCoverage;
+			vegMossMask = veg.mossMask * vegCoverage;
+
+			// Soil/duff palette: warm russet needle-duff in conifer forests, dark loam in broadleaf/meadows
+			vec3 meadowLoam   = mix(vec3(0.16, 0.12, 0.08), paletteColor * 0.42, 0.35);
+			vec3 coniferDuff  = mix(vec3(0.21, 0.13, 0.07), paletteColor * 0.48, 0.25);
+			vec3 soilSubstrate = mix(meadowLoam, coniferDuff, forestWeight * coniferW);
+			soilSubstrate     *= mix(0.84, 1.18, veg.microGrain);
+
+			// Damp velvet moss on raised forest humps and moist meadow tussocks
+			vec3 mossCol = mix(vec3(0.08, 0.24, 0.06), vec3(0.14, 0.34, 0.09), veg.microGrain);
+
+			// Blend bare trail/pocket loam and moss onto ground, plus inter-tussock cavity AO
+			float soilBlend = clamp(vegBareMask * 0.90 + forestWeight * 0.35 * vegCoverage, 0.0, 1.0);
+			finalAlbedo = mix(finalAlbedo, soilSubstrate, soilBlend);
+			finalAlbedo = mix(finalAlbedo, mossCol, vegMossMask * 0.65);
+			finalAlbedo *= mix(1.0, veg.cavityAO, vegCoverage);
+
+			roughness = mix(roughness, 0.94, soilBlend * 0.75);
+			roughness = mix(roughness, 0.88, vegMossMask * 0.50);
+
+			// Feed tussock & root-heave gradients into Toksvig normal pipeline
+			perturbedGradSum += veg.gradXZ * (0.45 * vegCoverage);
+
+			// Carve winding trails & bare dirt pockets through applyDistantGrassCover
+			grassCoverCutout = max(grassCoverCutout, vegBareMask * 0.88);
+		}
+
+		// C. Multi-Mineral Pebbles (shorelines, scree, arid flats + woodland/meadow pockets)
 		float shorePebbleMask = max(shoreRockWeight, shoreSandWeight * 0.28);
 		float dryAridMask     = smoothstep(0.55, 0.08, moisture) * (0.35 + 0.65 * max(rockW, sandW));
 		float screeMask       = rockW * smoothstep(0.55, 0.85, N.y);
 		float patchClump      = smoothstep(-0.35, 0.45, macroVal * 0.6 + mediumVal * 0.4);
 
-		float pebbleCoverage = clamp(max(max(shorePebbleMask, dryAridMask), screeMask) * (0.35 + 0.65 * patchClump), 0.0, 1.0);
-		pebbleCoverage      *= baseSurface;
-		pebbleCoverage      *= mix(1.0 - mudCoverage * 0.85, 0.55, mudCrackMask);
+		// Sparse pebbles in grasslands/forests, concentrated in bare soil trails/pockets
+		float vegPebbleMask   = vegCoverage * mix(0.14, 0.58, vegBareMask) * smoothstep(-0.15, 0.55, patchClump);
+
+		float pebbleCoverage  = clamp(
+			max(max(max(shorePebbleMask, dryAridMask), screeMask) * (0.35 + 0.65 * patchClump), vegPebbleMask),
+			0.0, 1.0
+		);
+		pebbleCoverage       *= baseSurface;
+		pebbleCoverage       *= mix(1.0 - mudCoverage * 0.85, 0.55, mudCrackMask);
 
 		if (pebbleCoverage > 0.005) {
 			float angularity = clamp(mix(0.85, 0.14, shoreBand) * (0.5 + 0.5 * rockW), 0.1, 1.0);
@@ -1002,14 +1148,26 @@ void main() {
 				peb.mineralSeed, finalAlbedo, paletteColor, shoreBand, microVal
 			);
 
+			// In forests & meadows, sink stone edges into dark soil and cap damp stone tops with moss
+			if (vegCoverage > 0.01) {
+				float soilRim = 1.0 - smoothstep(0.15, 0.55, peb.height);
+				stoneAlbedo   = mix(stoneAlbedo, finalAlbedo * 0.72, soilRim * vegCoverage * 0.55);
+
+				float stoneMoss = vegMossMask * smoothstep(0.30, 0.75, peb.height) * step(0.35, peb.mineralSeed.z);
+				stoneAlbedo     = mix(stoneAlbedo, vec3(0.09, 0.25, 0.06), stoneMoss * 0.70);
+			}
+
 			float gapAO = mix(0.72, 1.0, peb.mask) * peb.cavityAO;
 			finalAlbedo = mix(finalAlbedo, stoneAlbedo, stoneBlend) * mix(1.0, gapAO, pebbleCoverage);
 
 			float stoneRough = mix(0.84, 0.40, shoreBand * (1.0 - angularity * 0.5));
 			roughness = mix(roughness, stoneRough, stoneBlend);
-			glint     = mix(glint, 0.24 * (1.0 - angularity), stoneBlend * step(0.76, peb.mineralSeed.y));
+			glint     = mix(glint, 0.24 * (1.0 - angularity), stoneBlend * step(0.76, peb.mineralSeed.y) * (1.0 - vegCoverage * 0.7));
 
 			perturbedGradSum += peb.gradXZ * (0.42 * pebbleCoverage);
+
+			// Let exposed pebble tops punch cleanly through the under-grass humus mat
+			grassCoverCutout = max(grassCoverCutout, stoneBlend * 0.85);
 		}
 	}
 
@@ -1073,6 +1231,7 @@ void main() {
 		mediumVal,
 		microVal,
 		clamp(shoreSandWeight + shoreMudWeight + shoreRockWeight, 0.0, 1.0),
+		grassCoverCutout,
 		finalAlbedo,
 		metallic,
 		roughness,
