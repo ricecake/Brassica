@@ -353,7 +353,8 @@ void main() {
 	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * PI;
 	float sunElevation = max(0.0, push.sunDir.y);
 	float lowSunFactor = 1.0 - smoothstep(0.0, 0.45, sunElevation);
-	float baseDirectSunScatteringBoost = 1.0 + lowSunFactor * 1.5;
+	// float baseDirectSunScatteringBoost = 1.0 + lowSunFactor * 1.5;
+	float baseDirectSunScatteringBoost = 1.0 + lowSunFactor * 0.35;
 	float sunAnisotropyG = mix(push.sunColor.w, 0.82, lowSunFactor * 0.7);
 	float cosTheta = dot(viewRayDir, push.sunDir.xyz);
 
@@ -474,7 +475,7 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 				// occlusion boundary -- visible as a dark band that shifts with that boundary's
 				// own frame-to-frame jitter.
 				columnOpaque = true;
-				accumulatedTransmittance = vec3(1.0);
+				// accumulatedTransmittance = vec3(1.0);
 			} else if (!columnOpaque && dot(accumulatedTransmittance, vec3(0.3333)) < 0.05) {
 				// The fog itself has already attenuated nearly everything behind it -- a real
 				// physical result of accumulation, not a boundary artifact. Round down to exactly
@@ -640,13 +641,14 @@ shadowTerm *= evalFogSelfShadowTransmittance(
 
 			// --- 2. DIRECT SUN SCATTERING --- (cosTheta hoisted above the cascade/z loop --
 			// viewRayDir/sunDir-only, invariant per thread)
-			float miePhase = dualHenyeyGreenstein(cosTheta, effectiveG);
-			float msPhase = dualHenyeyGreenstein(cosTheta, effectiveG * 0.15);
-			float msWeight = clamp(weatherMoisture * 1.5 + rainFactor + snowFactor * 1.8, 0.15, 2.2);
-			float finalMiePhase = miePhase + (msPhase * msWeight);
+// --- 2. DIRECT SUN SCATTERING ---
+float miePhase = dualHenyeyGreenstein(cosTheta, effectiveG);
+float msPhase  = dualHenyeyGreenstein(cosTheta, effectiveG * 0.15);
+float msWeight = clamp(0.15 + 0.35 * weatherMoisture + 0.25 * rainFactor + 0.35 * snowFactor, 0.10, 0.75);
+float finalMiePhase = mix(miePhase, msPhase, msWeight);
 
-			vec3 sunScat = push.sunColor.rgb * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
-			vec3 directSun = (totalScatCoeff * finalMiePhase) * sunScat;
+vec3 sunScat   = push.sunColor.rgb * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
+vec3 directSun = (totalScatCoeff * finalMiePhase) * sunScat;
 
 			// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
 // --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
@@ -676,12 +678,24 @@ vec3  msTransmittance       = vec3(exp(-opticalDepth), exp(-opticalDepth * 0.25)
 float diffusedTransmittance = dot(msTransmittance, vec3(0.15, 0.45, 0.40)) + 0.05;
 float powder                = 1.0 - exp(-opticalDepth * 2.0);
 
-vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y);
-skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
+// vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y);
+// skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
 
-float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.2 + snowFactor * 1.8, 0.0, 2.0);
+// float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.2 + snowFactor * 1.8, 0.0, 2.0);
+// skyAmbient *= ambientMSBoost;
+// vec3 ambientScat = (fogScatCoeff + mieScat) * skyAmbient + (rayleighScat * length(skyAmbient));
+
+
+// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
+// Attenuate injected cloud tint by cloud shadow transmittance and omit ambientMSBoost
+// so diffuse sky scatter cannot exceed dome radiance over long sightlines
+vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y) * mix(0.25, 1.0, cloudTransmittance);
+skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
+// vec3 ambientScat = (fogScatCoeff + mieScat + rayleighScat) * skyAmbient;
+float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.1 + snowFactor * 1.3, 0.0, 1.50);
 skyAmbient *= ambientMSBoost;
 vec3 ambientScat = (fogScatCoeff + mieScat) * skyAmbient + (rayleighScat * length(skyAmbient));
+
 
 			// --- 4. UPWELLING GROUND BOUNCE ---
 			// Sun hits the terrain and bounces back UP into the fog.

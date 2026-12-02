@@ -147,6 +147,19 @@ vec3 ApplyExposureLayerChain(
 		result *= (layer.data.iso / 100.0) * (1.0 / (layer.data.aperture * layer.data.aperture)) * layer.data.exposureTime;
 	}
 
+	// In tonemap.frag -> ApplyExposureLayerChain(), right after autoExposure is applied:
+	if (layer.isMain != 0 && !isSkyPixel) {
+		// Compress distant volumetric/sunlit overdrive when Main exposure is boosted by foreground shadow
+		float lumaPostExp = dot(result, vec3(0.2126, 0.7152, 0.0722));
+		float distantFactor = smoothstep(100.0, 2000.0, linearZ);
+		float kneeStart = 0.85;
+		if (lumaPostExp > kneeStart && distantFactor > 0.0) {
+			float excess = lumaPostExp - kneeStart;
+			float compressed = kneeStart + excess / (1.0 + excess * 1.25 * distantFactor);
+			result *= compressed / max(lumaPostExp, 0.0001);
+		}
+	}
+
 	// Darkness eye adaptation: blend toward a desaturated scotopic tint as adapted luminance
 	// drops. isSkyPixel is a geometric fact (depth >= 1.0), not tied to which layer is active --
 	// unlike the old isSky-indexed LayerData lookups elsewhere in this file, this one isn't a
@@ -253,14 +266,14 @@ float computeLtmMultiplier(uint fusedIndex, uint expMipIndex, vec2 ltmRes, vec2 
 	momentX2 /= weightSum;
 	momentXY /= weightSum;
 
-	float A = (momentXY - momentX * momentY) / (max(momentX2 - momentX * momentX, 0.0) + 0.00001);
+	float eps = 0.004;
+	float A = (momentXY - momentX * momentY) / (max(momentX2 - momentX * momentX, 0.0) + eps);
 	float B = momentY - A * momentX;
 
 	float localFusedLuma = max(A * guidanceLuma + B, 0.0);
-	float finalMultiplier = localFusedLuma / max(guidanceLuma, 0.0001);
+	float finalMultiplier = clamp(localFusedLuma / max(guidanceLuma, 0.0001), 0.5, 2.0);
 
-	// Prevent artifacts in very dark areas
-	float lerpToUnityThreshold = 0.007;
+	float lerpToUnityThreshold = 0.025;
 	if (guidanceLuma < lerpToUnityThreshold) {
 		float t = guidanceLuma / lerpToUnityThreshold;
 		finalMultiplier = mix(1.0, finalMultiplier, t * t);
@@ -293,45 +306,47 @@ void main() {
 	// shared the pyramid (the "more sky in frame brightens the ground" bug). Each active layer
 	// computes its own multiplier against its own slot, blended across layers by weight, same
 	// per-pixel idiom every other per-layer value in this shader already uses.
+	// 1. Guided Upsampling for LTM
 	vec3 ltmCorrectedColor = sceneColor;
 	if (params.ltmRes.x > 0.0 && params.ltmRes.y > 0.0) {
-		float blendedMultiplier = 1.0;
-		bool  anyLtmForGuidance = false;
-		for (int i = 0; i < numExposureLayers; ++i) {
+		float blendedMultiplier = 0.0;
+		float accumWeight = 0.0;
+		float remainingWeight = 1.0;
+
+		for (int mainValue = 0; mainValue <= 1; ++mainValue)
+		for (int i = numExposureLayers - 1; i >= 0; --i) {
 			ExposureLayer layer = layers[i];
-			float weight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
-			if (weight <= 0.0 || layer.data.ltmEnabled == 0) {
-				continue;
-			}
+			if (layer.isMain != mainValue) continue;
 
-			uint fusedIdx;
-			uint expMipIdx;
-			if (layer.isCloud != 0) {
-				fusedIdx = params.ltmFusedCloudIndex;
-				expMipIdx = params.ltmExpMipCloudIndex;
-			} else if (layer.isSky != 0) {
-				fusedIdx = params.ltmFusedSkyIndex;
-				expMipIdx = params.ltmExpMipSkyIndex;
-			} else {
-				fusedIdx = params.ltmFusedIndex;
-				expMipIdx = params.ltmExpMipIndex;
-			}
-			if (fusedIdx == 0u || expMipIdx == 0u) {
-				continue;
-			}
+			float baseWeight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
+			if (baseWeight <= 0.0 || remainingWeight <= 0.0) continue;
 
-			float layerAutoExp = layer.data.targetLuminance / max(states[i].avgLuma, 0.0001);
-			vec3 currentExposure = sceneColor * layerAutoExp;
-			vec3 currentAces = aces(currentExposure);
-			float guidanceLuma = sqrt(max(dot(currentAces, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+			float effectiveWeight = baseWeight * remainingWeight;
+			remainingWeight -= effectiveWeight;
 
-			float layerMultiplier = computeLtmMultiplier(fusedIdx, expMipIdx, params.ltmRes, inUV, guidanceLuma);
-			blendedMultiplier = anyLtmForGuidance ? mix(blendedMultiplier, layerMultiplier, weight) : layerMultiplier;
-			anyLtmForGuidance = true;
+			if (layer.data.ltmEnabled != 0) {
+				uint fusedIdx  = (layer.isCloud != 0) ? params.ltmFusedCloudIndex  : ((layer.isSky != 0) ? params.ltmFusedSkyIndex  : params.ltmFusedIndex);
+				uint expMipIdx = (layer.isCloud != 0) ? params.ltmExpMipCloudIndex : ((layer.isSky != 0) ? params.ltmExpMipSkyIndex : params.ltmExpMipIndex);
+				if (fusedIdx != 0u && expMipIdx != 0u) {
+					float layerAutoExp = clamp(
+						layer.data.targetLuminance / max(states[i].adaptedLuminance, 0.0001),
+						layer.data.minExposure,
+						layer.data.maxExposure
+					);
+					vec3 currentAces = aces(sceneColor * layerAutoExp);
+					float guidanceLuma = sqrt(max(dot(currentAces, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+
+					float layerMultiplier = computeLtmMultiplier(fusedIdx, expMipIdx, params.ltmRes, inUV, guidanceLuma);
+					blendedMultiplier += layerMultiplier * effectiveWeight;
+					accumWeight += effectiveWeight;
+				}
+			}
 		}
 
-		if (anyLtmForGuidance) {
-			ltmCorrectedColor *= blendedMultiplier;
+		if (accumWeight > 0.0) {
+			// Any non-LTM layers keep an implicit multiplier of 1.0 for their share of the weight
+			float finalLtmMult = blendedMultiplier + (1.0 - accumWeight);
+			ltmCorrectedColor *= finalLtmMult;
 		}
 	}
 
@@ -341,18 +356,30 @@ void main() {
 	// sequential mix() idiom CdlGradingLayers' own entries already use, generalized from "color
 	// grade only" to the whole post chain. The default single isMain layer reduces this to
 	// exactly one iteration at weight 1.0, i.e. today's unchanged single-pass behavior.
-	vec3 result = ltmCorrectedColor;
-	bool anyLayerApplied = false;
-	for (int i = 0; i < numExposureLayers; ++i) {
+	vec3 result = vec3(0.0);
+	float totalAppliedWeight = 0.0;
+	float remainingWeight = 1.0;
+
+	for (int mainValue = 0; mainValue <= 1; ++mainValue)
+	for (int i = numExposureLayers - 1; i >= 0; --i) {
 		ExposureLayer layer = layers[i];
-		float weight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
-		if (weight <= 0.0) {
-			continue;
-		}
+		if (layer.isMain != mainValue) continue;
+
+		float baseWeight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
+		if (baseWeight <= 0.0 || remainingWeight <= 0.0) continue;
+
+		float effectiveWeight = baseWeight * remainingWeight;
+		remainingWeight -= effectiveWeight;
 
 		vec3 layerResult = ApplyExposureLayerChain(layer, states[i], ltmCorrectedColor, bloomColor, isSkyPixel, linearZ);
-		result = anyLayerApplied ? mix(result, layerResult, weight) : layerResult;
-		anyLayerApplied = true;
+		result += layerResult * effectiveWeight;
+		totalAppliedWeight += effectiveWeight;
+	}
+
+	if (totalAppliedWeight > 0.0) {
+		result /= totalAppliedWeight;
+	} else {
+		result = ltmCorrectedColor;
 	}
 
 	outColor = vec4(clamp(result, 0.0, 1.0), 1.0);

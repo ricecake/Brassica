@@ -64,12 +64,14 @@ float evaluateDirectionalShadow(
 	if (lightIndex == 0u) {
 		if (shadowMapIndex > 0u && shadowMapIndex != 0xFFFFFFFFu) {
 			float raySoftShadow = evaluateTerrainShadowFromMap(shadowMapIndex, rayOrigin, L, gridParams.w);
-			shadowMask = min(shadowMask, raySoftShadow);
+			// shadowMask = min(shadowMask, raySoftShadow);
+			shadowMask *= raySoftShadow;
 		}
 
 		if (shadowMask > 0.0) {
 			float decorShadow = evaluateDecorShadow(rayOrigin, L, decorTlasIndex);
-			shadowMask = min(shadowMask, decorShadow);
+			// shadowMask = min(shadowMask, decorShadow);
+			shadowMask = decorShadow;
 		}
 
 		if (shadowMask > 0.0 && cloudShadowIndex > 0u && cloudShadowIndex != 0xFFFFFFFFu && L.y > 0.001) {

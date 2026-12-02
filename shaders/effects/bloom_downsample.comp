@@ -175,22 +175,33 @@ void update_layer_ae(int layerIdx) {
 			states[layerIdx].emaMinLuma = mix(states[layerIdx].emaMinLuma, states[layerIdx].minLuma, statsAdaptation);
 			states[layerIdx].emaMaxLuma = mix(states[layerIdx].emaMaxLuma, states[layerIdx].maxLuma, statsAdaptation);
 			states[layerIdx].emaAvgLuma = mix(states[layerIdx].emaAvgLuma, states[layerIdx].avgLuma, statsAdaptation);
-			states[layerIdx].emaStdDevLuma = mix(states[layerIdx].emaStdDevLuma, states[layerIdx].stdDevLuma, statsAdaptation);
 
-			// Auto-tune Tonemapper
+			// Inside update_layer_ae(int layerIdx):
+			float logRange = max(0.0, maxValidLogLuma - minValidLogLuma); // nats (~0.693 per EV stop)
+			// Store smoothed log-spread in emaStdDevLuma (or track logRange alongside logStdDev)
+			float effectiveSpread = mix(logStdDev, logRange * 0.25, 0.5);
+			states[layerIdx].emaStdDevLuma = mix(states[layerIdx].emaStdDevLuma, effectiveSpread, statsAdaptation);
+
 			if (layers[layerIdx].data.autoTuneEnabled != 0) {
-				// Contrast derived from standard deviation
-				states[layerIdx].autoUchimuraA = clamp(states[layerIdx].emaStdDevLuma * 2.0, layers[layerIdx].data.minContrast, layers[layerIdx].data.maxContrast);
+				// Wide dynamic range -> lower contrast slope (a) to preserve highlight/shadow latitude;
+				// narrow dynamic range -> higher contrast slope for midtone separation
+				float spreadNorm = clamp((states[layerIdx].emaStdDevLuma - 0.5) / 2.5, 0.0, 1.0);
+				states[layerIdx].autoUchimuraA = mix(
+					layers[layerIdx].data.maxContrast,
+					layers[layerIdx].data.minContrast,
+					spreadNorm
+				);
 
-				// Linear start pegged to adapted luminance
-				states[layerIdx].autoUchimuraM = clamp(states[layerIdx].adaptedLuminance * 0.5, 0.0, 0.5);
+				// Linear toe-to-shoulder start in post-exposure space (anchored near middle gray)
+				float m = clamp(layers[layerIdx].data.targetLuminance * 0.85, 0.05, 0.35);
+				states[layerIdx].autoUchimuraM = m;
 
-				// Brightness from difference of max and average
-				float lumaRange = states[layerIdx].emaMaxLuma - states[layerIdx].emaAvgLuma;
-				states[layerIdx].autoUchimuraP = clamp(layers[layerIdx].data.targetBrightness + lumaRange * 0.1, 0.5, 5.0);
+				// SDR white point must stay at 1.0 so the shoulder compresses highlights instead of clipping
+				float P = clamp(layers[layerIdx].data.targetBrightness, 0.85, 1.0);
+				states[layerIdx].autoUchimuraP = P;
 
-				// Defaults for other parameters
-				states[layerIdx].autoUchimuraL = 0.4;
+				// Keep linear section length strictly inside [0, P - m)
+				states[layerIdx].autoUchimuraL = clamp(0.4, 0.1, max(0.1, P - m - 0.05));
 				states[layerIdx].autoUchimuraC = 1.33;
 				states[layerIdx].autoUchimuraB = 0.0;
 			}
@@ -283,21 +294,30 @@ void main() {
 			// How much this layer actually contributes to the final pixel after upper layers take their share
 			float effectiveWeight = baseWeight * remainingWeight;
 
+			// In bloom_downsample.comp, inside the Main histogram accumulation:
 			if (layers[li].data.useAutoExposure != 0) {
 				float dist = distance(uv, layers[li].data.focusPoint);
 				float centerWeight = exp(-dist * layers[li].data.centerWeightTightness);
 
 				if (isSkyPixel) {
 					centerWeight *= smoothstep(-0.05, 0.1, worldDir.y);
+				} else if (layers[li].isMain != 0) {
+					// Prevent deep near-camera shadows (< 80m) from dominating global scene exposure
+					float nearShadowMask = mix(0.25, 1.0, smoothstep(5.0, 80.0, linearZ));
+					float darkFloorWeight = smoothstep(0.0005, 0.015, luma);
+					centerWeight *= mix(nearShadowMask, 1.0, darkFloorWeight);
 				}
 
-				// Atomic add to this layer's own histogram bin using effective visibility
 				atomicAdd(states[li].histogram[bin], uint(effectiveWeight * centerWeight * 1024.0));
 			}
 
 			// LTM generation for Mip 0
 			if (layers[li].data.ltmEnabled != 0) {
-				float ltmExposure = layers[li].data.targetLuminance / max(states[li].avgLuma, 0.0001);
+				float refLuma = (layers[li].data.useAutoExposure != 0)
+					? max(states[li].adaptedLuminance, 0.0001)
+					: max(states[li].avgLuma, 0.0001);
+				float ltmExposure = layers[li].data.targetLuminance / refLuma;
+				ltmExposure = clamp(ltmExposure, layers[li].data.minExposure, layers[li].data.maxExposure);
 
 				vec3 c1 = centerSample * ltmExposure * exp2(layers[li].data.ltmEvSpread);
 				vec3 c2 = centerSample * ltmExposure;
