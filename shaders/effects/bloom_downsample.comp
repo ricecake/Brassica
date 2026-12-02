@@ -99,8 +99,17 @@ void update_layer_ae(int layerIdx) {
 	}
 
 	if (totalWeight > 0.0) {
-		float lowCutoffWeight = totalWeight * layers[layerIdx].data.histogramLowCutoff;
-		float highCutoffWeight = totalWeight * layers[layerIdx].data.histogramHighCutoff;
+		// Global Main layer adapts to upper-mid percentiles (40th-95th) so foreground
+		// shadows and solar specular spikes do not swing scene exposure
+		float lowPct = (layers[layerIdx].isMain != 0)
+			? max(layers[layerIdx].data.histogramLowCutoff, 0.40)
+			: layers[layerIdx].data.histogramLowCutoff;
+		float highPct = (layers[layerIdx].isMain != 0)
+			? min(layers[layerIdx].data.histogramHighCutoff, 0.95)
+			: max(lowPct + 0.05, layers[layerIdx].data.histogramHighCutoff);
+
+		float lowCutoffWeight = totalWeight * lowPct;
+		float highCutoffWeight = totalWeight * highPct;
 
 		float filteredWeightSum = 0.0;
 		float weightedLogLumaSum = 0.0;
@@ -182,25 +191,20 @@ void update_layer_ae(int layerIdx) {
 			float effectiveSpread = mix(logStdDev, logRange * 0.25, 0.5);
 			states[layerIdx].emaStdDevLuma = mix(states[layerIdx].emaStdDevLuma, effectiveSpread, statsAdaptation);
 
+			// Auto-tune Tonemapper in post-exposure and log-luminance space
 			if (layers[layerIdx].data.autoTuneEnabled != 0) {
-				// Wide dynamic range -> lower contrast slope (a) to preserve highlight/shadow latitude;
-				// narrow dynamic range -> higher contrast slope for midtone separation
-				float spreadNorm = clamp((states[layerIdx].emaStdDevLuma - 0.5) / 2.5, 0.0, 1.0);
+				float logRange = max(0.0, maxValidLogLuma - minValidLogLuma);
+				float spreadNorm = clamp((mix(logStdDev, logRange * 0.25, 0.5) - 0.5) / 2.5, 0.0, 1.0);
 				states[layerIdx].autoUchimuraA = mix(
 					layers[layerIdx].data.maxContrast,
 					layers[layerIdx].data.minContrast,
 					spreadNorm
 				);
 
-				// Linear toe-to-shoulder start in post-exposure space (anchored near middle gray)
 				float m = clamp(layers[layerIdx].data.targetLuminance * 0.85, 0.05, 0.35);
-				states[layerIdx].autoUchimuraM = m;
-
-				// SDR white point must stay at 1.0 so the shoulder compresses highlights instead of clipping
 				float P = clamp(layers[layerIdx].data.targetBrightness, 0.85, 1.0);
+				states[layerIdx].autoUchimuraM = m;
 				states[layerIdx].autoUchimuraP = P;
-
-				// Keep linear section length strictly inside [0, P - m)
 				states[layerIdx].autoUchimuraL = clamp(0.4, 0.1, max(0.1, P - m - 0.05));
 				states[layerIdx].autoUchimuraC = 1.33;
 				states[layerIdx].autoUchimuraB = 0.0;
@@ -299,19 +303,20 @@ void main() {
 				float dist = distance(uv, layers[li].data.focusPoint);
 				float centerWeight = exp(-dist * layers[li].data.centerWeightTightness);
 
-				if (isSkyPixel) {
+				// Main meters the full scene holistically (damping pure sky/cloud weight)
+				// rather than metering only leftover foreground shadow pixels
+				float histWeight = effectiveWeight;
+				if (layers[li].isMain != 0) {
+					float skyDamp = isSkyPixel ? 0.35 : mix(1.0, 0.65, cloudWeight);
+					histWeight = skyDamp;
+				} else if (isSkyPixel) {
 					centerWeight *= smoothstep(-0.05, 0.1, worldDir.y);
-				} else if (layers[li].isMain != 0) {
-					// Prevent deep near-camera shadows (< 80m) from dominating global scene exposure
-					float nearShadowMask = mix(0.25, 1.0, smoothstep(5.0, 80.0, linearZ));
-					float darkFloorWeight = smoothstep(0.0005, 0.015, luma);
-					centerWeight *= mix(nearShadowMask, 1.0, darkFloorWeight);
 				}
 
-				atomicAdd(states[li].histogram[bin], uint(effectiveWeight * centerWeight * 1024.0));
+				atomicAdd(states[li].histogram[bin], uint(histWeight * centerWeight * 1024.0));
 			}
 
-			// LTM generation for Mip 0
+			// LTM generation for Mip 0: center brackets on clamped adaptedLuminance
 			if (layers[li].data.ltmEnabled != 0) {
 				float refLuma = (layers[li].data.useAutoExposure != 0)
 					? max(states[li].adaptedLuminance, 0.0001)

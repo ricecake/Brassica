@@ -3,6 +3,12 @@
 #include "helpers/tonemapping.glsl"
 #include "types/autoexposure.glsl"
 #include "types/cdl_grading.glsl"
+#include "lygia/color/mixOklab.glsl"
+#include "lygia/color/luma.glsl"
+#include "lygia/color/vibrance.glsl"
+#include "lygia/color/layer.glsl"
+#include "lygia/color/blend.glsl"
+
 
 layout(location = 0) in vec2 inUV;
 layout(location = 0) out vec4 outColor;
@@ -125,6 +131,19 @@ vec3 ApplyPurkinjeShift(vec3 exposedLinearColor, float avgLuminance, vec3 scotop
 	return mix(scotopicColor, exposedLinearColor, photopicWeight);
 }
 
+
+vec3 blendOddColor(vec3 base, vec3 blend) {
+  vec3 baseHSL = rgb2oklab(base);
+  vec3 blendHSL = rgb2oklab(blend);
+  vec3 blend1 = vec3(0.75);
+  vec3 blend2 = 1.0 - blend1;//vec3(1, 1, 1);
+  return oklab2rgb(
+	mix(baseHSL, max(baseHSL, blendHSL), vec3(0.10, 1.0-baseHSL.x/(max(0.5, blendHSL.x)), 1.0-baseHSL.x/(max(0.5, blendHSL.x)))));
+	// blend1*baseHSL + blend2*max(baseHSL, blendHSL));
+	// (blend1 * baseHSL+ blend2 * blendHSL));
+    //   vec3(baseHSL.x, baseHSL.y, blendHSL.z));
+}
+
 // Steps 2-7 of the old per-isSky pipeline (exposure -> Purkinje -> bloom accumulate -> white
 // balance -> contrast -> CDL -> tonemap -> gamma), run once per active ExposureLayer and blended
 // by the caller via the same sequential mix() idiom CdlGradingLayers' own entries already use.
@@ -133,12 +152,13 @@ vec3 ApplyPurkinjeShift(vec3 exposedLinearColor, float avgLuminance, vec3 scotop
 // run a different tonemap curve. CdlGradingLayers' depth-ranged entries now apply uniformly
 // (every layer runs the same CDL loop) instead of being gated on isSky == 0 the way the old flat
 // per-layer CDL fields were.
+// In tonemap.frag -> ApplyExposureLayerChain():
 vec3 ApplyExposureLayerChain(
 	ExposureLayer layer, LayerState state, vec3 ltmCorrectedColor, vec3 bloomColor, bool isSkyPixel, float linearZ
 ) {
 	vec3 result = ltmCorrectedColor;
 
-	// 2. Exposure Application
+	// 2. Exposure Application (each layer adapts to its own radiance range)
 	if (layer.data.useAutoExposure != 0) {
 		float autoExposure = layer.data.targetLuminance / max(state.adaptedLuminance, 0.0001);
 		autoExposure = clamp(autoExposure, layer.data.minExposure, layer.data.maxExposure);
@@ -147,29 +167,55 @@ vec3 ApplyExposureLayerChain(
 		result *= (layer.data.iso / 100.0) * (1.0 / (layer.data.aperture * layer.data.aperture)) * layer.data.exposureTime;
 	}
 
-	// In tonemap.frag -> ApplyExposureLayerChain(), right after autoExposure is applied:
 	if (layer.isMain != 0 && !isSkyPixel) {
-		// Compress distant volumetric/sunlit overdrive when Main exposure is boosted by foreground shadow
 		float lumaPostExp = dot(result, vec3(0.2126, 0.7152, 0.0722));
-		float distantFactor = smoothstep(100.0, 2000.0, linearZ);
 		float kneeStart = 0.85;
-		if (lumaPostExp > kneeStart && distantFactor > 0.0) {
+		if (lumaPostExp > kneeStart) {
 			float excess = lumaPostExp - kneeStart;
-			float compressed = kneeStart + excess / (1.0 + excess * 1.25 * distantFactor);
+			float compressed = kneeStart + excess / (1.0 + excess * 1.25);
 			result *= compressed / max(lumaPostExp, 0.0001);
 		}
 	}
 
-	// Darkness eye adaptation: blend toward a desaturated scotopic tint as adapted luminance
-	// drops. isSkyPixel is a geometric fact (depth >= 1.0), not tied to which layer is active --
-	// unlike the old isSky-indexed LayerData lookups elsewhere in this file, this one isn't a
-	// special case that disappears with the layer generalization.
 	vec3 scotopicTint = isSkyPixel ? vec3(0.15, 0.3, 0.6) : (result * vec3(0.70, 0.80, 0.90));
 	result = ApplyPurkinjeShift(result, state.adaptedLuminance, scotopicTint);
 
 	// Accumulate Bloom
+	// float activeIntensity = params.intensity > 0.0 ? params.intensity : params.bloomIntensity;
+	// result += bloomColor*activeIntensity;
+	// result = mix(result, max(result, bloomColor*activeIntensity), activeIntensity);
+	// result = mix(result, bloomColor, activeIntensity);
+
+	// vec3 bloomResult = mixOklab(result, bloomColor, clamp(activeIntensity*luma(bloomColor)/luma(result), 0, 1));
+	// vec3 bloomResult = result + bloomColor*activeIntensity;
+	// vec3 bloomResult = mix(result, max(result, bloomColor*activeIntensity), activeIntensity);
+	// vec3 bloomResult = mix(result, bloomColor, activeIntensity);
+	// vec3 bloomResult = result+(bloomColor/max(1, luma(bloomColor)))*(result/luma(result))*luma(result);
+	// vec3 bloomResult = vibrance(result, luma(bloomColor));
+	// vec3 bloomResult = mix(result, bloomColor * (luma(bloomColor) - luma(result)), step(result, bloomColor));
+	// vec3 bloomResult = blendOverlay(result, bloomColor);
+	// vec3 bloomResult = mixOklab(result, max(result, bloomColor), 0.15);
+
+	// vec3 bloomResult = blendOddColor(result, bloomColor);
+	// bloomResult = result + (abs(result - bloomResult));
+	// bloomResult = result * (1+abs(result - bloomResult));
+	// result = abs(result - bloomResult);
+	// result = bloomResult;
+
+	// Accumulate Bloom (luminance-bounded so midtones stay untouched and highlights don't clip)
 	float activeIntensity = params.intensity > 0.0 ? params.intensity : params.bloomIntensity;
-	result += bloomColor * activeIntensity;
+	if (params.bloomEnabled != 0 && activeIntensity > 0.0) {
+		float bloomLuma = dot(bloomColor, vec3(0.2126, 0.7152, 0.0722));
+		if (bloomLuma > 1e-5) {
+			float conservationAtten = 1.0 / (1.0 + bloomLuma * activeIntensity * 0.5);
+			// result = result * conservationAtten + bloomColor * activeIntensity;
+			result = mixOklab(result*conservationAtten, max(result*conservationAtten, bloomColor*activeIntensity), 0.45);
+
+		}
+	}
+	// result = mixOklab(result, max(result, bloomColor), activeIntensity);
+
+
 
 	// 3. White Balance
 	float activeTemp = layer.data.whiteTemp != 0.0 ? (layer.data.whiteTemp - 6500.0) / 3000.0 : params.temperature;
@@ -252,7 +298,7 @@ float computeLtmMultiplier(uint fusedIndex, uint expMipIndex, vec2 ltmRes, vec2 
 			float x = SAMPLE_LINEAR(expMipIndex, uv + offset).y; // mid-exposure lightness
 			float y = SAMPLE_LINEAR(fusedIndex, uv + offset).r;  // fused lightness
 
-			float w = exp(-0.5 * float(dx*dx + dy*dy) / (0.7 * 0.7));
+			float w = exp(-0.5 * float(dx * dx + dy * dy) / (0.7 * 0.7));
 			momentX += x * w;
 			momentY += y * w;
 			momentX2 += x * x * w;
@@ -266,12 +312,18 @@ float computeLtmMultiplier(uint fusedIndex, uint expMipIndex, vec2 ltmRes, vec2 
 	momentX2 /= weightSum;
 	momentXY /= weightSum;
 
-	float eps = 0.004;
+	float eps = 0.005;
 	float A = (momentXY - momentX * momentY) / (max(momentX2 - momentX * momentX, 0.0) + eps);
-	float B = momentY - A * momentX;
 
-	float localFusedLuma = max(A * guidanceLuma + B, 0.0);
-	float finalMultiplier = clamp(localFusedLuma / max(guidanceLuma, 0.0001), 0.5, 2.0);
+	// Keep macro brightness anchored to global exposure (so shadows stay dark),
+	// while amplifying high-frequency local contrast (guidanceLuma - momentX)
+	const float macroLift = 0.12;
+	const float detailBoost = 1.35;
+	float baseLuma = mix(guidanceLuma, momentY, macroLift);
+	float detailGain = max(A, 0.85) * detailBoost;
+	float localFusedLuma = max(baseLuma + detailGain * (guidanceLuma - momentX), 0.0);
+
+	float finalMultiplier = clamp(localFusedLuma / max(guidanceLuma, 0.0001), 0.65, 1.55);
 
 	float lerpToUnityThreshold = 0.025;
 	if (guidanceLuma < lerpToUnityThreshold) {
@@ -307,23 +359,23 @@ void main() {
 	// computes its own multiplier against its own slot, blended across layers by weight, same
 	// per-pixel idiom every other per-layer value in this shader already uses.
 	// 1. Guided Upsampling for LTM
+	// Resolve global Main adapted luminance first so all layers share a coherent baseline
+	// 1. Guided Upsampling for LTM (aligned back-to-front with bloom_downsample.comp)
+// 1. Guided Upsampling for LTM (bottom-up: Main base first, then overlays 0 .. N-1)
 	vec3 ltmCorrectedColor = sceneColor;
 	if (params.ltmRes.x > 0.0 && params.ltmRes.y > 0.0) {
-		float blendedMultiplier = 0.0;
-		float accumWeight = 0.0;
-		float remainingWeight = 1.0;
+		float blendedMultiplier = 1.0;
+		bool  anyLtmForGuidance = false;
 
-		for (int mainValue = 0; mainValue <= 1; ++mainValue)
-		for (int i = numExposureLayers - 1; i >= 0; --i) {
+		for (int mainValue = 1; mainValue >= 0; --mainValue)
+		for (int i = 0; i < numExposureLayers; ++i) {
 			ExposureLayer layer = layers[i];
 			if (layer.isMain != mainValue) continue;
 
-			float baseWeight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
-			if (baseWeight <= 0.0 || remainingWeight <= 0.0) continue;
+			float weight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
+			if (weight <= 0.0) continue;
 
-			float effectiveWeight = baseWeight * remainingWeight;
-			remainingWeight -= effectiveWeight;
-
+			float layerMultiplier = 1.0;
 			if (layer.data.ltmEnabled != 0) {
 				uint fusedIdx  = (layer.isCloud != 0) ? params.ltmFusedCloudIndex  : ((layer.isSky != 0) ? params.ltmFusedSkyIndex  : params.ltmFusedIndex);
 				uint expMipIdx = (layer.isCloud != 0) ? params.ltmExpMipCloudIndex : ((layer.isSky != 0) ? params.ltmExpMipSkyIndex : params.ltmExpMipIndex);
@@ -336,50 +388,34 @@ void main() {
 					vec3 currentAces = aces(sceneColor * layerAutoExp);
 					float guidanceLuma = sqrt(max(dot(currentAces, vec3(0.2126, 0.7152, 0.0722)), 0.0));
 
-					float layerMultiplier = computeLtmMultiplier(fusedIdx, expMipIdx, params.ltmRes, inUV, guidanceLuma);
-					blendedMultiplier += layerMultiplier * effectiveWeight;
-					accumWeight += effectiveWeight;
+					layerMultiplier = computeLtmMultiplier(fusedIdx, expMipIdx, params.ltmRes, inUV, guidanceLuma);
+					anyLtmForGuidance = true;
 				}
 			}
+
+			blendedMultiplier = mix(blendedMultiplier, layerMultiplier, weight);
 		}
 
-		if (accumWeight > 0.0) {
-			// Any non-LTM layers keep an implicit multiplier of 1.0 for their share of the weight
-			float finalLtmMult = blendedMultiplier + (1.0 - accumWeight);
-			ltmCorrectedColor *= finalLtmMult;
+		if (anyLtmForGuidance) {
+			ltmCorrectedColor *= blendedMultiplier;
 		}
 	}
 
-	// 2-7 (ApplyExposureLayerChain): run the full per-layer post chain -- exposure, Purkinje,
-	// bloom accumulate, white balance, contrast, CDL grading, tonemap curve, gamma -- for every
-	// layer whose depth range overlaps this pixel, blending results in array order. Same
-	// sequential mix() idiom CdlGradingLayers' own entries already use, generalized from "color
-	// grade only" to the whole post chain. The default single isMain layer reduces this to
-	// exactly one iteration at weight 1.0, i.e. today's unchanged single-pass behavior.
-	vec3 result = vec3(0.0);
-	float totalAppliedWeight = 0.0;
-	float remainingWeight = 1.0;
+	// 2-7. Per-layer post-processing chain (bottom-up: Main base first, then overlays 0 .. N-1)
+	vec3 result = ltmCorrectedColor;
+	bool anyLayerApplied = false;
 
-	for (int mainValue = 0; mainValue <= 1; ++mainValue)
-	for (int i = numExposureLayers - 1; i >= 0; --i) {
+	for (int mainValue = 1; mainValue >= 0; --mainValue)
+	for (int i = 0; i < numExposureLayers; ++i) {
 		ExposureLayer layer = layers[i];
 		if (layer.isMain != mainValue) continue;
 
-		float baseWeight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
-		if (baseWeight <= 0.0 || remainingWeight <= 0.0) continue;
-
-		float effectiveWeight = baseWeight * remainingWeight;
-		remainingWeight -= effectiveWeight;
+		float weight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
+		if (weight <= 0.0) continue;
 
 		vec3 layerResult = ApplyExposureLayerChain(layer, states[i], ltmCorrectedColor, bloomColor, isSkyPixel, linearZ);
-		result += layerResult * effectiveWeight;
-		totalAppliedWeight += effectiveWeight;
-	}
-
-	if (totalAppliedWeight > 0.0) {
-		result /= totalAppliedWeight;
-	} else {
-		result = ltmCorrectedColor;
+		result = anyLayerApplied ? mix(result, layerResult, weight) : layerResult;
+		anyLayerApplied = true;
 	}
 
 	outColor = vec4(clamp(result, 0.0, 1.0), 1.0);
