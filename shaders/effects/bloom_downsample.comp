@@ -92,25 +92,59 @@ float calculateSkyAttenuation(vec3 rawHdrColor, float uchimuraM, float uchimuraL
 }
 
 void update_layer_ae(int layerIdx) {
-	// Calculate total weight
 	float totalWeight = 0.0;
 	for (int i = 0; i < 256; i++) {
 		totalWeight += float(states[layerIdx].histogram[i]);
 	}
 
 	if (totalWeight > 0.0) {
-		// Global Main layer adapts to upper-mid percentiles (40th-95th) so foreground
-		// shadows and solar specular spikes do not swing scene exposure
+		// 1. Extract unclipped physical log-luminance quantiles (ln(cd/m^2))
+		float q05Target = totalWeight * 0.05;
+		float q85Target = totalWeight * 0.85;
+		float q95Target = totalWeight * 0.95;
+
+		float logL05 = MIN_LOG_LUMA;
+		float logL85 = MIN_LOG_LUMA;
+		float logL95 = MAX_LOG_LUMA;
+
+		float accum = 0.0;
+		for (int i = 0; i < 256; i++) {
+			float w = float(states[layerIdx].histogram[i]);
+			float nextAccum = accum + w;
+			if (w > 0.0) {
+				if (accum <= q05Target && nextAccum >= q05Target) {
+					float frac = (q05Target - accum) / w;
+					logL05 = MIN_LOG_LUMA + (float(i) + frac) / 256.0 * (MAX_LOG_LUMA - MIN_LOG_LUMA);
+				}
+				if (accum <= q85Target && nextAccum >= q85Target) {
+					float frac = (q85Target - accum) / w;
+					logL85 = MIN_LOG_LUMA + (float(i) + frac) / 256.0 * (MAX_LOG_LUMA - MIN_LOG_LUMA);
+				}
+				if (accum <= q95Target && nextAccum >= q95Target) {
+					float frac = (q95Target - accum) / w;
+					logL95 = MIN_LOG_LUMA + (float(i) + frac) / 256.0 * (MAX_LOG_LUMA - MIN_LOG_LUMA);
+				}
+			}
+			accum = nextAccum;
+		}
+
+		// 2. Gate lower percentile on physical photopic presence AND dynamic range spread
+		float evSpread = max(0.0, logL95 - logL05) * 1.44269504; // nats -> EV stops
+		float photopicDaylight = smoothstep(log(150.0), log(800.0), logL85);
+		float wideSpread = smoothstep(2.5, 4.5, evSpread);
+		float adaptiveLow = mix(0.10, 0.58, photopicDaylight * wideSpread);
+
 		float lowPct = (layers[layerIdx].isMain != 0)
-			? max(layers[layerIdx].data.histogramLowCutoff, 0.40)
+			? max(layers[layerIdx].data.histogramLowCutoff, adaptiveLow)
 			: layers[layerIdx].data.histogramLowCutoff;
 		float highPct = (layers[layerIdx].isMain != 0)
-			? min(layers[layerIdx].data.histogramHighCutoff, 0.95)
+			? min(layers[layerIdx].data.histogramHighCutoff, 0.96)
 			: max(lowPct + 0.05, layers[layerIdx].data.histogramHighCutoff);
 
 		float lowCutoffWeight = totalWeight * lowPct;
 		float highCutoffWeight = totalWeight * highPct;
 
+		// 3. Compute trimmed log-average luminance
 		float filteredWeightSum = 0.0;
 		float weightedLogLumaSum = 0.0;
 		float currentWeightAccum = 0.0;
@@ -122,10 +156,8 @@ void update_layer_ae(int layerIdx) {
 			float binWeight = float(states[layerIdx].histogram[i]);
 			float nextWeightAccum = currentWeightAccum + binWeight;
 
-			// Check if this bin is within our cutoff range
 			if (nextWeightAccum > lowCutoffWeight && currentWeightAccum < highCutoffWeight) {
 				float validBinWeight = binWeight;
-				// Clip bin weight if it crosses the cutoff boundaries
 				if (currentWeightAccum < lowCutoffWeight) {
 					validBinWeight -= (lowCutoffWeight - currentWeightAccum);
 				}
@@ -147,7 +179,7 @@ void update_layer_ae(int layerIdx) {
 			float logAvgLuma = weightedLogLumaSum / filteredWeightSum;
 			float avgLumaVal = exp(logAvgLuma);
 
-			// Standard Deviation calculation
+			// 4. Trimmed log-luminance standard deviation
 			float weightedLogLumaSqSum = 0.0;
 			currentWeightAccum = 0.0;
 			for (int i = 0; i < 256; i++) {
@@ -166,42 +198,37 @@ void update_layer_ae(int layerIdx) {
 			}
 			float logStdDev = sqrt(weightedLogLumaSqSum / filteredWeightSum);
 
-			// Update Statistics
 			states[layerIdx].minLuma = exp(minValidLogLuma);
 			states[layerIdx].maxLuma = exp(maxValidLogLuma);
 			states[layerIdx].avgLuma = avgLumaVal;
 			states[layerIdx].stdDevLuma = logStdDev;
 
-			// Update adapted luminance (EMA)
 			float speed = (avgLumaVal > states[layerIdx].adaptedLuminance) ? layers[layerIdx].data.speedUp : layers[layerIdx].data.speedDown;
 			float adaptation = 1.0 - exp(-push.deltaTime * speed);
 			states[layerIdx].adaptedLuminance += (avgLumaVal - states[layerIdx].adaptedLuminance) * adaptation;
 
-			// Slow start EMA for statistics
-			float statsSpeed = 0.5; // Slightly slower for stability
-			float statsAdaptation = 1.0 - exp(-push.deltaTime * statsSpeed);
-
+			float statsAdaptation = 1.0 - exp(-push.deltaTime * 0.5);
 			states[layerIdx].emaMinLuma = mix(states[layerIdx].emaMinLuma, states[layerIdx].minLuma, statsAdaptation);
 			states[layerIdx].emaMaxLuma = mix(states[layerIdx].emaMaxLuma, states[layerIdx].maxLuma, statsAdaptation);
 			states[layerIdx].emaAvgLuma = mix(states[layerIdx].emaAvgLuma, states[layerIdx].avgLuma, statsAdaptation);
 
-			// Inside update_layer_ae(int layerIdx):
-			float logRange = max(0.0, maxValidLogLuma - minValidLogLuma); // nats (~0.693 per EV stop)
-			// Store smoothed log-spread in emaStdDevLuma (or track logRange alongside logStdDev)
+			float logRange = max(0.0, maxValidLogLuma - minValidLogLuma);
 			float effectiveSpread = mix(logStdDev, logRange * 0.25, 0.5);
 			states[layerIdx].emaStdDevLuma = mix(states[layerIdx].emaStdDevLuma, effectiveSpread, statsAdaptation);
 
-			// Auto-tune Tonemapper in post-exposure and log-luminance space
 			if (layers[layerIdx].data.autoTuneEnabled != 0) {
-				float logRange = max(0.0, maxValidLogLuma - minValidLogLuma);
-				float spreadNorm = clamp((mix(logStdDev, logRange * 0.25, 0.5) - 0.5) / 2.5, 0.0, 1.0);
+				float spreadNorm = clamp((states[layerIdx].emaStdDevLuma - 0.5) / 2.5, 0.0, 1.0);
 				states[layerIdx].autoUchimuraA = mix(
 					layers[layerIdx].data.maxContrast,
 					layers[layerIdx].data.minContrast,
 					spreadNorm
 				);
 
-				float m = clamp(layers[layerIdx].data.targetLuminance * 0.85, 0.05, 0.35);
+				float effectiveTarget = computePhysicalTargetLuminance(
+					layers[layerIdx].data.targetLuminance,
+					states[layerIdx].adaptedLuminance
+				);
+				float m = clamp(effectiveTarget * 0.85, 0.03, 0.35);
 				float P = clamp(layers[layerIdx].data.targetBrightness, 0.85, 1.0);
 				states[layerIdx].autoUchimuraM = m;
 				states[layerIdx].autoUchimuraP = P;
@@ -212,9 +239,6 @@ void update_layer_ae(int layerIdx) {
 		}
 	}
 
-	// Snapshot this frame's fully-accumulated histogram for CPU readback (LightingWidget), then
-	// reset the working histogram for next frame's accumulation. Must snapshot before resetting --
-	// nothing else ever holds onto this frame's real bin values once they're zeroed below.
 	for (int i = 0; i < 256; i++) {
 		states[layerIdx].histogramSnapshot[i] = states[layerIdx].histogram[i];
 		states[layerIdx].histogram[i] = 0;
@@ -316,13 +340,12 @@ void main() {
 				atomicAdd(states[li].histogram[bin], uint(histWeight * centerWeight * 1024.0));
 			}
 
-			// LTM generation for Mip 0: center brackets on clamped adaptedLuminance
 			if (layers[li].data.ltmEnabled != 0) {
 				float refLuma = (layers[li].data.useAutoExposure != 0)
 					? max(states[li].adaptedLuminance, 0.0001)
 					: max(states[li].avgLuma, 0.0001);
-				float ltmExposure = layers[li].data.targetLuminance / refLuma;
-				ltmExposure = clamp(ltmExposure, layers[li].data.minExposure, layers[li].data.maxExposure);
+				float effectiveTarget = computePhysicalTargetLuminance(layers[li].data.targetLuminance, refLuma);
+				float ltmExposure = clamp(effectiveTarget / refLuma, layers[li].data.minExposure, layers[li].data.maxExposure);
 
 				vec3 c1 = centerSample * ltmExposure * exp2(layers[li].data.ltmEvSpread);
 				vec3 c2 = centerSample * ltmExposure;
@@ -374,7 +397,11 @@ void main() {
 			// Exposure for bloom extraction
 			float layerExposure;
 			if (layers[li].data.useAutoExposure != 0) {
-				layerExposure = layers[li].data.targetLuminance / max(states[li].adaptedLuminance, 0.0001);
+				float effectiveTarget = computePhysicalTargetLuminance(
+					layers[li].data.targetLuminance,
+					states[li].adaptedLuminance
+				);
+				layerExposure = effectiveTarget / max(states[li].adaptedLuminance, 0.0001);
 				layerExposure = clamp(layerExposure, layers[li].data.minExposure, layers[li].data.maxExposure);
 
 				if (layers[li].isSky == 1) {

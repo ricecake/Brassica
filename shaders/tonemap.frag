@@ -100,6 +100,21 @@ vec3 tempToRgb(float temp) {
 	return rgb / 255.0;
 }
 
+vec3 uchimuraLuminancePreserving(vec3 color, float P, float a, float m, float l, float c, float b) {
+	float lumaIn = dot(color, vec3(0.2126, 0.7152, 0.0722));
+	if (lumaIn <= 1e-5) return vec3(0.0);
+
+	// Clamp SDR peak to 1.0 so the shoulder rolls off instead of hard-clipping at gamma
+	float peak = min(P, 1.0);
+	float lumaOut = uchimura(vec3(lumaIn), peak, a, m, l, c, b).r;
+	vec3 lumaMapped = color * (lumaOut / lumaIn);
+
+	// Blend slightly toward per-channel Uchimura only on extreme specular highlights
+	vec3 perChannel = uchimura(color, peak, a, m, l, c, b);
+	float desatBlend = smoothstep(1.2, 4.0, lumaIn) * 0.25;
+	return clamp(mix(lumaMapped, perChannel, desatBlend), 0.0, 1.0);
+}
+
 // Convert temperature (-1.0 to 1.0) and tint (-1.0 to 1.0) into RGB white balance gain
 vec3 calculateWhiteBalanceGain(float temp, float tintVal) {
 	vec3 whiteGain = 1.0 / max(tempToRgb(temp), vec3(0.0001));
@@ -160,7 +175,11 @@ vec3 ApplyExposureLayerChain(
 
 	// 2. Exposure Application (each layer adapts to its own radiance range)
 	if (layer.data.useAutoExposure != 0) {
-		float autoExposure = layer.data.targetLuminance / max(state.adaptedLuminance, 0.0001);
+		float effectiveTarget = computePhysicalTargetLuminance(
+			layer.data.targetLuminance,
+			state.adaptedLuminance
+		);
+		float autoExposure = effectiveTarget / max(state.adaptedLuminance, 0.0001);
 		autoExposure = clamp(autoExposure, layer.data.minExposure, layer.data.maxExposure);
 		result *= autoExposure;
 	} else {
@@ -169,10 +188,10 @@ vec3 ApplyExposureLayerChain(
 
 	if (layer.isMain != 0 && !isSkyPixel) {
 		float lumaPostExp = dot(result, vec3(0.2126, 0.7152, 0.0722));
-		float kneeStart = 0.85;
+		float kneeStart = 0.65;
 		if (lumaPostExp > kneeStart) {
 			float excess = lumaPostExp - kneeStart;
-			float compressed = kneeStart + excess / (1.0 + excess * 1.25);
+			float compressed = kneeStart + excess / (1.0 + excess * 0.85);
 			result *= compressed / max(lumaPostExp, 0.0001);
 		}
 	}
@@ -253,9 +272,9 @@ vec3 ApplyExposureLayerChain(
 		int mode = layer.data.toneMapMode;
 		if (mode == 5) { // Uchimura
 			if (layer.data.autoTuneEnabled != 0) {
-				result = uchimura(result, state.autoUchimuraP, state.autoUchimuraA, state.autoUchimuraM, state.autoUchimuraL, state.autoUchimuraC, state.autoUchimuraB);
+				result = uchimuraLuminancePreserving(result, state.autoUchimuraP, state.autoUchimuraA, state.autoUchimuraM, state.autoUchimuraL, state.autoUchimuraC, state.autoUchimuraB);
 			} else {
-				result = uchimura(result, layer.data.uchimuraP, layer.data.uchimuraA, layer.data.uchimuraM, layer.data.uchimuraL, layer.data.uchimuraC, layer.data.uchimuraB);
+				result = uchimuraLuminancePreserving(result, layer.data.uchimuraP, layer.data.uchimuraA, layer.data.uchimuraM, layer.data.uchimuraL, layer.data.uchimuraC, layer.data.uchimuraB);
 			}
 		} else {
 			result = applyTonemapping(result, mode);
@@ -269,7 +288,7 @@ vec3 ApplyExposureLayerChain(
 			float l = params.pL >= 0.0 ? params.pL : 0.4;
 			float c = params.pC > 0.0 ? params.pC : 1.33;
 			float b = params.pB >= 0.0 ? params.pB : 0.0;
-			result = uchimura(result, P, a, m, l, c, b);
+			result = uchimuraLuminancePreserving(result, P, a, m, l, c, b);
 		} else if (mode != 9) {
 			result = applyTonemapping(result, mode);
 		}
@@ -380,8 +399,12 @@ void main() {
 				uint fusedIdx  = (layer.isCloud != 0) ? params.ltmFusedCloudIndex  : ((layer.isSky != 0) ? params.ltmFusedSkyIndex  : params.ltmFusedIndex);
 				uint expMipIdx = (layer.isCloud != 0) ? params.ltmExpMipCloudIndex : ((layer.isSky != 0) ? params.ltmExpMipSkyIndex : params.ltmExpMipIndex);
 				if (fusedIdx != 0u && expMipIdx != 0u) {
+					float effectiveTarget = computePhysicalTargetLuminance(
+						layer.data.targetLuminance,
+						states[i].adaptedLuminance
+					);
 					float layerAutoExp = clamp(
-						layer.data.targetLuminance / max(states[i].adaptedLuminance, 0.0001),
+						effectiveTarget / max(states[i].adaptedLuminance, 0.0001),
 						layer.data.minExposure,
 						layer.data.maxExposure
 					);
