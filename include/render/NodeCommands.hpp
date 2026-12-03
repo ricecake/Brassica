@@ -8,7 +8,9 @@
 #include "vulkan/vulkan.hpp"
 
 #include "graph/Execution.hpp"
+#include "render/NodeLifecycle.hpp"
 #include "render/PipelineLibrary.hpp"
+#include "render/ShaderSet.hpp"
 #include "Shader.hpp"
 
 // The Vulkan-aware bind/push counterpart Execution.hpp's NodeContext comment points at: every
@@ -157,13 +159,13 @@ namespace brassica::render {
 
 		std::array<vk::PushConstantRange, 1> pushRanges{vk::PushConstantRange{pushStage, 0, sizeof(PushT)}};
 		GraphicsPipelineRequest              request{
-						 .stages = stages,
-						 .state = state,
-						 .colorFormats = colorFormats,
-						 .depthFormat = depthFormat,
-						 .setLayouts = std::span(sets.layouts.data(), sets.count),
-						 .pushConstantRanges = pushRanges,
-        };
+			.stages = stages,
+			.state = state,
+			.colorFormats = colorFormats,
+			.depthFormat = depthFormat,
+			.setLayouts = std::span(sets.layouts.data(), sets.count),
+			.pushConstantRanges = pushRanges,
+		};
 		ResolvedPipeline resolved = library.ResolveCached(request);
 		if (!resolved.pipeline) {
 			return resolved;
@@ -194,6 +196,115 @@ namespace brassica::render {
 
 		vkCmd.pushConstants(resolved.layout, pushStage, 0, sizeof(PushT), &push);
 		return resolved;
+	}
+
+	template <typename NodeT>
+		requires HasRoles<NodeT> && HasPushMember<NodeT>
+	ResolvedPipeline BindGraphics(
+		graph::NodeContext&              ctx,
+		PipelineLibrary&                 library,
+		std::span<GraphicsShader* const> stages,
+		const GraphicsPipelineState&     state,
+		const NodeT&                     node,
+		vk::ShaderStageFlags             pushStage,
+		ExtraSets                        extra = {},
+		std::uint32_t                    stencilReference = 0
+	) {
+		return BindGraphics(
+			ctx,
+			library,
+			stages,
+			state,
+			NodeT::Roles::kColorFormats,
+			node.push,
+			pushStage,
+			NodeT::Roles::kDepthFormat,
+			extra,
+			stencilReference
+		);
+	}
+
+	// Graphics: ShaderSet + RolePack + node.push
+	template <typename... Stages, typename NodeT>
+		requires ShaderSet<Stages...>::kIsGraphics && HasRoles<NodeT> && HasPushMember<NodeT>
+	ResolvedPipeline BindGraphics(
+		graph::NodeContext&          ctx,
+		PipelineLibrary&             library,
+		ShaderSet<Stages...>&        shaderSet,
+		const GraphicsPipelineState& state,
+		const NodeT&                 node,
+		vk::ShaderStageFlags         pushStage,
+		ExtraSets                    extra = {},
+		std::uint32_t                stencilReference = 0
+	) {
+		auto stages = shaderSet.GraphicsStages();
+		return BindGraphics(
+			ctx,
+			library,
+			stages,
+			state,
+			NodeT::Roles::kColorFormats,
+			node.push,
+			pushStage,
+			NodeT::Roles::kDepthFormat,
+			extra,
+			stencilReference
+		);
+	}
+
+	// Graphics: ShaderSet + explicit formats/push (for nodes without Roles)
+	template <typename... Stages, typename PushT>
+		requires ShaderSet<Stages...>::kIsGraphics
+	ResolvedPipeline BindGraphics(
+		graph::NodeContext&          ctx,
+		PipelineLibrary&             library,
+		ShaderSet<Stages...>&        shaderSet,
+		const GraphicsPipelineState& state,
+		std::span<const vk::Format>  colorFormats,
+		const PushT&                 push,
+		vk::ShaderStageFlags         pushStage,
+		vk::Format                   depthFormat = vk::Format::eUndefined,
+		ExtraSets                    extra = {},
+		std::uint32_t                stencilReference = 0
+	) {
+		auto stages = shaderSet.GraphicsStages();
+		return BindGraphics(
+			ctx,
+			library,
+			stages,
+			state,
+			colorFormats,
+			push,
+			pushStage,
+			depthFormat,
+			extra,
+			stencilReference
+		);
+	}
+
+	// Compute: ShaderSet with push constants
+	template <typename... Stages, typename PushT>
+		requires ShaderSet<Stages...>::kIsCompute
+	ResolvedPipeline BindCompute(
+		graph::NodeContext&   ctx,
+		PipelineLibrary&      library,
+		ShaderSet<Stages...>& shaderSet,
+		const PushT&          push,
+		ExtraSets             extra = {}
+	) {
+		return BindCompute(ctx, library, shaderSet.ComputeStage(), push, extra);
+	}
+
+	// Compute: ShaderSet without push constants
+	template <typename... Stages>
+		requires ShaderSet<Stages...>::kIsCompute
+	ResolvedPipeline BindCompute(
+		graph::NodeContext&   ctx,
+		PipelineLibrary&      library,
+		ShaderSet<Stages...>& shaderSet,
+		ExtraSets             extra = {}
+	) {
+		return BindCompute(ctx, library, shaderSet.ComputeStage(), extra);
 	}
 
 } // namespace brassica::render

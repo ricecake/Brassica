@@ -1,5 +1,6 @@
 #pragma once
 
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -11,6 +12,7 @@
 
 #include "constants.h"
 #include "graph/Graph.hpp"
+#include "render/ShaderSet.hpp"
 #include "types/AtmospherePushConstants.hpp"
 #include "VulkanCompat.hpp"
 #include <entt/entity/registry.hpp>
@@ -50,19 +52,19 @@ namespace brassica::render {
 			constants::Class::Terrain::TotalMeshlets,
 			constants::Class::Terrain::MapDim
 		};
-		bool            forceRegeneration{true};
-		glm::vec3       waterColor{0.05f, 0.45f, 0.85f};
-		float           waterLevel{0.0f};
-		glm::vec3       sunDir{0.0f, 1.0f, 0.0f};
-		glm::vec3       sunRadiance{3.0f, 2.94f, 2.76f};
-		glm::vec3       moonDir{0.0f, -1.0f, 0.0f};
-		glm::vec3       moonRadiance{0.1f, 0.12f, 0.16f};
-		float           time{0.0f};
+		bool      forceRegeneration{true};
+		glm::vec3 waterColor{0.05f, 0.45f, 0.85f};
+		float     waterLevel{0.0f};
+		glm::vec3 sunDir{0.0f, 1.0f, 0.0f};
+		glm::vec3 sunRadiance{3.0f, 2.94f, 2.76f};
+		glm::vec3 moonDir{0.0f, -1.0f, 0.0f};
+		glm::vec3 moonRadiance{0.1f, 0.12f, 0.16f};
+		float     time{0.0f};
 		// Real per-frame delta time (Engine::DrawFrame's own clamped deltaTime local) -- most
 		// nodes assume a fixed 60fps step instead of reading this (see e.g. LightningAgeNode.hpp's
 		// comment), but TonemapComputeNode's auto-exposure EMA adaptation genuinely needs it to
 		// stay framerate-independent.
-		float           deltaTime{1.0f / 60.0f};
+		float deltaTime{1.0f / 60.0f};
 		// Model-instance wind-sway gust phase (model_live_eval.comp's uTimeMs) -- a plain
 		// millisecond counter, independent of deltaTime's framerate-adaptation role above.
 		std::uint32_t   timeMs{0};
@@ -81,6 +83,29 @@ namespace brassica::render {
 	template <typename T>
 	concept HasSetFrameParams = requires(T t, const NodeFrameParams& p) { t.SetFrameParams(p); };
 
+	template <typename T>
+	concept HasRoles = requires { typename T::Roles; };
+
+	template <typename T>
+	concept HasPushMember = requires(T& t) { t.push; };
+
+	template <typename T>
+	concept HasShaderSetMember = requires(T& t, const NodeServices& s, vk::Device d) {
+		t.shaders.Init(s);
+		t.shaders.Destroy(d);
+	};
+
+	template <typename T>
+	concept HasServicesMember = requires(T& t, const NodeServices& s) {
+		{ t.services } -> std::same_as<NodeServices&>;
+	};
+
+	template <typename T>
+	concept HasInit = requires(T& t, const NodeServices& s) { t.Init(s); };
+
+	template <typename T>
+	concept HasDestroy = requires(T& t, vk::Device d) { t.Destroy(d); };
+
 	struct INodeLifecycle {
 		virtual ~INodeLifecycle() = default;
 		virtual void Init(const NodeServices&) = 0;
@@ -93,13 +118,33 @@ namespace brassica::render {
 	struct NodeLifecycle final: INodeLifecycle {
 		T value{};
 
-		void Init(const NodeServices& s) override { value.Init(s); }
+		void Init(const NodeServices& s) override {
+			if constexpr (HasServicesMember<T>) {
+				value.services = s;
+			}
+			if constexpr (HasShaderSetMember<T>) {
+				value.shaders.Init(s, detail::TypeDebugName<T>());
+			}
+			if constexpr (HasInit<T>) {
+				value.Init(s);
+			}
+		}
 
-		void Destroy(vk::Device d) override { value.Destroy(d); }
+		void Destroy(vk::Device d) override {
+			if constexpr (HasDestroy<T>) {
+				value.Destroy(d);
+			}
+			if constexpr (HasShaderSetMember<T>) {
+				value.shaders.Destroy(d);
+			}
+		}
 
 		void RegisterInto(graph::Graph& g) override { g.RegisterRef(value); }
 
 		void SetFrameParams(const NodeFrameParams& p) override {
+			if constexpr (HasRoles<T>) {
+				T::Roles::SetFrameParams(p, value);
+			}
 			if constexpr (HasSetFrameParams<T>) {
 				value.SetFrameParams(p);
 			}
