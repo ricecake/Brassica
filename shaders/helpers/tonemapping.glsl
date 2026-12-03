@@ -137,10 +137,8 @@ vec3 applyTonemapping(vec3 tex, int toneMapMode) {
 // Scales targetLuminance across photopic -> mesopic -> scotopic adaptation regimes (cd/m^2)
 float computePhysicalTargetLuminance(float baseTarget, float adaptedLuma) {
 	float logAdapt = log(max(adaptedLuma, 1e-5));
-	// Full key above ~10 cd/m^2; tapers to 22% key in scotopic darkness (< 0.005 cd/m^2)
-	float keyScale = mix(0.22, 1.0, smoothstep(log(0.005), log(10.0), logAdapt));
-	return baseTarget * keyScale;
+	float mesopicT = smoothstep(log(0.005), log(1.5), logAdapt);
+	return baseTarget * mix(0.45, 1.0, mesopicT);
 }
-
 
 #endif // HELPERS_TONEMAPPING_GLSL

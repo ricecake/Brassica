@@ -98,47 +98,47 @@ void update_layer_ae(int layerIdx) {
 	}
 
 	if (totalWeight > 0.0) {
-		// 1. Extract unclipped physical log-luminance quantiles (ln(cd/m^2))
-		float q05Target = totalWeight * 0.05;
-		float q85Target = totalWeight * 0.85;
-		float q95Target = totalWeight * 0.95;
+		// // 1. Extract unclipped physical log-luminance quantiles (ln(cd/m^2))
+		// float q05Target = totalWeight * 0.05;
+		// float q85Target = totalWeight * 0.85;
+		// float q95Target = totalWeight * 0.95;
 
-		float logL05 = MIN_LOG_LUMA;
-		float logL85 = MIN_LOG_LUMA;
-		float logL95 = MAX_LOG_LUMA;
+		// float logL05 = MIN_LOG_LUMA;
+		// float logL85 = MIN_LOG_LUMA;
+		// float logL95 = MAX_LOG_LUMA;
 
-		float accum = 0.0;
-		for (int i = 0; i < 256; i++) {
-			float w = float(states[layerIdx].histogram[i]);
-			float nextAccum = accum + w;
-			if (w > 0.0) {
-				if (accum <= q05Target && nextAccum >= q05Target) {
-					float frac = (q05Target - accum) / w;
-					logL05 = MIN_LOG_LUMA + (float(i) + frac) / 256.0 * (MAX_LOG_LUMA - MIN_LOG_LUMA);
-				}
-				if (accum <= q85Target && nextAccum >= q85Target) {
-					float frac = (q85Target - accum) / w;
-					logL85 = MIN_LOG_LUMA + (float(i) + frac) / 256.0 * (MAX_LOG_LUMA - MIN_LOG_LUMA);
-				}
-				if (accum <= q95Target && nextAccum >= q95Target) {
-					float frac = (q95Target - accum) / w;
-					logL95 = MIN_LOG_LUMA + (float(i) + frac) / 256.0 * (MAX_LOG_LUMA - MIN_LOG_LUMA);
-				}
-			}
-			accum = nextAccum;
-		}
+		// float accum = 0.0;
+		// for (int i = 0; i < 256; i++) {
+		// 	float w = float(states[layerIdx].histogram[i]);
+		// 	float nextAccum = accum + w;
+		// 	if (w > 0.0) {
+		// 		if (accum <= q05Target && nextAccum >= q05Target) {
+		// 			float frac = (q05Target - accum) / w;
+		// 			logL05 = MIN_LOG_LUMA + (float(i) + frac) / 256.0 * (MAX_LOG_LUMA - MIN_LOG_LUMA);
+		// 		}
+		// 		if (accum <= q85Target && nextAccum >= q85Target) {
+		// 			float frac = (q85Target - accum) / w;
+		// 			logL85 = MIN_LOG_LUMA + (float(i) + frac) / 256.0 * (MAX_LOG_LUMA - MIN_LOG_LUMA);
+		// 		}
+		// 		if (accum <= q95Target && nextAccum >= q95Target) {
+		// 			float frac = (q95Target - accum) / w;
+		// 			logL95 = MIN_LOG_LUMA + (float(i) + frac) / 256.0 * (MAX_LOG_LUMA - MIN_LOG_LUMA);
+		// 		}
+		// 	}
+		// 	accum = nextAccum;
+		// }
 
-		// 2. Gate lower percentile on physical photopic presence AND dynamic range spread
-		float evSpread = max(0.0, logL95 - logL05) * 1.44269504; // nats -> EV stops
-		float photopicDaylight = smoothstep(log(150.0), log(800.0), logL85);
-		float wideSpread = smoothstep(2.5, 4.5, evSpread);
-		float adaptiveLow = mix(0.10, 0.58, photopicDaylight * wideSpread);
+		// // 2. Gate lower percentile on physical photopic presence AND dynamic range spread
+		// float evSpread = max(0.0, logL95 - logL05) * 1.44269504; // nats -> EV stops
+		// float photopicDaylight = smoothstep(log(150.0), log(800.0), logL85);
+		// float wideSpread = smoothstep(2.5, 4.5, evSpread);
+		// float adaptiveLow = mix(0.10, 0.58, photopicDaylight * wideSpread);
 
 		float lowPct = (layers[layerIdx].isMain != 0)
-			? max(layers[layerIdx].data.histogramLowCutoff, adaptiveLow)
+			? max(layers[layerIdx].data.histogramLowCutoff, 0.15)
 			: layers[layerIdx].data.histogramLowCutoff;
 		float highPct = (layers[layerIdx].isMain != 0)
-			? min(layers[layerIdx].data.histogramHighCutoff, 0.96)
+			? min(layers[layerIdx].data.histogramHighCutoff, 0.95)
 			: max(lowPct + 0.05, layers[layerIdx].data.histogramHighCutoff);
 
 		float lowCutoffWeight = totalWeight * lowPct;
@@ -340,16 +340,25 @@ void main() {
 				atomicAdd(states[li].histogram[bin], uint(histWeight * centerWeight * 1024.0));
 			}
 
+// LTM generation for Mip 0: scale bracket spread to the scene's measured EV span
 			if (layers[li].data.ltmEnabled != 0) {
 				float refLuma = (layers[li].data.useAutoExposure != 0)
 					? max(states[li].adaptedLuminance, 0.0001)
 					: max(states[li].avgLuma, 0.0001);
-				float effectiveTarget = computePhysicalTargetLuminance(layers[li].data.targetLuminance, refLuma);
-				float ltmExposure = clamp(effectiveTarget / refLuma, layers[li].data.minExposure, layers[li].data.maxExposure);
+				float effectiveTarget = computePhysicalTargetLuminance(
+					layers[li].data.targetLuminance,
+					refLuma
+				);
+				float ltmExposure = effectiveTarget / refLuma;
+				ltmExposure = clamp(ltmExposure, layers[li].data.minExposure, layers[li].data.maxExposure);
 
-				vec3 c1 = centerSample * ltmExposure * exp2(layers[li].data.ltmEvSpread);
+				float estimatedSpanEv = (states[li].emaStdDevLuma * 4.0) / 0.693147;
+				float adaptiveSpread = clamp(estimatedSpanEv * 0.35, 1.0, 4.5);
+				float evSpread = max(layers[li].data.ltmEvSpread * 0.5, adaptiveSpread);
+
+				vec3 c1 = centerSample * ltmExposure * exp2(evSpread);
 				vec3 c2 = centerSample * ltmExposure;
-				vec3 c3 = centerSample * ltmExposure * exp2(-layers[li].data.ltmEvSpread);
+				vec3 c3 = centerSample * ltmExposure * exp2(-evSpread);
 
 				vec3 tc1 = aces(c1);
 				vec3 tc2 = aces(c2);

@@ -302,7 +302,9 @@ vec3 ApplyExposureLayerChain(
 // Guided upsample of one LTM pyramid slot's fused result against this layer's own exposure
 // ratio -- was inline in main() against one shared pyramid; now called once per active layer
 // against that layer's own slot (Main/Sky/Cloud), see main()'s call site comment.
-float computeLtmMultiplier(uint fusedIndex, uint expMipIndex, vec2 ltmRes, vec2 uv, float guidanceLuma) {
+float computeLtmMultiplier(
+	uint fusedIndex, uint expMipIndex, vec2 ltmRes, vec2 uv, float guidanceLuma, float emaStdDevLuma
+) {
 	float momentX = 0.0;
 	float momentY = 0.0;
 	float momentX2 = 0.0;
@@ -334,17 +336,21 @@ float computeLtmMultiplier(uint fusedIndex, uint expMipIndex, vec2 ltmRes, vec2 
 	float eps = 0.005;
 	float A = (momentXY - momentX * momentY) / (max(momentX2 - momentX * momentX, 0.0) + eps);
 
-	// Keep macro brightness anchored to global exposure (so shadows stay dark),
-	// while amplifying high-frequency local contrast (guidanceLuma - momentX)
-	const float macroLift = 0.12;
-	const float detailBoost = 1.35;
+	// Scale coarse dynamic-range compression with scene spread
+	float spreadNorm = clamp((emaStdDevLuma - 0.5) / 2.0, 0.0, 1.0);
+	float macroLift = mix(0.06, 0.32, spreadNorm);
+
+	// Taper high-frequency detail gain in dark patches (guidanceLuma is sqrt(ACES),
+	// so 0.20 corresponds to ~0.04 post-exposure linear luminance) and cap <= 1.0 to avoid ringing
+	float darkDetailFade = smoothstep(0.03, 0.20, guidanceLuma);
+	float detailGain = clamp(A * 1.15, 0.0, 1.0) * darkDetailFade;
+
 	float baseLuma = mix(guidanceLuma, momentY, macroLift);
-	float detailGain = max(A, 0.85) * detailBoost;
 	float localFusedLuma = max(baseLuma + detailGain * (guidanceLuma - momentX), 0.0);
 
-	float finalMultiplier = clamp(localFusedLuma / max(guidanceLuma, 0.0001), 0.65, 1.55);
+	float finalMultiplier = clamp(localFusedLuma / max(guidanceLuma, 0.0001), 0.55, 1.50);
 
-	float lerpToUnityThreshold = 0.025;
+	float lerpToUnityThreshold = 0.03;
 	if (guidanceLuma < lerpToUnityThreshold) {
 		float t = guidanceLuma / lerpToUnityThreshold;
 		finalMultiplier = mix(1.0, finalMultiplier, t * t);
@@ -411,7 +417,9 @@ void main() {
 					vec3 currentAces = aces(sceneColor * layerAutoExp);
 					float guidanceLuma = sqrt(max(dot(currentAces, vec3(0.2126, 0.7152, 0.0722)), 0.0));
 
-					layerMultiplier = computeLtmMultiplier(fusedIdx, expMipIdx, params.ltmRes, inUV, guidanceLuma);
+					layerMultiplier = computeLtmMultiplier(
+						fusedIdx, expMipIdx, params.ltmRes, inUV, guidanceLuma, states[i].emaStdDevLuma
+					);
 					anyLtmForGuidance = true;
 				}
 			}
