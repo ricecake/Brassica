@@ -23,13 +23,13 @@
 namespace brassica {
 
 	struct AmbientDustNode: render::NodeRegistrar<AmbientDustNode> {
-		// Toroidal grid around camera: 8x4x8 cells of 8m -> 64m x 32m x 64m active volume
-		static constexpr std::uint32_t kGridCellsX       = 8u;
-		static constexpr std::uint32_t kGridCellsY       = 4u;
-		static constexpr std::uint32_t kGridCellsZ       = 8u;
-		static constexpr std::uint32_t kTotalCells       = kGridCellsX * kGridCellsY * kGridCellsZ; // 256 cells
-		static constexpr std::uint32_t kParticlesPerCell = 32u; // 16,384 candidate dust motes
-		static constexpr float         kCellSizeMeters   = 8.0f;
+		// Frustum-biased 2D toroidal terrain grid: 12x12 cells of 6m -> 72m x 72m active footprint
+		static constexpr std::uint32_t kGridCellsX           = 12u;
+		static constexpr std::uint32_t kGridCellsZ           = 12u;
+		static constexpr std::uint32_t kTotalCells           = kGridCellsX * kGridCellsZ; // 144 cells (5 task workgroups)
+		static constexpr std::uint32_t kParticlesPerCell     = 64u;
+		static constexpr float         kCellSizeMeters       = 6.0f;
+		static constexpr float         kMaxHeightAboveGround = 8.0f;
 
 		render::PipelineLibrary*               pipelineLibrary = nullptr;
 		TaskShader                             taskShader;
@@ -37,6 +37,13 @@ namespace brassica {
 		FragmentShader                         fragShader;
 		const brassica::DispatchLoaderDynamic* dls = nullptr;
 		StatelessParticlePushConstants         push{};
+		std::uint32_t                          emitterFlags{
+			kEmitterFlagSubpixelClamp | kEmitterFlagStochasticThin | kEmitterFlagTerrainHeightFade
+		};
+		std::uint32_t                          terrainTextureDim{1024u};
+		std::uint32_t                          terrainNumLevels{8u};
+		std::uint32_t                          froxelScat0Index{0xFFFFu};
+		std::uint32_t                          froxelExt0Index{0xFFFFu};
 		float                                  prevTime{0.0f};
 		bool                                   enabled{true};
 
@@ -66,19 +73,25 @@ namespace brassica {
 			fragShader.Destroy(device);
 		}
 
+		void SetFroxelCascade0Indices(std::uint32_t scat0Idx, std::uint32_t ext0Idx) noexcept {
+			froxelScat0Index = scat0Idx;
+			froxelExt0Index = ext0Idx;
+		}
+
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			const float dt = (prevTime > 0.0f) ? std::clamp(p.time - prevTime, 1e-4f, 0.1f) : (1.0f / 60.0f);
 			prevTime = p.time;
 
 			push.particleParams.x = dt;
 			push.simParams.z = p.waterLevel;
-			push.simParams.w = p.terrainGridParams.w;
+			terrainNumLevels = p.terrainGridParams.x;
+			terrainTextureDim = p.terrainGridParams.w;
 
 			push.emitterOrigin.w = kCellSizeMeters;
 			push.emitterExtents = glm::vec4(
 				static_cast<float>(kGridCellsX),
-				static_cast<float>(kGridCellsY),
 				static_cast<float>(kGridCellsZ),
+				kMaxHeightAboveGround,
 				static_cast<float>(kParticlesPerCell)
 			);
 		}
@@ -87,15 +100,24 @@ namespace brassica {
 			r.Domain(graph::ExecutionDomain::Graphics).Active(enabled);
 			r.Modify<GBufferDepth>().AnyOrder();
 			r.Modify<HdrColor>();
+			r.Read<TerrainClipmapTexture>();
+			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<VolumetricCascade0Scattering>();
+			r.Read<VolumetricCascade0Extinction>();
 			r.After<WaterNode>();
 			r.Before<CirrusNode>();
 			r.Before<CloudCompositeNode>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
-			push.viewportSize = glm::vec2(
-				static_cast<float>(ctx.width),
-				static_cast<float>(ctx.height)
+			froxelScat0Index = ctx.Index<VolumetricCascade0Scattering>();
+			froxelExt0Index  = ctx.Index<VolumetricCascade0Extinction>();
+
+			push.indicesAndViewport = glm::uvec4(
+				PackIndices16(ctx.Index<TerrainClipmapTexture>(), ctx.Index<TerrainWeatherBiomeTexture>()),
+				PackIndices16(froxelScat0Index, froxelExt0Index),
+				PackTerrainDimsAndFlags(terrainTextureDim, terrainNumLevels, emitterFlags),
+				PackViewportSize(ctx.width, ctx.height)
 			);
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};

@@ -4,6 +4,9 @@
 #extension GL_KHR_shader_subgroup_ballot : require
 
 #include "bindless.glsl"
+#include "common.glsl"
+#include "terrain.glsl"
+#include "helpers/wind.glsl"
 #include "helpers/stateless_particle_payload.glsl"
 #include "helpers/stateless_particle.glsl"
 
@@ -19,45 +22,121 @@ layout(push_constant) uniform PushConstants {
     vec4  sunDirAndAmbient;
     vec4  particleParams;
     vec4  simParams;
-    vec2  viewportSize;
-    uint  emitterFlags;
-    uint  seed;
+    uvec4 indicesAndViewport;
 } pc;
 
 void main() {
     uint tid = gl_LocalInvocationIndex;
 
-    uvec3 gridDims = uvec3(pc.emitterExtents.xyz);
-    uint totalCells = gridDims.x * gridDims.y * gridDims.z;
+    uvec2 gridDimsXZ = uvec2(pc.emitterExtents.xy);
+    uint totalCells = gridDimsXZ.x * gridDimsXZ.y;
     uint cellLinearIdx = gl_WorkGroupID.x * SP_TASK_GROUP_SIZE + tid;
 
+    uint clipmapIndex      = pc.indicesAndViewport.x & 0xFFFFu;
+    uint weatherBiomeIndex = (pc.indicesAndViewport.x >> 16u) & 0xFFFFu;
+    uint froxelScat0Index  = pc.indicesAndViewport.y & 0xFFFFu;
+    uint froxelExt0Index   = (pc.indicesAndViewport.y >> 16u) & 0xFFFFu;
+    uint terrainTexDim     = pc.indicesAndViewport.z & 0xFFFFu;
+    uint terrainNumLevels  = (pc.indicesAndViewport.z >> 16u) & 0xFFu;
+
     bool alive = false;
-    ivec3 worldCellCoord = ivec3(0);
-    vec3 worldCellOrigin = vec3(0.0);
+    ivec2 worldCellXZ = ivec2(0);
+    vec2 worldCellOriginXZ = vec2(0.0);
+    vec2 cellWindXZ = vec2(0.0);
+    vec3 palA = vec3(0.5);
+    vec3 palB = vec3(0.5);
+    vec3 palC = vec3(1.0);
+    vec3 palD = vec3(0.0);
+    float cellMinY = 0.0;
+    float cellMaxY = 0.0;
     float chunkFade = 1.0;
 
     if (cellLinearIdx < totalCells) {
-        uint gx = cellLinearIdx % gridDims.x;
-        uint gy = (cellLinearIdx / gridDims.x) % gridDims.y;
-        uint gz = cellLinearIdx / (gridDims.x * gridDims.y);
+        uint gx = cellLinearIdx % gridDimsXZ.x;
+        uint gz = cellLinearIdx / gridDimsXZ.x;
 
         float cellSize = pc.emitterOrigin.w;
-        ivec3 halfGrid = ivec3(gridDims) / 2;
+        float maxHeightAboveGround = pc.emitterExtents.z;
+        float waterLevel = pc.simParams.z;
+        ivec2 halfGrid = ivec2(gridDimsXZ) / 2;
 
-        ivec3 camCell = ivec3(floor(uCameraPosition.xyz / cellSize));
-        ivec3 cellOffset = ivec3(gx, gy, gz) - halfGrid;
-        worldCellCoord = camCell + cellOffset;
+        vec2 camFwdXZ = -uInvViewMatrix[2].xz;
+        float fwdLen = length(camFwdXZ);
+        camFwdXZ = (fwdLen > 1e-4) ? (camFwdXZ / fwdLen) : vec2(0.0, 1.0);
 
-        worldCellOrigin = vec3(worldCellCoord) * cellSize;
-        vec3 worldCellCenter = worldCellOrigin + vec3(0.5 * cellSize);
-        float cellRadius = 0.8660254 * cellSize;
+        vec2 anchorXZ = uCameraPosition.xz + camFwdXZ * (0.35 * float(halfGrid.x) * cellSize);
+        ivec2 anchorCellXZ = ivec2(round(anchorXZ / cellSize));
+        ivec2 cellOffset = ivec2(gx, gz) - halfGrid;
+        worldCellXZ = anchorCellXZ + cellOffset;
 
-        vec3 maxHalfWorld = vec3(halfGrid) * cellSize;
-        vec3 normDist = abs(worldCellCenter - uCameraPosition.xyz) / max(maxHalfWorld, vec3(0.001));
+        worldCellOriginXZ = vec2(worldCellXZ) * cellSize;
+        vec2 cellCenterXZ = worldCellOriginXZ + vec2(0.5 * cellSize);
+
+        vec2 maxHalfWorld = vec2(halfGrid) * cellSize;
+        vec2 normDist = abs(cellCenterXZ - anchorXZ) / max(maxHalfWorld, vec2(0.001));
         chunkFade = 1.0 - smoothstep(0.65, 1.0, length(normDist));
 
-        if (chunkFade > 0.01 && spSphereInFrustum(worldCellCenter, uCameraPosition.xyz, cellRadius, uViewProjMatrix)) {
-            alive = true;
+        if (chunkFade > 0.01) {
+            // Single center clipmap tap; pad bounding sphere radius by 0.5*cellSize to cover slopes
+            float hC = 0.0;
+            if (clipmapIndex > 0u) {
+                uint lodLevel = terrainClipmapLevelFor(cellCenterXZ, terrainTexDim, terrainNumLevels);
+                hC = sampleTerrainClipmap(clipmapIndex, cellCenterXZ, lodLevel, terrainTexDim).r;
+            }
+            cellMinY = hC - 0.5 * cellSize;
+            cellMaxY = hC + 0.5 * cellSize;
+
+            float topY = cellMaxY + maxHeightAboveGround;
+            if (topY > waterLevel + 0.05) {
+                float midY = hC + 0.5 * maxHeightAboveGround;
+                vec2 flatXZ = cellCenterXZ - uCameraPosition.xz;
+                float dropOff = dot(flatXZ, flatXZ) / (2.0 * FAKE_PLANET_RADIUS);
+                vec3 cellCenter3D = vec3(cellCenterXZ.x, midY - dropOff, cellCenterXZ.y);
+                float cellRadius = length(vec3(0.75 * cellSize, 0.5 * (maxHeightAboveGround + cellSize), 0.75 * cellSize));
+
+                if (spSphereInFrustum(cellCenter3D, uCameraPosition.xyz, cellRadius, uViewProjMatrix)) {
+                    // Early cell-level froxel luminance cull: skip entire cell when pitch-dark
+                    vec4 cellClip = uViewProjMatrix * vec4(cellCenter3D, 1.0);
+                    vec2 cellUV = (cellClip.w > 0.001) ? ((cellClip.xy / cellClip.w) * 0.5 + 0.5) : vec2(0.5);
+                    float cellDist = length(cellCenter3D - uCameraPosition.xyz);
+
+                    vec3 cellTrans;
+                    vec3 cellRadiance = spEvalFroxelLocalRadiance(
+                        froxelScat0Index,
+                        froxelExt0Index,
+                        cellUV,
+                        cellDist,
+                        vec3(pc.sunDirAndAmbient.w + 1.0),
+                        cellTrans
+                    );
+
+                    float peakCellEnergy = spMax3(cellRadiance * cellTrans) * pc.colorAndIntensity.a * chunkFade;
+                    if (peakCellEnergy > 0.003) {
+                        alive = true;
+
+                        vec3 wind3 = getLocalWind(vec3(cellCenterXZ.x, hC, cellCenterXZ.y), uTimeMs);
+                        cellWindXZ = wind3.xz;
+
+                        if (weatherBiomeIndex > 0u) {
+                            vec4 weatherSample = sampleTerrainWeatherBiome(
+                                weatherBiomeIndex,
+                                vec3(cellCenterXZ.x, hC, cellCenterXZ.y)
+                            );
+                            float temp       = weatherSample.g;
+                            float moisture   = weatherSample.b;
+                            float severity   = weatherSample.a;
+                            float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
+                            WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
+                            palA = wb.palA;
+                            palB = wb.palB;
+                            palC = wb.palC;
+                            palD = wb.palD;
+                        } else {
+                            getWhittakerBiomePalette(0u, palA, palB, palC, palD);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -66,10 +145,19 @@ void main() {
     uint wgTotal = subgroupBallotBitCount(ballot);
 
     if (alive) {
-        payload.chunks[localOffset].worldCellOrigin = worldCellOrigin;
+        payload.chunks[localOffset].worldCellOriginXZ = worldCellOriginXZ;
         payload.chunks[localOffset].baseParticleID = 0u;
-        payload.chunks[localOffset].cellCoord = worldCellCoord;
         payload.chunks[localOffset].chunkFade = chunkFade;
+        payload.chunks[localOffset].cellCoordXZ = worldCellXZ;
+        payload.chunks[localOffset].cellWindXZ = cellWindXZ;
+        payload.chunks[localOffset].palA = palA;
+        payload.chunks[localOffset].cellMinY = cellMinY;
+        payload.chunks[localOffset].palB = palB;
+        payload.chunks[localOffset].cellMaxY = cellMaxY;
+        payload.chunks[localOffset].palC = palC;
+        payload.chunks[localOffset]._pad0 = 0.0;
+        payload.chunks[localOffset].palD = palD;
+        payload.chunks[localOffset]._pad1 = 0.0;
     }
 
     if (tid == 0u) {

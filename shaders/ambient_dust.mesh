@@ -4,6 +4,8 @@
 #extension GL_KHR_shader_subgroup_ballot : require
 
 #include "bindless.glsl"
+#include "common.glsl"
+#include "terrain.glsl"
 #include "helpers/stateless_particle_payload.glsl"
 #include "helpers/stateless_particle.glsl"
 
@@ -20,17 +22,12 @@ layout(push_constant) uniform PushConstants {
     vec4  sunDirAndAmbient;
     vec4  particleParams;
     vec4  simParams;
-    vec2  viewportSize;
-    uint  emitterFlags;
-    uint  seed;
+    uvec4 indicesAndViewport;
 } pc;
 
 layout(location = 0) out vec2 outUV[];
-layout(location = 1) flat out float outEnergyScale[];
-layout(location = 2) flat out float outVDotL[];
-layout(location = 3) flat out float outSeedTint[];
-layout(location = 4) flat out vec4 outTintAndIntensity[];
-layout(location = 5) flat out float outAmbientWeight[];
+layout(location = 1) flat out vec3 outRadiance[];
+layout(location = 2) flat out float outAlpha[];
 
 shared uint s_subgroupCounts[16];
 
@@ -38,71 +35,143 @@ void main() {
     uint tid = gl_LocalInvocationIndex;
     ParticleChunkDesc chunk = payload.chunks[gl_WorkGroupID.x];
 
-    uint cellSeed = spHashCell(chunk.cellCoord, pc.seed);
+    uint seed = uGlobalSeed ^ 0x44555354u;
+    uint cellSeed = spHashCellXZ(chunk.cellCoordXZ, seed);
     uint rng = spHash(cellSeed ^ (tid * 1664525u + 1013904223u));
 
-    float cellSize = pc.emitterOrigin.w;
-    float baseScale = pc.particleParams.y;
-    float minPixelRadius = pc.particleParams.z;
-    float minSurvivalProb = pc.particleParams.w;
-    float windMultiplier = pc.simParams.x;
-    float turbulenceFreq = pc.simParams.y;
-    float waterLevel = pc.simParams.z;
+    float cellSize             = pc.emitterOrigin.w;
+    float maxHeightAboveGround = pc.emitterExtents.z;
+    float baseScale            = pc.particleParams.y;
+    float minPixelRadius       = pc.particleParams.z;
+    float minSurvivalProb      = pc.particleParams.w;
+    float windSpeedScale       = pc.simParams.x;
+    float turbulenceFreq       = pc.simParams.y;
+    float waterLevel           = pc.simParams.z;
+    float heightExponent       = pc.simParams.w;
 
-    // 1. Seeded intra-cell position, size jitter, and phase
-    vec3 localBase = spRandVec3(rng) * cellSize;
-    float sizeJitter = mix(0.55, 1.55, spRand01(rng));
-    float phase = 6.28318530718 * spRand01(rng);
-    float seedTint = spRand01(rng);
+    uint clipmapIndex     = pc.indicesAndViewport.x & 0xFFFFu;
+    uint froxelScat0Index = pc.indicesAndViewport.y & 0xFFFFu;
+    uint froxelExt0Index  = (pc.indicesAndViewport.y >> 16u) & 0xFFFFu;
+    uint terrainTexDim    = pc.indicesAndViewport.z & 0xFFFFu;
+    uint terrainNumLevels = (pc.indicesAndViewport.z >> 16u) & 0xFFu;
+    uint emitterFlags     = (pc.indicesAndViewport.z >> 24u) & 0xFFu;
+    vec2 viewportSize     = vec2(
+        float(pc.indicesAndViewport.w & 0xFFFFu),
+        float((pc.indicesAndViewport.w >> 16u) & 0xFFFFu)
+    );
 
-    // 2. Wrap cell phase modulo 2*pi so curl noise stays precision-safe across the planet
+    // 1. Seeded intra-cell XZ position, ground-biased height, size jitter, and Whittaker palette t
+    vec2 localBaseXZ  = vec2(spRand01(rng), spRand01(rng)) * cellSize;
+    float uHeight     = spRand01(rng);
+    float sizeJitter  = mix(0.55, 1.55, spRand01(rng));
+    float phase       = 6.28318530718 * spRand01(rng);
+    float palT        = spRand01(rng);
+
+    float heightBias = pow(uHeight, max(1.0, heightExponent));
+    float baseHeightAboveGround = mix(0.06, maxHeightAboveGround, heightBias);
+    float topHeightFade = 1.0 - smoothstep(0.75, 1.0, uHeight);
+
+    // 2. Local wind advection + divergence-free curl swirl
     const float TWO_PI = 6.28318530718;
-    vec3 cellPhase = mod(vec3(chunk.cellCoord) * (cellSize * turbulenceFreq), TWO_PI);
-    vec3 localPhase = localBase * turbulenceFreq;
+    vec3 cellPhase = mod(
+        vec3(float(chunk.cellCoordXZ.x), 0.0, float(chunk.cellCoordXZ.y)) * (cellSize * turbulenceFreq),
+        TWO_PI
+    );
+    vec3 localPhase = vec3(localBaseXZ.x, baseHeightAboveGround, localBaseXZ.y) * turbulenceFreq;
 
-    vec3 drift = spEvalPeriodicCurlDrift(
+    float windMag = length(chunk.cellWindXZ);
+    float curlAmp = 0.35 + 1.15 * windMag;
+    vec3 curlDrift = spEvalPeriodicCurlDrift(
         localPhase,
         uTime,
         turbulenceFreq,
-        0.85 * windMultiplier,
+        curlAmp,
         cellPhase + vec3(phase)
     );
-    vec3 settling = pc.gravityAndDrag.xyz * uTime;
-    vec3 wrappedLocal = mod(localBase + drift + settling, cellSize);
 
-    // World-space particle position (uViewProjMatrix expects world space)
-    vec3 worldPos = chunk.worldCellOrigin + wrappedLocal;
+    vec2 windAdvectXZ = chunk.cellWindXZ * (windSpeedScale * uTime);
+    vec2 wrappedLocalXZ = mod(localBaseXZ + windAdvectXZ + curlDrift.xz, cellSize);
+    vec2 sampleWorldXZ = chunk.worldCellOriginXZ + wrappedLocalXZ;
+
+    // 3. Single-tap terrain height and octahedral normal from TerrainClipmapTexture
+    float groundY = 0.0;
+    vec3 groundN = vec3(0.0, 1.0, 0.0);
+    spSampleTerrainHeightAndNormal(
+        clipmapIndex,
+        sampleWorldXZ,
+        terrainTexDim,
+        terrainNumLevels,
+        groundY,
+        groundN
+    );
+
+    float verticalFlutter = curlDrift.y * (0.25 + 0.75 * heightBias);
+    float heightAboveGround = max(0.04, baseHeightAboveGround + verticalFlutter);
+
+    vec3 groundPoint = vec3(sampleWorldXZ.x, groundY, sampleWorldXZ.y);
+    vec3 worldPos = groundPoint + groundN * heightAboveGround;
+
+    vec2 flatXZ = worldPos.xz - uCameraPosition.xz;
+    worldPos.y -= dot(flatXZ, flatXZ) / (2.0 * FAKE_PLANET_RADIUS);
 
     vec3 toParticle = worldPos - uCameraPosition.xyz;
     float distToCam = length(toParticle);
     float nearFade = smoothstep(0.35, 1.5, distToCam);
-
+    float slopeFade = smoothstep(0.25, 0.65, groundN.y);
     bool aboveWater = (worldPos.y > waterLevel + 0.05);
 
     vec4 clipCenter = vec4(0.0);
     vec2 halfExtentNDC = vec2(0.0);
     float energyScale = 0.0;
+    vec3 finalRadiance = vec3(0.0);
+    float finalAlpha = 0.0;
     bool alive = false;
 
-    if (aboveWater && nearFade > 0.01) {
+    if (aboveWater && nearFade > 0.01 && slopeFade > 0.01) {
         alive = spProjectBillboardConserving(
             worldPos,
             baseScale * sizeJitter,
             uViewProjMatrix,
             uProjMatrix[1][1],
-            pc.viewportSize,
+            viewportSize,
             minPixelRadius,
             minSurvivalProb,
-            pc.emitterFlags,
+            emitterFlags,
             rng,
             clipCenter,
             halfExtentNDC,
             energyScale
         );
-        energyScale *= chunk.chunkFade * nearFade;
+
+        if (alive) {
+            energyScale *= chunk.chunkFade * nearFade * slopeFade * topHeightFade;
+
+            // 4. Sample physical HDR lighting from Cascade 0 froxel grid
+            vec2 uv2d = (clipCenter.xy / clipCenter.w) * 0.5 + 0.5;
+            vec3 transmittanceToCam = vec3(1.0);
+            vec3 incidentRadiance = spEvalFroxelLocalRadiance(
+                froxelScat0Index,
+                froxelExt0Index,
+                uv2d,
+                distToCam,
+                vec3(pc.sunDirAndAmbient.w + 1.0),
+                transmittanceToCam
+            );
+
+            vec3 rawBiomeCol = evalCosinePalette(chunk.palA, chunk.palB, chunk.palC, chunk.palD, palT);
+            vec3 particleAlbedo = mix(vec3(0.85, 0.83, 0.78), rawBiomeCol, 0.75) * pc.colorAndIntensity.rgb;
+
+            finalRadiance = particleAlbedo * incidentRadiance * transmittanceToCam * pc.colorAndIntensity.a;
+            finalAlpha = clamp(energyScale * 0.85, 0.0, 1.0);
+
+            // Cull particles that are perceptually invisible before emitting vertices
+            if (spMax3(finalRadiance) * finalAlpha < 0.004 || finalAlpha < 0.005) {
+                alive = false;
+            }
+        }
     }
 
-    // 3. Two-level subgroup compaction (Wave32 & Wave64 portable)
+    // 5. Two-level subgroup compaction (Wave32 & Wave64 portable)
     uvec4 ballot = subgroupBallot(alive);
     uint localOffset = subgroupBallotExclusiveBitCount(ballot);
     uint sgCount = subgroupBallotBitCount(ballot);
@@ -125,14 +194,11 @@ void main() {
     SetMeshOutputsEXT(totalAlive * 4u, totalAlive * 2u);
     if (totalAlive == 0u) return;
 
-    // 4. Emit tightly packed quads
+    // 6. Emit tightly packed quads
     if (alive) {
         uint outIdx = sgBase + localOffset;
         uint vBase = outIdx * 4u;
         uint pBase = outIdx * 2u;
-
-        vec3 viewDir = (distToCam > 1e-4) ? (toParticle / distToCam) : vec3(0.0, 0.0, 1.0);
-        float vDotL = dot(viewDir, normalize(pc.sunDirAndAmbient.xyz));
 
         vec2 offsetClip = halfExtentNDC * clipCenter.w;
         const vec2 corners[4] = vec2[4](
@@ -149,11 +215,8 @@ void main() {
                 clipCenter.zw
             );
             outUV[vIdx] = corners[c];
-            outEnergyScale[vIdx] = energyScale;
-            outVDotL[vIdx] = vDotL;
-            outSeedTint[vIdx] = seedTint;
-            outTintAndIntensity[vIdx] = pc.colorAndIntensity;
-            outAmbientWeight[vIdx] = pc.sunDirAndAmbient.w;
+            outRadiance[vIdx] = finalRadiance;
+            outAlpha[vIdx] = finalAlpha;
         }
 
         gl_PrimitiveTriangleIndicesEXT[pBase + 0u] = uvec3(vBase + 0u, vBase + 1u, vBase + 2u);

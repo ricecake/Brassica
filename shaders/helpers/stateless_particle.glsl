@@ -1,12 +1,21 @@
 #ifndef STATELESS_PARTICLE_GLSL
 #define STATELESS_PARTICLE_GLSL
 
+// Requires "bindless.glsl", "common.glsl", and "terrain.glsl" included prior to this header.
+
 // --- 1. Deterministic PCG Hashing ---
 
 uint spHash(uint v) {
     uint state = v * 747796405u + 2891336453u;
     uint word = ((state >> ((state >> 28u) + 4u)) ^ state) * 277803737u;
     return (word >> 22u) ^ word;
+}
+
+uint spHashCellXZ(ivec2 cellXZ, uint seed) {
+    uint h = seed;
+    h = spHash(h ^ uint(cellXZ.x) * 374761393u);
+    h = spHash(h ^ uint(cellXZ.y) * 2147483647u);
+    return h;
 }
 
 uint spHashCell(ivec3 cell, uint seed) {
@@ -26,7 +35,6 @@ vec3 spRandVec3(inout uint state) {
     return vec3(spRand01(state), spRand01(state), spRand01(state));
 }
 
-// Uniform sphere sampling (Marsaglia / cylindrical projection)
 vec3 spRandUnitSphere(inout uint state) {
     float z = 1.0 - 2.0 * spRand01(state);
     float r = sqrt(max(0.0, 1.0 - z * z));
@@ -34,9 +42,107 @@ vec3 spRandUnitSphere(inout uint state) {
     return vec3(r * cos(phi), r * sin(phi), z);
 }
 
-// --- 2. Closed-Form Kinematics ---
+float spMax3(vec3 v) {
+    return max(v.x, max(v.y, v.z));
+}
 
-// Divergence-free sinusoidal curl field taking pre-wrapped phases (modulo 2*pi).
+// --- 2. Terrain Clipmap Height & Octahedral Normal Evaluation ---
+
+void spSampleTerrainHeightAndNormal(
+    uint clipmapIndex,
+    vec2 worldXZ,
+    uint textureDim,
+    uint numLevels,
+    out float outHeight,
+    out vec3 outNormal
+) {
+    if (clipmapIndex == 0u) {
+        outHeight = 0.0;
+        outNormal = vec3(0.0, 1.0, 0.0);
+        return;
+    }
+
+    uint lodLevel = terrainClipmapLevelFor(worldXZ, textureDim, numLevels);
+    vec4 texSample = sampleTerrainClipmap(clipmapIndex, worldXZ, lodLevel, textureDim);
+
+    outHeight = texSample.r;
+    outNormal = octahedralUVToDirection(texSample.ba);
+}
+
+// --- 3. Froxel Cascade 0 (0..300m) Local Incident Radiance Inversion ---
+
+float spFroxelDistToNorm(float dist, float maxDist, float alpha) {
+    float normDist = clamp(dist / maxDist, 0.0, 1.0);
+    return log(1.0 + normDist * (exp(alpha) - 1.0)) / alpha;
+}
+
+void spSampleFroxelPoint(
+    uint scat0Idx,
+    uint ext0Idx,
+    vec2 uv2d,
+    float dist,
+    out vec3 outScat,
+    out vec3 outTrans
+) {
+    const float kCascade0MaxDist = 300.0;
+    const float kExpAlpha = 3.5;
+
+    float zNorm = spFroxelDistToNorm(dist, kCascade0MaxDist, kExpAlpha);
+    float zTex = clamp((zNorm * 63.0 + 0.5) / 64.0, 0.0, 1.0);
+    vec3 uv3d = vec3(clamp(uv2d, vec2(0.0), vec2(1.0)), zTex);
+
+    outScat = textureLod(
+        sampler3D(uTextures3D[nonuniformEXT(scat0Idx)], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]),
+        uv3d,
+        0.0
+    ).rgb;
+    outTrans = textureLod(
+        sampler3D(uTextures3D[nonuniformEXT(ext0Idx)], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]),
+        uv3d,
+        0.0
+    ).rgb;
+}
+
+// Differentiates front-to-back integrated (S, T) in Cascade 0 over [d1, d2] straddling rayDist
+// to recover physical local incident radiance (sun + shadows + sky + ground bounce + point lights).
+vec3 spEvalFroxelLocalRadiance(
+    uint scat0Idx,
+    uint ext0Idx,
+    vec2 uv2d,
+    float rayDist,
+    vec3 fallbackRadiance,
+    out vec3 outMidTransmittance
+) {
+    if (scat0Idx == 0xFFFFu || ext0Idx == 0xFFFFu || scat0Idx == 0u || ext0Idx == 0u) {
+        outMidTransmittance = vec3(1.0);
+        return fallbackRadiance;
+    }
+
+    float halfWindow = max(6.0, 0.25 * rayDist);
+    float d1 = max(0.0, rayDist - halfWindow);
+    float d2 = min(295.0, rayDist + halfWindow);
+
+    vec3 S1 = vec3(0.0);
+    vec3 T1 = vec3(1.0);
+    if (d1 > 0.05) {
+        spSampleFroxelPoint(scat0Idx, ext0Idx, uv2d, d1, S1, T1);
+    }
+
+    vec3 S2, T2;
+    spSampleFroxelPoint(scat0Idx, ext0Idx, uv2d, d2, S2, T2);
+
+    outMidTransmittance = 0.5 * (T1 + T2);
+
+    vec3 deltaS = max(vec3(0.0), S2 - S1);
+    vec3 deltaT = max(vec3(0.0), T1 - T2);
+
+    // Clear-air floor prevents FP16 quantization noise when T1 and T2 are nearly identical
+    vec3 minDeltaT = vec3(2.5e-5, 3.5e-5, 5.5e-5) * max(1.0, d2 - d1);
+    return deltaS / max(deltaT, minDeltaT);
+}
+
+// --- 4. Closed-Form Kinematics ---
+
 vec3 spEvalPeriodicCurlDrift(vec3 localPhase, float t, float freq, float amp, vec3 phaseOffset) {
     vec3 p = localPhase + phaseOffset;
     float wt = t * (0.45 * freq * 6.28318530718);
@@ -47,7 +153,6 @@ vec3 spEvalPeriodicCurlDrift(vec3 localPhase, float t, float freq, float amp, ve
     return vec3(dx, dy, dz) * amp;
 }
 
-// Exact exponential Stokes drag with Taylor stabilization as k*t -> 0 (reusable for glitter).
 vec3 spEvalBallisticDrag(vec3 x0, vec3 v0, vec3 g, float k, float t) {
     if (k <= 1e-5) {
         return x0 + v0 * t + 0.5 * g * t * t;
@@ -60,7 +165,6 @@ vec3 spEvalBallisticDrag(vec3 x0, vec3 v0, vec3 g, float k, float t) {
     return x0 + vTerm * t + (v0 - vTerm) * expTerm;
 }
 
-// Deterministic quaternion rotation & shutter-interval orthogonal normal sweep (reusable for glitter).
 vec4 spAxisAngleQuat(vec3 axis, float angle) {
     float halfA = 0.5 * angle;
     return vec4(axis * sin(halfA), cos(halfA));
@@ -74,7 +178,7 @@ float spComputeShutterNormalSweep(vec3 omegaVec, vec3 normalMid, float shutterDt
     return length(cross(omegaVec, normalMid)) * shutterDt;
 }
 
-// --- 3. World-Space Frustum Culling & Sub-Pixel Energy-Conserving Footprint ---
+// --- 5. World-Space Frustum Culling & Sub-Pixel Energy-Conserving Footprint ---
 
 bool spSphereInFrustum(vec3 worldCenter, vec3 cameraPos, float radius, mat4 viewProj) {
     vec3 toCenter = worldCenter - cameraPos;
@@ -92,13 +196,11 @@ bool spSphereInFrustum(vec3 worldCenter, vec3 cameraPos, float radius, mat4 view
            (clip.z >= -margin)     && (clip.z <= w + margin);
 }
 
-// Projects a world-space billboard via world-space viewProj, clamps minimum pixel footprint,
-// computes area-ratio attenuation eta, and applies stochastic thinning.
 bool spProjectBillboardConserving(
     vec3 worldPos,
     float worldHalfRadius,
     mat4 viewProj,
-    float projScaleY,       // abs(uProjMatrix[1][1]) = cot(fovY / 2)
+    float projScaleY,
     vec2 viewportSize,
     float minPixelRadius,
     float minSurvivalProb,
