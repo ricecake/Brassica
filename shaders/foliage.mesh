@@ -96,15 +96,29 @@ void buildBlade(
 	float height     = (0.85 + pcg_hash(seed + 4u) * 0.30) * patchData.heightScale * lodFracScale;
 	baseWidth        = (0.55 + pcg_hash(seed + 5u) * 0.25) * patchData.widthScale * lodFracScale * patchData.coverageWidthBoost;
 
-	// 4. Smooth progressive Bezier arc (avoids the 90-degree P1 elbow kink at the tip)
-	vec3  up          = normalize(mix(vec3(0.0, 1.0, 0.0), patchData.groundNormal, 0.65));
-	vec3  tangentWind = patchData.windVec - up * dot(patchData.windVec, up);
+	// 4. Negative gravitropism curve at the base + smooth progressive Bezier arc
+	vec3  worldUp     = vec3(0.0, 1.0, 0.0);
+	float slopeFactor = smoothstep(0.02, 0.42, 1.0 - patchData.groundNormal.y);
+
+	// Base emerges out of the slope to clear the hillside; upper blade turns vertical before arching
+	vec3 baseDir  = normalize(mix(patchData.groundNormal, worldUp, 0.30 + 0.35 * slopeFactor));
+	vec3 upperDir = normalize(mix(patchData.groundNormal, worldUp, 0.78 + 0.22 * slopeFactor));
+
+	// Lift/shorten uphill-leaning blades so they don't stab back into the slope
+	vec3  horizNormal = vec3(patchData.groundNormal.x, 0.0, patchData.groundNormal.z);
+	float horizLen    = length(horizNormal);
+	vec3  uphillDir   = (horizLen > 1e-4) ? (-horizNormal / horizLen) : vec3(0.0);
+	float uphillDot   = max(0.0, dot(bladeDir, uphillDir));
+	vec3  archDir     = normalize(bladeDir + worldUp * (uphillDot * slopeFactor * 0.85));
+	float archScale   = 1.0 - 0.45 * uphillDot * slopeFactor;
+
+	vec3  tangentWind = patchData.windVec - upperDir * dot(patchData.windVec, upperDir);
 	float flutter     = 0.90 + 0.20 * pcg_hash(seed + 6u);
 	float windResp    = (1.0 - patchData.rigidity) * flutter;
 
-	vec3  totalBend   = bladeDir * (height * 0.32) + tangentWind * windResp;
-	p1                = p0 + up * (height * 0.55) + totalBend * 0.25;
-	p2                = p0 + up * height + totalBend;
+	vec3  totalBend   = archDir * (height * 0.32 * archScale) + tangentWind * windResp;
+	p1                = p0 + baseDir * (height * 0.52) + totalBend * 0.18;
+	p2                = p1 + upperDir * (height * 0.48) + totalBend * 0.82;
 
 	makePersistentLength(p0, p1, p2, height);
 

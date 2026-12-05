@@ -88,8 +88,16 @@ void main() {
 	vec4 fernTop    = mix(vec4(0.12, 0.58, 0.14, 1.0), data.colorTop, 0.35);
 
 	mat3  viewRot     = mat3(uViewMatrix);
-	vec3  up          = normalize(mix(vec3(0.0, 1.0, 0.0), data.groundNormal, 0.70));
-	vec3  tangentWind = data.windVec - up * dot(data.windVec, up);
+	vec3  worldUp     = vec3(0.0, 1.0, 0.0);
+	float slopeFactor = smoothstep(0.02, 0.40, 1.0 - data.groundNormal.y);
+	vec3  baseDir     = normalize(mix(data.groundNormal, worldUp, 0.30 + 0.35 * slopeFactor));
+	vec3  upperDir    = normalize(mix(data.groundNormal, worldUp, 0.82 + 0.18 * slopeFactor));
+
+	vec3  horizNormal = vec3(data.groundNormal.x, 0.0, data.groundNormal.z);
+	float horizLen    = length(horizNormal);
+	vec3  uphillDir   = (horizLen > 1e-4) ? (-horizNormal / horizLen) : vec3(0.0);
+
+	vec3  tangentWind = data.windVec - upperDir * dot(data.windVec, upperDir);
 	float windSpeed   = length(tangentWind);
 	vec3  windDir     = (windSpeed > 1e-4) ? (tangentWind / windSpeed) : tangent;
 
@@ -132,10 +140,21 @@ void main() {
 		// Windward fronds lift & deflect around the rosette; leeward fronds streamline downward
 		float verticalLift  = mix(0.28, -0.22, alignment * 0.5 + 0.5) * load;
 		float lateralSwirl  = (1.0 - abs(alignment)) * sideSign * (0.28 * load) + gustFlutter;
-		vec3  frondBend     = windDir * load + sideVec * lateralSwirl + up * (verticalLift + gustFlutter * 0.5);
+		vec3  frondBend     = windDir * load + sideVec * lateralSwirl + upperDir * (verticalLift + gustFlutter * 0.5);
 
-		vec3 p1 = p0 + up * (frondLen * 0.58) + frondDir * (frondLen * 0.42) + frondBend * 0.22;
-		vec3 p2 = p0 + up * (frondLen * 0.24) + frondDir * (frondLen * 0.96) + frondBend;
+		// Base curves upward out of the slope before arching outward; uphill fronds lift & shorten
+		float uphillDot     = dot(frondDir, uphillDir);
+		float slopeLift     = slopeFactor * (0.14 + 0.22 * max(0.0, uphillDot));
+		float downhillDroop = slopeFactor * 0.16 * max(0.0, -uphillDot);
+		float radialScale   = 1.0 - 0.45 * max(0.0, uphillDot) * slopeFactor;
+
+		vec3 p1 = p0 + baseDir * (frondLen * (0.42 + slopeLift * 0.5))
+		             + upperDir * (frondLen * (0.16 + slopeLift * 0.5))
+		             + frondDir * (frondLen * 0.40 * radialScale)
+		             + frondBend * 0.22;
+		vec3 p2 = p0 + upperDir * (frondLen * max(0.08, 0.24 + slopeLift - downhillDroop))
+		             + frondDir * (frondLen * 0.96 * radialScale)
+		             + frondBend;
 		makePersistentLength(p0, p1, p2, frondLen);
 
 		float t            = float(row) / float(CROSS_SECTIONS - 1u);
