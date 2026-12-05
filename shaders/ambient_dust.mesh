@@ -80,7 +80,7 @@ void main() {
     vec3 localPhase = vec3(localBaseXZ.x, baseHeightAboveGround, localBaseXZ.y) * turbulenceFreq;
 
     float windMag = length(chunk.cellWindXZ);
-    float curlAmp = 0.25 + 1.0 * windMag;
+    float curlAmp = 0.1 + 0.25 * windMag;
     vec3 curlDrift = spEvalPeriodicCurlDrift(
         localPhase,
         uTime,
@@ -90,7 +90,6 @@ void main() {
     );
 
     vec2 windAdvectXZ = chunk.cellWindXZ * (windSpeedScale * uTime);
-    // vec2 wrappedLocalXZ = mod(localBaseXZ + windAdvectXZ + curlDrift.xz, cellSize);
     vec2 wrappedLocalXZ = mod(localBaseXZ  + curlDrift.xz, cellSize);
     vec2 sampleWorldXZ = chunk.worldCellOriginXZ + wrappedLocalXZ;
 
@@ -106,8 +105,8 @@ void main() {
         groundN
     );
 
-    float verticalFlutter = 2.0*curlDrift.y * (0.25 + 0.75 * heightBias);
-    float heightAboveGround = max(1.5, baseHeightAboveGround + verticalFlutter);
+    float verticalFlutter = curlDrift.y * (0.25 + 0.75 * heightBias);
+    float heightAboveGround = max(0.04, baseHeightAboveGround + verticalFlutter);
 
     vec3 groundPoint = vec3(sampleWorldXZ.x, groundY, sampleWorldXZ.y);
     vec3 worldPos = groundPoint + groundN * heightAboveGround;
@@ -117,7 +116,7 @@ void main() {
 
     vec3 toParticle = worldPos - uCameraPosition.xyz;
     float distToCam = length(toParticle);
-    float nearFade = smoothstep(0.05, 1.5, distToCam);
+    float nearFade = smoothstep(0.35, 1.5, distToCam);
     float slopeFade = smoothstep(0.25, 0.65, groundN.y);
     bool aboveWater = (worldPos.y > waterLevel + 0.05);
 
