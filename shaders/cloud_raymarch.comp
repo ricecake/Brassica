@@ -249,12 +249,12 @@ CloudMarchResult marchClouds(
 			// this exact warp are dead/commented out in its current source.
 			bool doCheap = (t >= mix(t_start, t_end, 0.5)) || all(lessThan(cloudTransmittance, vec3(0.5)));
 			vec3 curlOffset = vec3(0.0);
-			// if (!doCheap) {
-			if (true) {
+			if (!doCheap) {
+			// if (true) {
 				mat3 grad;
 				vec3 x = cross_noise_fbm(advectedPos/(prevDensity+2500), 4, 0.05*uTime, grad);
-				vec3 cross_curl = x+get_curl(grad);
-				curlOffset = 100*cross_curl * (smoothstep(0.0, 0.5, cloudHeightFrac));
+				vec3 cross_curl = get_curl(grad);
+				curlOffset = 250*cross_curl * (smoothstep(0.0, 0.5, cloudHeightFrac));
 			}
 
 			float baseDensity = sampleCloudVolume(advectedPos+curlOffset, distFromCam, push.volumeIndex);
