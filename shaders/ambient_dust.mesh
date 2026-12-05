@@ -62,13 +62,13 @@ void main() {
 
     // 1. Seeded intra-cell XZ position, ground-biased height, size jitter, and Whittaker palette t
     vec2 localBaseXZ  = vec2(spRand01(rng), spRand01(rng)) * cellSize;
-    float uHeight     = spRand01(rng);
+    float uHeight     = 0.5*spRand01(rng);
     float sizeJitter  = mix(0.55, 1.55, spRand01(rng));
     float phase       = 6.28318530718 * spRand01(rng);
     float palT        = spRand01(rng);
 
     float heightBias = pow(uHeight, max(1.0, heightExponent));
-    float baseHeightAboveGround = mix(0.06, maxHeightAboveGround, heightBias);
+    float baseHeightAboveGround = mix(0.08, maxHeightAboveGround, heightBias);
     float topHeightFade = 1.0 - smoothstep(0.75, 1.0, uHeight);
 
     // 2. Local wind advection + divergence-free curl swirl
@@ -80,7 +80,7 @@ void main() {
     vec3 localPhase = vec3(localBaseXZ.x, baseHeightAboveGround, localBaseXZ.y) * turbulenceFreq;
 
     float windMag = length(chunk.cellWindXZ);
-    float curlAmp = 0.35 + 1.15 * windMag;
+    float curlAmp = 0.25 + 1.0 * windMag;
     vec3 curlDrift = spEvalPeriodicCurlDrift(
         localPhase,
         uTime,
@@ -90,7 +90,8 @@ void main() {
     );
 
     vec2 windAdvectXZ = chunk.cellWindXZ * (windSpeedScale * uTime);
-    vec2 wrappedLocalXZ = mod(localBaseXZ + windAdvectXZ + curlDrift.xz, cellSize);
+    // vec2 wrappedLocalXZ = mod(localBaseXZ + windAdvectXZ + curlDrift.xz, cellSize);
+    vec2 wrappedLocalXZ = mod(localBaseXZ  + curlDrift.xz, cellSize);
     vec2 sampleWorldXZ = chunk.worldCellOriginXZ + wrappedLocalXZ;
 
     // 3. Single-tap terrain height and octahedral normal from TerrainClipmapTexture
@@ -105,8 +106,8 @@ void main() {
         groundN
     );
 
-    float verticalFlutter = curlDrift.y * (0.25 + 0.75 * heightBias);
-    float heightAboveGround = max(0.04, baseHeightAboveGround + verticalFlutter);
+    float verticalFlutter = 2.0*curlDrift.y * (0.25 + 0.75 * heightBias);
+    float heightAboveGround = max(1.5, baseHeightAboveGround + verticalFlutter);
 
     vec3 groundPoint = vec3(sampleWorldXZ.x, groundY, sampleWorldXZ.y);
     vec3 worldPos = groundPoint + groundN * heightAboveGround;
@@ -116,7 +117,7 @@ void main() {
 
     vec3 toParticle = worldPos - uCameraPosition.xyz;
     float distToCam = length(toParticle);
-    float nearFade = smoothstep(0.35, 1.5, distToCam);
+    float nearFade = smoothstep(0.05, 1.5, distToCam);
     float slopeFade = smoothstep(0.25, 0.65, groundN.y);
     bool aboveWater = (worldPos.y > waterLevel + 0.05);
 
@@ -159,7 +160,7 @@ void main() {
             );
 
             vec3 rawBiomeCol = evalCosinePalette(chunk.palA, chunk.palB, chunk.palC, chunk.palD, palT);
-            vec3 particleAlbedo = mix(vec3(0.85, 0.83, 0.78), rawBiomeCol, 0.75) * pc.colorAndIntensity.rgb;
+            vec3 particleAlbedo = mix(pc.colorAndIntensity.rgb, rawBiomeCol, clamp(curlDrift.y, 0, 1));
 
             finalRadiance = particleAlbedo * incidentRadiance * transmittanceToCam * pc.colorAndIntensity.a;
             finalAlpha = clamp(energyScale * 0.85, 0.0, 1.0);

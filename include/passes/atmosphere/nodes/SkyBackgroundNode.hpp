@@ -15,6 +15,7 @@
 #include "Shader.hpp"
 #include "ShaderWatcher.hpp"
 #include "types/SkyPushConstants.hpp"
+#include "passes/biome/resources.hpp"
 
 namespace brassica {
 

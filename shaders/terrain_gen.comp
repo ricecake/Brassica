@@ -51,13 +51,10 @@ void main() {
 		return;
 	}
 
-	// Around line 46 in terrain_gen.comp
 	float baseMeshletSize = 32.0;
 	float loddy = getLODScale(float(lod));
 	float meshletSize = baseMeshletSize * loddy;
 
-	// Replace the old texelSize snap:
-	// vec2 centerWorldPos = floor(uCameraPosition.xz / texelSize) * texelSize;
 	vec2 centerWorldPos = floor(uCameraPosition.xz / meshletSize) * meshletSize;
 
 	vec2 deltaWorld = (vec2(float(colIdx), float(rowIdx)) - vec2(float(dim) * 0.5)) * texelSize;

@@ -52,8 +52,7 @@ void main() {
     float chunkFade = 1.0;
 
     if (cellLinearIdx < totalCells) {
-        uint gx = cellLinearIdx % gridDimsXZ.x;
-        uint gz = cellLinearIdx / gridDimsXZ.x;
+        uvec2 offs = decodeMorton2D(cellLinearIdx);
 
         float cellSize = pc.emitterOrigin.w;
         float maxHeightAboveGround = pc.emitterExtents.z;
@@ -64,9 +63,9 @@ void main() {
         float fwdLen = length(camFwdXZ);
         camFwdXZ = (fwdLen > 1e-4) ? (camFwdXZ / fwdLen) : vec2(0.0, 1.0);
 
-        vec2 anchorXZ = uCameraPosition.xz + camFwdXZ * (0.35 * float(halfGrid.x) * cellSize);
+        vec2 anchorXZ = uCameraPosition.xz + camFwdXZ * (float(halfGrid.x) * cellSize);
         ivec2 anchorCellXZ = ivec2(round(anchorXZ / cellSize));
-        ivec2 cellOffset = ivec2(gx, gz) - halfGrid;
+        ivec2 cellOffset = ivec2(offs) - halfGrid;
         worldCellXZ = anchorCellXZ + cellOffset;
 
         worldCellOriginXZ = vec2(worldCellXZ) * cellSize;

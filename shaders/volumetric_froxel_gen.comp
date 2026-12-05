@@ -306,6 +306,12 @@ void traceTerrainOcclusionSafe(TerrainOcclusionContext ctx, vec3 origin, vec3 di
 	isDirectionOccludedByTerrain(ctx, origin, dir, distance);
 }
 
+vec3 getTransmittance(float r, float mu) {
+	vec2 uv = transmittanceToUV(r, mu);
+	uint transmittanceLUTIndex = unpackHigh16(push.indices2.x);
+	return SAMPLE_LINEAR(transmittanceLUTIndex, uv).rgb;
+}
+
 void main() {
 	uvec2 xy = gl_GlobalInvocationID.xy;
 	if (xy.x >= 128 || xy.y >= 96) return;
@@ -318,7 +324,7 @@ void main() {
 	uint ext2  = unpackHigh16(push.indices0.z);
 	uint numTerrainLevels = unpackLow16(push.indices0.w);
 	uint skyViewIndex    = unpackHigh16(push.indices0.w);
-	uint hizIndex = push.indices2.x;
+	uint hizIndex = unpackLow16(push.indices2.x);
 	uint clipMapIndex    = unpackLow16(push.indices1.x);
 	uint minMaxIndex       = unpackHigh16(push.indices1.x);
 	uint cloudShadowIndex  = unpackLow16(push.indices1.y);
@@ -647,7 +653,17 @@ float msPhase  = dualHenyeyGreenstein(cosTheta, effectiveG * 0.15);
 float msWeight = clamp(0.15 + 0.35 * weatherMoisture + 0.25 * rainFactor + 0.35 * snowFactor, 0.10, 0.75);
 float finalMiePhase = mix(miePhase, msPhase, msWeight);
 
-vec3 sunScat   = push.sunColor.rgb * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
+
+float r_km = 600.0;
+vec3 planetCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
+vec3 toPlanetCenter = worldPos - planetCenter;
+float r_world = length(toPlanetCenter);
+vec3 surfaceDir = normalize(toPlanetCenter);
+float mu = dot(surfaceDir, push.sunDir.xyz);
+vec3 atmosphereTransmittance = getTransmittance(r_km, mu);
+
+vec3 sunScat   = atmosphereTransmittance * push.sunColor.rgb * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
+// vec3 sunScat   = vec3(100,0,0) * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
 vec3 directSun = (totalScatCoeff * finalMiePhase) * sunScat;
 
 			// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
