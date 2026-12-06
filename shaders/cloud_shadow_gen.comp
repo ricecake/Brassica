@@ -68,7 +68,7 @@ void main() {
 	}
 #endif
 
-	const vec4 kNeutralMoments = cloudShadowQuantizeMoments(vec4(0.0, 1.0 / 3.0, 0.0, 0.2));
+	const vec4 kNeutralMoments = cloudShadowQuantizeMoments(vec4(1.0));
 	float shadowExtent = push.cameraPos.w > 0.0 ? push.cameraPos.w : 320000.0;
 	float sunLen = length(push.sunDir.xyz);
 
