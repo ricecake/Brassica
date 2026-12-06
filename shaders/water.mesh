@@ -4,7 +4,7 @@
 #include "bindless.glsl"
 #include "common.glsl"
 #include "terrain.glsl"
-
+#include "helpers/wind.glsl"
 layout(local_size_x = 11, local_size_y = 11, local_size_z = 1) in;
 layout(triangles, max_vertices = 121, max_primitives = 200) out;
 
@@ -81,13 +81,14 @@ vec3 calculateWaveOffsetAndNormal(
 	vec2  terrainGrad = vec2(hE - hW, hN - hS) / (2.0 * eps);
 	float gradLen     = length(terrainGrad);
 
-	vec2 prevailingDir = normalize(vec2(0.8, 0.6));
-	vec2 shoreDir      = (gradLen > 0.005) ? (terrainGrad / gradLen) : prevailingDir;
+	// vec2 prevailingDir = normalize(vec2(0.8, 0.6));
+	vec3 prevailingDir = getLocalWind(vec3(worldXZ.x, 0.0, worldXZ.y), uTimeMs);
+	vec2 shoreDir      = (gradLen > 0.005) ? (terrainGrad / gradLen) : prevailingDir.xz;
 	// vec2 shoreDir      = mix((terrainGrad / gradLen), normalize(50*terrainGrad+prevailingDir), smoothstep(0, 0.5, gradLen));
 
 	float waterDepth    = max(0.0, getWaterSurfaceHeight(worldXZ, lodLevel) - hC);
 	float shallowFactor = 1.0 - smoothstep(0.0, 28.0, waterDepth);
-	vec2  waveDir       = normalize(mix(shoreDir+prevailingDir, shoreDir, shallowFactor));
+	vec2  waveDir       = normalize(mix(shoreDir+prevailingDir.xz, shoreDir, shallowFactor));
 	vec3  waveDir3D     = vec3(waveDir.x, 0.0, waveDir.y);
 
 	float speed      = mix(1.25, 0.65, shallowFactor);
