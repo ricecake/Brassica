@@ -103,13 +103,14 @@ void spSampleFroxelPoint(
     ).rgb;
 }
 
-// Differentiates front-to-back integrated (S, T) in Cascade 0 over [d1, d2] straddling rayDist
-// to recover physical local incident radiance (sun + shadows + sky + ground bounce + point lights).
+// Differentiates front-to-back integrated (S, T) in Cascade 0 around rayDist to recover local
+// HDR incident radiance while guarding against FP16 clear-air quantization and terrain cutoffs.
 vec3 spEvalFroxelLocalRadiance(
     uint scat0Idx,
     uint ext0Idx,
     vec2 uv2d,
     float rayDist,
+    vec3 ambientFloor,
     vec3 fallbackRadiance,
     out vec3 outMidTransmittance
 ) {
@@ -118,9 +119,8 @@ vec3 spEvalFroxelLocalRadiance(
         return fallbackRadiance;
     }
 
-    float halfWindow = max(6.0, 0.25 * rayDist);
-    float d1 = max(0.0, rayDist - halfWindow);
-    float d2 = min(295.0, rayDist + halfWindow);
+    float d1 = max(0.0, rayDist - 3.0);
+    float d2 = min(295.0, rayDist + 4.0);
 
     vec3 S1 = vec3(0.0);
     vec3 T1 = vec3(1.0);
@@ -131,14 +131,15 @@ vec3 spEvalFroxelLocalRadiance(
     vec3 S2, T2;
     spSampleFroxelPoint(scat0Idx, ext0Idx, uv2d, d2, S2, T2);
 
-    outMidTransmittance = 0.5 * (T1 + T2);
+    outMidTransmittance = T1;
 
     vec3 deltaS = max(vec3(0.0), S2 - S1);
     vec3 deltaT = max(vec3(0.0), T1 - T2);
 
-    // Clear-air floor prevents FP16 quantization noise when T1 and T2 are nearly identical
     vec3 minDeltaT = vec3(2.5e-5, 3.5e-5, 5.5e-5) * max(1.0, d2 - d1);
-    return deltaS / max(deltaT, minDeltaT);
+    vec3 froxelRad = deltaS / max(deltaT, minDeltaT);
+
+    return max(froxelRad, ambientFloor);
 }
 
 // --- 4. Closed-Form Kinematics ---
@@ -180,20 +181,31 @@ float spComputeShutterNormalSweep(vec3 omegaVec, vec3 normalMid, float shutterDt
 
 // --- 5. World-Space Frustum Culling & Sub-Pixel Energy-Conserving Footprint ---
 
+bool spPlaneOutsideSphere(vec4 plane, vec3 center, float radius) {
+    float invLen = inversesqrt(max(1e-12, dot(plane.xyz, plane.xyz)));
+    float signedDist = (dot(plane.xyz, center) + plane.w) * invLen;
+    return signedDist < -radius;
+}
+
 bool spSphereInFrustum(vec3 worldCenter, vec3 cameraPos, float radius, mat4 viewProj) {
     vec3 toCenter = worldCenter - cameraPos;
     if (dot(toCenter, toCenter) <= radius * radius) {
         return true;
     }
 
-    vec4 clip = viewProj * vec4(worldCenter, 1.0);
-    float margin = radius * 2.5;
-    float w = clip.w;
-    if (w <= -margin) return false;
+    vec4 row0 = vec4(viewProj[0][0], viewProj[1][0], viewProj[2][0], viewProj[3][0]);
+    vec4 row1 = vec4(viewProj[0][1], viewProj[1][1], viewProj[2][1], viewProj[3][1]);
+    vec4 row3 = vec4(viewProj[0][3], viewProj[1][3], viewProj[2][3], viewProj[3][3]);
 
-    return (clip.x >= -w - margin) && (clip.x <= w + margin) &&
-           (clip.y >= -w - margin) && (clip.y <= w + margin) &&
-           (clip.z >= -margin)     && (clip.z <= w + margin);
+    if (spPlaneOutsideSphere(row3 + row0, worldCenter, radius)) return false; // Left
+    if (spPlaneOutsideSphere(row3 - row0, worldCenter, radius)) return false; // Right
+    if (spPlaneOutsideSphere(row3 + row1, worldCenter, radius)) return false; // Bottom
+    if (spPlaneOutsideSphere(row3 - row1, worldCenter, radius)) return false; // Top
+
+    // Reject spheres entirely behind the camera plane
+    if (spPlaneOutsideSphere(row3, worldCenter, radius)) return false;
+
+    return true;
 }
 
 bool spProjectBillboardConserving(

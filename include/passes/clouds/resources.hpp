@@ -25,7 +25,7 @@ namespace brassica {
 	struct CloudShadowMap: FixedImage2D<CloudShadowMap, graph::Lifetime::Persistent> {
 		static constexpr std::uint32_t kWidth = 1024;
 		static constexpr std::uint32_t kHeight = 1024;
-		static constexpr std::uint32_t kLayers = 5;
+		static constexpr std::uint32_t kLayers = 2;
 		static constexpr vk::Format    kFormat = vk::Format::eR16G16B16A16Sfloat;
 		static constexpr vk::ImageUsageFlags kUsage =
 			vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
