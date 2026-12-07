@@ -128,14 +128,14 @@ void main() {
 	float maxSpeed = 2.0;
 
 	if (p.type == 0u) { // Birds
-		maxSpeed = 26.0;
+		maxSpeed = 360.0;
 		vec3 prevVel = p.velocity.xyz;
 
 		// 1. Coherent large-scale cross-noise swoops + subtle per-bird eddy for fake flocking
 		vec3 curlFlow = cross_noise_fbm(p.position.xyz * 0.008, 3, 0.125 * uTime);
 		vec3 eddy = cross_noise_fbm(p.position.xyz * 0.025 + vec3(float(idx & 7u) * 0.15), 2, 0.25 * uTime);
 
-		vec3 targetVel = curlFlow * 20.0 + eddy * 4.5;
+		vec3 targetVel = curlFlow * 150.0 + eddy * 45;
 		// Maintain forward horizontal cruising momentum so birds sweep smoothly across the sky
 		float horizSpeed = length(targetVel.xz);
 		if (horizSpeed < 10.0) {

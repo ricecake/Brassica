@@ -924,6 +924,25 @@ float evaluate_terrain_analytical(
     WrappedTerrainCoord wrapped = wrapTerrainCoordinates(p_local);
     p_local = wrapped.p_local;
 
+    // out_water_level = 0.0;
+    // out_ridge_map = 0.0;
+    // out_substrate = 0.0;
+    // out_biome = 0.0;
+    // float amp = 1.0;
+    // float freq = 1.0;
+    // float value = 0.0;
+    // vec3 grad = vec3(0.0);
+    // for (int i = 0; i <8; i++) {
+    //     vec3 lGrad;
+    //     value += amp * psrdnoise(freq*(grad+p_local) * 0.0001, vec3(0), freq, lGrad);
+    //     grad += lGrad;
+    //     amp *= 0.5;
+    //     freq *= 2.0;
+    // }
+
+    // out_normal = grad;
+    // return remap(value, -1.0, 1.0, config.min_height, config.max_height);
+
     // 1+2. Evaluate Tectonics, then the collision Uplift they drive
     TectonicsResult tectonics = evaluateTectonics(p_local, 6);
 
