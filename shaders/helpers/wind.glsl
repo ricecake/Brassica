@@ -154,7 +154,7 @@ struct WindSample {
 // r1: bottom circle radius
 // r2: top tip radius (use 0.0 for a sharp point)
 // h: height between the two circle centers
-float sdTeardrop2(vec2 p, float r1, float r2, float h) {
+float sdTeardrop(vec2 p, float r1, float r2, float h) {
     // Symmetry along the Y axis
     p.x = abs(p.x);
 

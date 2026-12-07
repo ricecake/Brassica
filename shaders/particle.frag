@@ -37,13 +37,9 @@ void main() {
 		float tail = smoothstep(0.12, 0.01, abs(p.y - tailY)) * step(-0.45, p.x) * step(p.x, -0.1);
 		shapeAlpha = max(body, tail);
 	} else { // Firefly shape (Type 2): Small glowing vesica / ellipse
-		float vesicaD = max(length(p - vec2(0.08, 0.0)), length(p + vec2(0.08, 0.0)));
-		float core = smoothstep(0.38, 0.05, vesicaD);
-		float halo = exp(-vesicaD * 4.5) * 0.75;
-		shapeAlpha = clamp(core + halo, 0.0, 1.0);
-
-		float pulse = max(0.2, 0.5 + 0.5 * sin(IN.misc.x));
-		particleColor *= pulse;
+		float vesicaD = max(length(p - vec2(0.06, 0.0)), length(p + vec2(0.06, 0.0)));
+		float core = 1.0 - smoothstep(0.05, 0.1, vesicaD);
+		shapeAlpha = clamp(core, 0.0, 1.0);
 	}
 
 	if (shapeAlpha < 0.02) {

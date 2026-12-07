@@ -64,6 +64,44 @@ uint hashCell(ivec3 cell, uint gridSize) {
 	return h % gridSize;
 }
 
+void applyAmbientAvoidance(inout Particle p, float dt, vec3 viewPos, vec3 viewDir) {
+	const float mildRepulsionStrength = 5.0;
+	const float capsuleWidth = 50.0;
+	const float noiseWeight = 0.5;
+	const float pushStrength = 20.0;
+
+	vec3 relativePos = p.position.xyz - viewPos;
+	float distToCam = length(relativePos);
+	vec3 camToParticle = distToCam > 0.001 ? relativePos / distToCam : vec3(0.0, 1.0, 0.0);
+
+	float projection = dot(relativePos, viewDir);
+	vec3 rejectDir = relativePos - (projection * viewDir);
+	float distToAxis = length(rejectDir);
+
+	float sphereInfluence = smoothstep(20.0, 10.0, distToCam);
+	float inwardSpeed = dot(p.velocity.xyz, -camToParticle);
+	float isFront = step(0.0, projection);
+	float forwardFalloff = smoothstep(150.0, 0.0, distToCam);
+	float axisFalloff = smoothstep(capsuleWidth, 0.0, distToAxis);
+	float directionBlend = clamp(distToCam / 150.0, 0.0, 1.0);
+
+	vec3 rejectNorm = distToAxis > 0.001 ? rejectDir / distToAxis : vec3(0.0, 1.0, 0.0);
+	vec3 flatReject = vec3(rejectNorm.x, 0.0, rejectNorm.z);
+	vec3 lateralPush = length(flatReject) > 0.001 ? normalize(flatReject) : vec3(1.0, 0.0, 0.0);
+	vec3 terrainSafeReject = normalize(
+		mix(rejectNorm, lateralPush + vec3(0.0, -rejectNorm.y, 0.0), smoothstep(0.25, -1.0, rejectNorm.y))
+	);
+
+	vec3 basePushDir = normalize(mix(terrainSafeReject, camToParticle, directionBlend));
+	vec3 curlPerturb = cross_noise_fbm(p.position.xyz * 0.02, 2, 0.1 * uTime);
+	vec3 finalPushDir = normalize(basePushDir + curlPerturb * noiseWeight);
+
+	float rateScale = dt * 60.0;
+	p.velocity.xyz += step(0.0, inwardSpeed) * camToParticle * inwardSpeed * sphereInfluence * rateScale;
+	p.velocity.xyz += camToParticle * mildRepulsionStrength * sphereInfluence * rateScale;
+	p.velocity.xyz += finalPushDir * pushStrength * forwardFalloff * axisFalloff * isFront * rateScale;
+}
+
 void main() {
 	uint idx = gl_GlobalInvocationID.x;
 
@@ -76,84 +114,159 @@ void main() {
 		return;
 	}
 
-	float minAlt = sampleTerrainClipmap(uPush.clipmapIndex, p.position.xz, 0, terrainClipmapLevelFor(p.position.xz, uPush.terrainTextureDim, uPush.terrainNumLevels)).r;
+	float dt = uPush.deltaTime;
+	vec3 camPos = uCameraPosition.xyz;
+	vec3 camFwd = normalize(-uInvViewMatrix[2].xyz);
+
+	float minAlt = sampleTerrainClipmap(
+		uPush.clipmapIndex,
+		p.position.xz,
+		0,
+		terrainClipmapLevelFor(p.position.xz, uPush.terrainTextureDim, uPush.terrainNumLevels)
+	).r;
+
+	float maxSpeed = 2.0;
+
 	if (p.type == 0u) { // Birds
-		p.misc.x += uPush.deltaTime * 8.0; // Wing flap animation phase
-		vec3 perturbation = 100*cross_noise_fbm(p.position.xyz*0.01, 3, 0.125*uTime);
-		p.position.xyz += (p.velocity.xyz + perturbation) * uPush.deltaTime;
-		p.position.y = max(p.position.y, max(minAlt+5, 2.0)); // Stay above water
-		p.velocity.y *= mix(1.0, -1.0, 0.5+0.5*dot(vec3(0,1,0), p.velocity.xyz)) * (1.0-smoothstep(max(minAlt+5, 2.0), max(minAlt+5, 2.0)+2, p.position.y));
+		maxSpeed = 8.0;
+		p.misc.x += dt * (12.0 + length(p.velocity.xyz) * 2.0); // Wing flap phase
+
+		// Thermal uplift & meandering curl acceleration
+		p.velocity.xyz += cross_noise_fbm(p.position.xyz * 0.015, 3, 0.125 * uTime) * 4.0 * dt;
+
+		// Soft height band (4m to 20m above terrain/water)
+		float floorY = max(minAlt + 4.0, uPush.waterLevel + 4.0);
+		float ceilY = floorY + 16.0;
+		if (p.position.y < floorY) {
+			p.velocity.y += (floorY - p.position.y) * 3.5 * dt;
+		} else if (p.position.y > ceilY) {
+			p.velocity.y -= (p.position.y - ceilY) * 2.0 * dt;
+		}
+
+		p.velocity.xyz *= exp(-0.95 * dt);
 	} else if (p.type == 1u) { // Fish
-		p.misc.x += uPush.deltaTime * 6.0; // Tail wiggle animation phase
-		vec3 perturbation = vec3(sin(p.misc.x * 0.5) * 1.5, cos(p.misc.x * 0.8) * 0.2, cos(p.misc.x * 0.5) * 1.5);
-		p.position.xyz += (p.velocity.xyz + perturbation) * uPush.deltaTime;
-		p.position.y = min(p.position.y, -1.0); // Stay below water
+		maxSpeed = 3.0;
+		p.misc.x += dt * 10.0; // Tail wiggle phase
+
+		vec3 meander = cross_noise_fbm(p.position.xyz * 0.04, 2, 0.2 * uTime) * 2.0;
+		meander.y *= 0.25;
+		p.velocity.xyz += meander * dt;
+
+		float swimMinY = minAlt + 0.5;
+		float swimMaxY = uPush.waterLevel - 1.0;
+		if (p.position.y < swimMinY) {
+			p.velocity.y += (swimMinY - p.position.y) * 3.0 * dt;
+		} else if (p.position.y > swimMaxY) {
+			p.velocity.y -= (p.position.y - swimMaxY) * 3.0 * dt;
+		}
+
+		p.velocity.xyz *= exp(-1.2 * dt);
 	} else if (p.type == 2u) { // Fireflies
-		float phase = p.misc.x;
+		maxSpeed = 2.0;
 
-		// 3D spatial hash proximity grid search for nearby fireflies
-		ivec3 myCell = ivec3(floor(p.position.xyz / uPush.cellSize));
-		float neighborCount = 1.0;
-		float neighborPhaseSum = phase;
+		// 1. Refractory + flash cycle (misc.x = refractory period, misc.y = counter)
+		float refractory = max(p.misc.x, 1.0);
+		float counter = p.misc.y + dt;
+		float cycleTime = refractory + 0.75;
+		if (counter > cycleTime) {
+			counter = fract(counter / cycleTime) * cycleTime;
+		}
 
-		for (int dz = -1; dz <= 1; dz++) {
-			for (int dy = -1; dy <= 1; dy++) {
-				for (int dx = -1; dx <= 1; dx++) {
-					ivec3 cell = myCell + ivec3(dx, dy, dz);
-					uint cellHash = hashCell(cell, uPush.gridSize);
-					int curr = uParticleGridHeads[cellHash];
+		// 2. Flash-triggered neighbor synchronization (only during flash-ready window)
+		if (counter > 0.75) {
+			ivec3 myCell = ivec3(floor(p.position.xyz / uPush.cellSize));
+			for (int dz = -1; dz <= 1; dz++) {
+				for (int dy = -1; dy <= 1; dy++) {
+					for (int dx = -1; dx <= 1; dx++) {
+						ivec3 cell = myCell + ivec3(dx, dy, dz);
+						uint cellHash = hashCell(cell, uPush.gridSize);
+						int curr = uParticleGridHeads[cellHash];
 
-					int loopCount = 0;
-					while (curr != -1 && loopCount < 32) {
-						if (uint(curr) != idx && uParticles[curr].type == 2u && uParticles[curr].lifetime > 0.0) {
-							float distSq = dot(uParticles[curr].position.xyz - p.position.xyz, uParticles[curr].position.xyz - p.position.xyz);
-							if (distSq < uPush.cellSize * uPush.cellSize) {
-								neighborCount += 1.0;
-								neighborPhaseSum += uParticles[curr].misc.x;
+						int loopCount = 0;
+						while (curr != -1 && loopCount < 64) {
+							if (uint(curr) != idx && uParticles[curr].type == 2u && uParticles[curr].lifetime > 0.0) {
+								float otherCounter = uParticles[curr].misc.y;
+								if (otherCounter < 0.6) {
+									vec3 diff = uParticles[curr].position.xyz - p.position.xyz;
+									float distSq = dot(diff, diff);
+									if (distSq < uPush.cellSize * uPush.cellSize) {
+										counter += (0.15 / max(distSq, 0.01)) * dt;
+									}
+								}
 							}
+							curr = uParticleGridNext[curr];
+							loopCount++;
 						}
-						curr = uParticleGridNext[curr];
-						loopCount++;
 					}
 				}
 			}
 		}
+		p.misc.y = counter;
 
-		// Phase-synchronization coupling nudge
-		float avgPhase = neighborPhaseSum / neighborCount;
-		phase = mix(phase, avgPhase, min(1.0, uPush.deltaTime * 1.5));
-		phase += uPush.deltaTime * 3.0;
-		p.misc.x = phase;
+		// 3. Organic curl meander + gentle buoyancy + terrain hovering
+		vec3 curl = cross_noise_fbm(p.position.xyz * 0.05, 2, 0.15 * uTime);
+		p.velocity.xyz += curl * 1.4 * dt;
+		p.velocity.y += 0.15 * dt;
 
-		// Micro-turbulence drift
-		vec3 turb = vec3(
-			sin(phase * 0.8 + p.position.y * 0.5),
-			cos(phase * 1.2 + p.position.x * 0.5) * 0.3,
-			sin(phase * 0.9 + p.position.z * 0.5)
-		) * 0.8;
-		p.position.xyz += (p.velocity.xyz + turb) * uPush.deltaTime;
-
-		// Atomic-claimed light slot, decoupled from particle index entirely -- any firefly gets
-		// a light regardless of idx (the old scheme tied the slot to 16u+idx, so only particles
-		// with idx < 240 ever got one). GpuLightsResetNode already zeroed every slot and reset
-		// this counter earlier in the frame, so a stale claim from a firefly that existed last
-		// frame but not this one can't linger -- see GpuLightsResetNode's own comment for why
-		// that has to be a separate dispatch rather than a self-clear here.
-		uint lightSlot = atomicAdd(uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].dynamicClaimCounter, 1u);
-		if (lightSlot < MAX_GPU_LIGHTS_DYNAMIC) {
-			float pulse = max(0.0, sin(phase));
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].position = p.position.xyz;
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].intensity =
-				(uPush.enableLights != 0u) ? (1.5 * pulse) : 0.0;
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].color = p.color.rgb * pulse * 2.0;
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].type = LIGHT_TYPE_POINT;
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].direction = vec3(0.0, -1.0, 0.0);
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].innerCutoff = 0.0;
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].outerCutoff = 8.0;
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].flags = 0;
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot]._pad0 = 0.0;
-			uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot]._pad1 = 0.0;
+		float hoverMin = max(minAlt + 0.6, uPush.waterLevel + 0.5);
+		float hoverMax = hoverMin + 2.8;
+		if (p.position.y < hoverMin) {
+			p.velocity.y += (hoverMin - p.position.y) * 2.5 * dt;
+		} else if (p.position.y > hoverMax) {
+			p.velocity.y -= (p.position.y - hoverMax) * 1.5 * dt;
 		}
+
+		p.velocity.xyz *= exp(-0.65 * dt);
+
+		// 4. Boidish flash envelope + high-frequency bioluminescent waver
+		float isFlashing = step(counter, 0.6);
+		float twinkle = pow(smoothstep(0.0, 0.2, counter) * (1.0 - smoothstep(0.3, 0.5, counter)), 2.0) * isFlashing;
+		// Reuse cross_noise_fbm scalar component for high-frequency waver without extra noise header
+		float waverNoise = clamp(dot_noise_fbm(vec3(0.0, float(idx) * 0.13, 0.0), 1, uTime * 10.0), -1.0, 1.0);
+		float waver = 1.0 + 0.2 * waverNoise;
+		float flicker = mix(1.0, waver, smoothstep(0.8, 1.0, twinkle));
+
+		float flashEnvelope = twinkle * flicker;
+		p.misc.z = flashEnvelope;
+
+		vec3 fireflyBase = vec3(0.7, 0.9, 0.1);
+		p.color.rgb = fireflyBase * (0.4 + flashEnvelope * 9.6);
+		p.color.a = isFlashing * (0.35 + twinkle * 0.65);
+
+		// 5. Deterministic GPU light selection (1 in 4 fireflies, only while flashing and near camera)
+		float distToCam = length(p.position.xyz - camPos);
+		if (uPush.enableLights != 0u && (idx & 3u) == 0u && flashEnvelope > 0.02 && distToCam < 120.0) {
+			uint lightSlot = atomicAdd(uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].dynamicClaimCounter, 1u);
+			if (lightSlot < MAX_GPU_LIGHTS_DYNAMIC) {
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].position = p.position.xyz;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].intensity = 0.05 * flashEnvelope;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].color = fireflyBase;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].type = LIGHT_TYPE_POINT;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].direction = vec3(0.0, -1.0, 0.0);
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].innerCutoff = 0.0;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].outerCutoff = 6.0;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].flags = 0;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot]._pad0 = 0.0;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot]._pad1 = 0.0;
+			}
+		}
+	}
+
+	// Drift ambient particles out of the direct center of the screen
+	applyAmbientAvoidance(p, dt, camPos, camFwd);
+
+	float speed = length(p.velocity.xyz);
+	if (speed > maxSpeed) {
+		p.velocity.xyz = (p.velocity.xyz / speed) * maxSpeed;
+	}
+
+	p.position.xyz += p.velocity.xyz * dt;
+
+	// Hard ground / water boundary safety clamp
+	if (p.type == 1u) {
+		p.position.y = clamp(p.position.y, minAlt + 0.1, uPush.waterLevel - 0.5);
+	} else {
+		p.position.y = max(p.position.y, max(minAlt + 0.15, uPush.waterLevel + 0.15));
 	}
 
 	uParticles[idx] = p;
