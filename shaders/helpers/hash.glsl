@@ -19,6 +19,17 @@ uint fastVec3ToUint(vec3 p) {
     return x.x ^ x.y ^ x.z;
 }
 
+float fastVec2ToFloat(vec2 p) {
+    uvec2 x = floatBitsToUint(p);
+    const uint q = 1103515245u; // Standard LCG multiplier
+
+    x = ((x >> 8u) ^ x.yx) * q;
+    x = ((x >> 8u) ^ x.yx) * q;
+    x = ((x >> 8u) ^ x.yx) * q;
+
+    return (x.x ^ x.y) / 4294967295.0;
+}
+
 vec2 hash(vec2 p) {
 	p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
 	return fract(sin(p) * 43758.5453123) * 2.0 - 1.0;

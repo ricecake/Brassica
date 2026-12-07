@@ -150,10 +150,54 @@ struct WindSample {
 	float phase;     // Advecting ripple phase in radians [0, TAU)
 };
 
+// p: evaluation point
+// r1: bottom circle radius
+// r2: top tip radius (use 0.0 for a sharp point)
+// h: height between the two circle centers
+float sdTeardrop2(vec2 p, float r1, float r2, float h) {
+    // Symmetry along the Y axis
+    p.x = abs(p.x);
+
+    // Tangent angle calculations
+    float b = (r1 - r2) / h;
+    float a = sqrt(1.0 - b * b);
+
+    // Project point onto the slanted tangent segment
+    float k = dot(p, vec2(-b, a));
+
+    // Region 1: Below the bottom circle's tangent point
+    if (k < 0.0) {
+        return length(p) - r1;
+    }
+    // Region 2: Above the top tip's tangent point
+    if (k > a * h) {
+        return length(p - vec2(0.0, h)) - r2;
+    }
+    // Region 3: Along the straight slanted sides
+    return (dot(p, vec2(a, b)) - r1);
+}
+
+
+float gustify(vec3 p, vec3 dir) {
+	mat3 rot = rotate_offsets(dir);
+	vec3 inP = p*rot;
+	vec2 evalPoint = fract(inP.xz/250.0)-0.5;
+	vec2 cellPoint = ivec2(inP.xz/250.0)-0.5;
+	if(fastVec2ToFloat(cellPoint) < 0.6) return 0.0;
+	float noise = dot_noise_fbm(inP/250, 1, 0.1*uTime);
+	float drop = sdTeardrop(evalPoint+(0.5*noise), 0.125*(0.5+0.5*noise), 0.0, 0.35);
+	// return mix(drop, smoothstep(0, 0.5, p.y) * drop, step(drop, 0));
+
+	drop = 1.0-smoothstep(0.0, 0.15, drop);
+	// return drop;
+	return (1.0-smoothstep(0, 0.5, evalPoint.y)) * drop;
+}
+
 vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 	float timeSec = float(timeMs % 3600000u) * 0.001;
 	// return vec3(10*(0.5+0.5*sin(0.1*timeMs)),0,0);
 	vec3 base = getPrevailingWind3(worldPos);
+	float gust = gustify(worldPos-timeSec*50*base, -base);
 	vec3 dgrad;
 	float amp = (0.5+0.5*dot_noise_fbm(0.015*worldPos, 2, 0.25*timeSec, dgrad));
 	float mask = smoothstep(0.75, 1, amp+dot_noise_fbm(0.00125*cross(vec3(0,1,0), base)*(worldPos+dgrad), 2, 0.25*timeSec));
@@ -164,7 +208,9 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 	// Blend to a fading curl as the dot fades or the distance fades, cumulative.  So tangled wind at the front quickly turns to the cohesive circle edge, and to the side there's
 	// some decent strength noise that fades in passing.  Like a turbulence wake.  Scope the core area to be a curved ... toenail shape at the front?
 	// Difference of two elipse with equal major axis and different minor axis.
-	return clamp(dot(dgrad, base),0,1)*0.5*(base+0.1*dgrad)*(0.90+0.10*sin(amp+mask+timeSec));
+	vec3 baseLine = clamp(dot(dgrad, base),0,1)*0.5*(base+0.1*dgrad)*(0.90+0.10*sin(amp+mask+timeSec));
+	// return mix(baseLine, 3.0*base , 1.0-smoothstep(0.0, 0.15, gust));
+	return mix(baseLine, 3.0*base , gust);
 
 	// if (amp * mask < 0.75) {
 	// 	return 0.5*(base+0.1*dgrad)*(0.90+0.10*sin(amp+mask+timeSec));
