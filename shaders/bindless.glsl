@@ -131,38 +131,38 @@ layout(set = 1, binding = 7) uniform utexture2D uUTextures2D[];
 // every current SAMPLE_ARRAY_WRAP call site: the terrain clipmap is always registered once at
 // Engine::Init before any frame runs).
 #define SAMPLE_NEAREST(idx, uv)                                                                                        \
-	texture(sampler2D(uTextures2D[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]), uv)
+	texture(sampler2D(uTextures2D[idx], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]), uv)
 
 #define SAMPLE_LINEAR(idx, uv)                                                                                         \
-	texture(sampler2D(uTextures2D[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), uv)
+	texture(sampler2D(uTextures2D[idx], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), uv)
 
 #define SAMPLE_ARRAY_WRAP(idx, uvw)                                                                                    \
-	texture(sampler2DArray(uTextureArrays[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_LINEAR_REPEAT_MIP]), uvw)
+	texture(sampler2DArray(uTextureArrays[idx], uSamplers[BRASSICA_SAMPLER_LINEAR_REPEAT_MIP]), uvw)
 
 #define SAMPLE_ARRAY_CLAMP(idx, uvw)                                                                                   \
-	texture(sampler2DArray(uTextureArrays[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), uvw)
+	texture(sampler2DArray(uTextureArrays[idx], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), uvw)
 
 // idx is a bindless index into uTextures3D (NodeContext::Index<K>() on the C++ side, same as
 // SAMPLE_NEAREST/SAMPLE_LINEAR -- StorageIndex<K>() is a different catalog entirely, for
 // imageStore/imageLoad writers, not this). Same no-fallback-at-0 caveat as SAMPLE_ARRAY_WRAP:
 // depends on the caller having actually registered whatever it indexes.
 #define SAMPLE_3D_LINEAR(idx, uvw)                                                                                    \
-	texture(sampler3D(uTextures3D[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_LINEAR_REPEAT_MIP]), uvw)
+	texture(sampler3D(uTextures3D[idx], uSamplers[BRASSICA_SAMPLER_LINEAR_REPEAT_MIP]), uvw)
 
 // Explicit-LOD variant of SAMPLE_3D_LINEAR -- for callers picking a mip by hand (e.g.
 // distance-based LOD selection) rather than relying on implicit screen-space derivatives, which
 // aren't meaningful for a raymarch loop's per-step world-space sample position.
 #define SAMPLE_3D_LINEAR_LOD(idx, uvw, lod)                                                                           \
-	textureLod(sampler3D(uTextures3D[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_LINEAR_REPEAT_MIP]), uvw, lod)
+	textureLod(sampler3D(uTextures3D[idx], uSamplers[BRASSICA_SAMPLER_LINEAR_REPEAT_MIP]), uvw, lod)
 
 // idx is a bindless index into uUTextures2D (NodeContext::StencilIndex<K>() on the C++ side) --
 // returns the raw stencil reference value written by whichever pass last wrote it (render::
 // StencilMode::Write), as a uint in [0, 255]. Nearest only: stencil values are classification
 // IDs, not continuous data, so filtering them would be meaningless.
 #define SAMPLE_STENCIL_NEAREST(idx, uv)                                                                               \
-	texture(usampler2D(uUTextures2D[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]), uv).r
+	texture(usampler2D(uUTextures2D[idx], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]), uv).r
 
 #define SAMPLE_2D_NEAREST_FETCH(idx, uvw, lod)                                                                           \
-       texelFetch(sampler2D(uTextures2D[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_NEAREST_REPEAT]), uvw, lod)
+       texelFetch(sampler2D(uTextures2D[idx], uSamplers[BRASSICA_SAMPLER_NEAREST_REPEAT]), uvw, lod)
 
 #endif // BRASSICA_BINDLESS_GLSL
