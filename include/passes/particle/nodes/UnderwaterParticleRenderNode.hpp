@@ -115,7 +115,7 @@ namespace brassica {
 			r.Read<ParticleTypeBuffer>();
 			r.Read<UnderwaterParticleAliveBuffer>();
 			r.Read<UnderwaterParticleIndirectBuffer>();
-			r.Modify<GBufferDepth>();
+			r.Modify<GBufferDepth>().AnyOrder();
 			r.Modify<HdrColor>();
 			// Before<WaterNode>() alone already places this node before WaterNode's own real
 			// successors too (WaterNode.Before<CirrusNode>(), CirrusNode.Before<CloudCompositeNode>(),

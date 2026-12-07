@@ -1,0 +1,170 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_ballot : require
+
+#include "bindless.glsl"
+#include "common.glsl"
+#include "terrain.glsl"
+#include "helpers/wind.glsl"
+#include "helpers/stateless_particle_payload.glsl"
+#include "helpers/stateless_particle.glsl"
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+
+taskPayloadSharedEXT StatelessParticleTaskPayload payload;
+
+layout(push_constant) uniform PushConstants {
+    vec4  emitterOrigin;
+    vec4  emitterExtents;
+    vec4  gravityAndDrag;
+    vec4  colorAndIntensity;
+    vec4  sunDirAndAmbient;
+    vec4  particleParams;
+    vec4  simParams;
+    uvec4 indicesAndViewport;
+} pc;
+
+shared uint s_taskSubgroupCounts[16];
+
+void main() {
+    uint tid = gl_LocalInvocationIndex;
+
+    uvec2 gridDimsXZ = uvec2(pc.emitterExtents.xy);
+    uint totalCells = gridDimsXZ.x * gridDimsXZ.y;
+    uint cellLinearIdx = gl_WorkGroupID.x * SP_TASK_GROUP_SIZE + tid;
+
+    uint clipmapIndex      = pc.indicesAndViewport.x & 0xFFFFu;
+    uint weatherBiomeIndex = (pc.indicesAndViewport.x >> 16u) & 0xFFFFu;
+    uint terrainTexDim     = pc.indicesAndViewport.z & 0xFFFFu;
+    uint terrainNumLevels  = (pc.indicesAndViewport.z >> 16u) & 0xFFu;
+
+    bool alive = false;
+    ivec2 worldCellXZ = ivec2(0);
+    vec2 worldCellOriginXZ = vec2(0.0);
+    vec2 cellWindXZ = vec2(0.0);
+    vec3 palA = vec3(0.5);
+    vec3 palB = vec3(0.5);
+    vec3 palC = vec3(1.0);
+    vec3 palD = vec3(0.0);
+    float cellMinY = 0.0;
+    float cellMaxY = 0.0;
+    float chunkFade = 1.0;
+
+    if (cellLinearIdx < totalCells) {
+        uint gx = cellLinearIdx % gridDimsXZ.x;
+        uint gz = cellLinearIdx / gridDimsXZ.x;
+
+        float cellSize = pc.emitterOrigin.w;
+        float maxHeightAboveGround = pc.emitterExtents.z;
+        float waterLevel = pc.simParams.z;
+        ivec2 halfGrid = ivec2(gridDimsXZ) / 2;
+
+        vec2 camFwdXZ = -uInvViewMatrix[2].xz;
+        float fwdLen = length(camFwdXZ);
+        camFwdXZ = (fwdLen > 1e-4) ? (camFwdXZ / fwdLen) : vec2(0.0, 1.0);
+
+        vec2 anchorXZ = uCameraPosition.xz + camFwdXZ * (0.35 * float(halfGrid.x) * cellSize);
+        ivec2 anchorCellXZ = ivec2(round(anchorXZ / cellSize));
+        ivec2 cellOffset = ivec2(gx, gz) - halfGrid;
+        worldCellXZ = anchorCellXZ + cellOffset;
+
+        worldCellOriginXZ = vec2(worldCellXZ) * cellSize;
+        vec2 cellCenterXZ = worldCellOriginXZ + vec2(0.5 * cellSize);
+
+        vec2 maxHalfWorld = vec2(halfGrid) * cellSize;
+        vec2 normDist = abs(cellCenterXZ - anchorXZ) / max(maxHalfWorld, vec2(0.001));
+        chunkFade = 1.0 - smoothstep(0.65, 1.0, length(normDist));
+
+        if (chunkFade > 0.01) {
+            float hC = 0.0, h00 = 0.0, h11 = 0.0;
+            if (clipmapIndex > 0u) {
+                uint lodLevel = terrainClipmapLevelFor(cellCenterXZ, terrainTexDim, terrainNumLevels);
+                hC  = sampleTerrainClipmap(clipmapIndex, cellCenterXZ, lodLevel, terrainTexDim).r;
+                h00 = sampleTerrainClipmap(clipmapIndex, worldCellOriginXZ, lodLevel, terrainTexDim).r;
+                h11 = sampleTerrainClipmap(clipmapIndex, worldCellOriginXZ + vec2(cellSize), lodLevel, terrainTexDim).r;
+            }
+            cellMinY = min(hC, min(h00, h11)) - 0.5 * cellSize;
+            cellMaxY = max(hC, max(h00, h11)) + 0.5 * cellSize;
+
+            float topY = cellMaxY + maxHeightAboveGround;
+            if (topY > waterLevel + 0.05) {
+                float midY = 0.5 * (cellMinY + topY);
+                float halfH = 0.5 * (topY - cellMinY);
+                vec2 flatXZ = cellCenterXZ - uCameraPosition.xz;
+                float dropOff = dot(flatXZ, flatXZ) / (2.0 * FAKE_PLANET_RADIUS);
+                vec3 cellCenter3D = vec3(cellCenterXZ.x, midY - dropOff, cellCenterXZ.y);
+                float cellRadius = length(vec3(0.75 * cellSize, halfH, 0.75 * cellSize));
+
+                if (spSphereInFrustum(cellCenter3D, uCameraPosition.xyz, cellRadius, uViewProjMatrix)) {
+                    alive = true;
+
+                    vec3 wind3 = getLocalWind(vec3(cellCenterXZ.x, hC, cellCenterXZ.y), uTimeMs);
+                    cellWindXZ = wind3.xz;
+
+                    if (weatherBiomeIndex > 0u) {
+                        vec4 weatherSample = sampleTerrainWeatherBiome(
+                            weatherBiomeIndex,
+                            vec3(cellCenterXZ.x, hC, cellCenterXZ.y)
+                        );
+                        float temp       = weatherSample.g;
+                        float moisture   = weatherSample.b;
+                        float severity   = weatherSample.a;
+                        float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
+                        WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
+                        palA = wb.palA;
+                        palB = wb.palB;
+                        palC = wb.palC;
+                        palD = wb.palD;
+                    } else {
+                        getWhittakerBiomePalette(0u, palA, palB, palC, palD);
+                    }
+                }
+            }
+        }
+    }
+
+    // Two-level subgroup compaction (safe for Wave8, Wave16, Wave32, and Wave64)
+    uvec4 ballot = subgroupBallot(alive);
+    uint localOffset = subgroupBallotExclusiveBitCount(ballot);
+    uint sgCount = subgroupBallotBitCount(ballot);
+
+    if (subgroupElect()) {
+        s_taskSubgroupCounts[gl_SubgroupID] = sgCount;
+    }
+    barrier();
+
+    uint sgBase = 0u;
+    uint totalAlive = 0u;
+    for (uint i = 0u; i < gl_NumSubgroups; ++i) {
+        uint c = s_taskSubgroupCounts[i];
+        if (i < gl_SubgroupID) {
+            sgBase += c;
+        }
+        totalAlive += c;
+    }
+
+    if (alive) {
+        uint outIdx = sgBase + localOffset;
+        payload.chunks[outIdx].worldCellOriginXZ = worldCellOriginXZ;
+        payload.chunks[outIdx].baseParticleID = 0u;
+        payload.chunks[outIdx].chunkFade = chunkFade;
+        payload.chunks[outIdx].cellCoordXZ = worldCellXZ;
+        payload.chunks[outIdx].cellWindXZ = cellWindXZ;
+        payload.chunks[outIdx].palA = palA;
+        payload.chunks[outIdx].cellMinY = cellMinY;
+        payload.chunks[outIdx].palB = palB;
+        payload.chunks[outIdx].cellMaxY = cellMaxY;
+        payload.chunks[outIdx].palC = palC;
+        payload.chunks[outIdx]._pad0 = 0.0;
+        payload.chunks[outIdx].palD = palD;
+        payload.chunks[outIdx]._pad1 = 0.0;
+    }
+
+    // Ensure all taskPayloadSharedEXT writes across the workgroup complete before EmitMeshTasksEXT
+    barrier();
+
+    if (tid == 0u) {
+        EmitMeshTasksEXT(totalAlive, 1u, 1u);
+    }
+}

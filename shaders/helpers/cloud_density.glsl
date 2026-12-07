@@ -24,23 +24,77 @@ float heightFraction(vec3 worldPos, float distFromCam) {
 	return (adjustedY - CLOUD_LAYER_BOTTOM) / CLOUD_LAYER_THICKNESS;
 }
 
-// Height gradients for different cloud types: vec4(bottom_fade_start, bottom_fade_end,
-// top_fade_start, top_fade_end).
-const vec4 stratusGrad       = vec4(0.0, 0.1, 0.2, 0.3);
-const vec4 stratocumulusGrad = vec4(0.0, 0.1, 0.5, 0.7);
-const vec4 cumulusGrad       = vec4(0.0, 0.1, 0.8, 1.0);
+float smoothMaxZeroSafe(float a, float b, float k) {
+	if (a <= 0.0) return max(b, 0.0);
+	if (b <= 0.0) return a;
+	float h = clamp(0.5 + 0.5 * (b - a) / max(k, 1e-4), 0.0, 1.0);
+	return mix(a, b, h) + k * h * (1.0 - h);
+}
 
+// Asymmetric continuous profile on [hBase, hTop] without a flat box plateau.
+// `bottomFade` controls condensation-base sharpness; `topPower` controls upper taper.
+float evalCloudDeck(float h, float hBase, float hTop, float bottomFade, float topPower) {
+	float t = clamp((h - hBase) / max(hTop - hBase, 1e-4), 0.0, 1.0);
+	float bottom = smoothstep(0.0, max(bottomFade, 1e-3), t);
+	float top = pow(max(1.0 - t, 0.0), max(topPower, 0.15));
+	return bottom * top;
+}
+
+// Computes both the vertical density gradient and the cloud's normalized local height `outLocalT`
+// [0,1] within its active deck so coverage erosion and anvil spreading track the cloud's own top
+// rather than hardcoded shell heights.
+float evalHeightProfile(
+	float hFrac,
+	float cloudType,
+	float moisture,
+	float altitudeOffset,
+	out float outLocalT
+) {
+	// Regime weights across cloudType [0..1]:
+	//   0.00..0.30 -> high cirrus / cirrostratus (detached upper deck)
+	//   0.25..0.55 -> mid altostratus / altocumulus (detached mid deck)
+	//   0.50..1.00 -> boundary-layer cumulus -> deep cumulonimbus (moisture-driven depth)
+	float wHigh = 1.0 - smoothstep(0.15, 0.40, cloudType);
+	float wMid  = smoothstep(0.15, 0.35, cloudType) * (1.0 - smoothstep(0.45, 0.65, cloudType));
+	float wConv = smoothstep(0.45, 0.65, cloudType);
+
+	float deepConv = smoothstep(0.65, 1.0, cloudType) * smoothstep(0.40, 0.90, moisture);
+
+	// Primary deck bounds in normalized shell space [0..1] (5 km .. 20 km)
+	float highBase = 0.62, highTop = 0.84;
+	float midBase  = 0.26, midTop  = 0.48;
+	float convBase = mix(0.06, 0.02, deepConv);
+	float convTop  = mix(0.32, 0.92, clamp(0.35 * wConv + 0.65 * deepConv, 0.0, 1.0));
+
+	float hBase = highBase * wHigh + midBase * wMid + convBase * wConv;
+	float hTop  = highTop  * wHigh + midTop  * wMid + convTop  * wConv;
+
+	// Optional external deck shift (e.g. from a 4th weather channel or macro noise in [-1..1])
+	float shift = altitudeOffset * 0.15 * (1.0 - deepConv);
+	hBase = clamp(hBase + shift, 0.01, 0.82);
+	hTop  = clamp(max(hTop + shift, hBase + 0.10), 0.12, 0.98);
+
+	float bottomFade = 0.35 * wHigh + 0.22 * wMid + 0.08 * wConv;
+	float topPower   = 1.80 * wHigh + 1.30 * wMid + mix(1.25, 0.45, deepConv) * wConv;
+
+	float primary = evalCloudDeck(hFrac, hBase, hTop, bottomFade, topPower);
+	outLocalT = clamp((hFrac - hBase) / max(hTop - hBase, 1e-4), 0.0, 1.0);
+
+	// Secondary high-altitude cirrus / anvil veil for multi-story skies when upper moisture is high
+	float upperVeilWeight = smoothstep(0.45, 0.90, moisture) * mix(0.25, 0.60, wConv);
+	float upperVeil = upperVeilWeight * evalCloudDeck(hFrac, 0.70, 0.89, 0.30, 1.60);
+
+	if (upperVeil > primary) {
+		outLocalT = clamp((hFrac - 0.70) / 0.19, 0.0, 1.0);
+	}
+
+	return smoothMaxZeroSafe(primary, upperVeil, 0.06);
+}
+
+// Preserves the original 2-argument signature if called directly elsewhere.
 float GetDensityHeightGradientForPoint(float heightFraction, float cloudType) {
-	float stratus = max(0.0, 1.0 - cloudType * 2.0);
-	float stratocumulus = 1.0 - abs(cloudType - 0.5) * 2.0;
-	float cumulus = max(0.0, (cloudType - 0.5) * 2.0);
-
-	vec4 cloudGradient = stratusGrad * stratus +
-	                     stratocumulusGrad * stratocumulus +
-	                     cumulusGrad * cumulus;
-
-	return smoothstep(cloudGradient.x, cloudGradient.y, heightFraction) -
-	       smoothstep(cloudGradient.z, cloudGradient.w, heightFraction);
+	float localT;
+	return evalHeightProfile(heightFraction, cloudType, 0.5, 0.0, localT);
 }
 
 // Samples the shared detail volume (CloudDetailVolume, period CLOUD_VOLUME_PERIOD) at a world
@@ -58,7 +112,7 @@ float sampleCloudVolume(vec3 worldPos, float distFromCam, uint volumeIndex) {
 
 	// Distance-based LOD selection -- alligator()'s sharp Worley-cell edges cause GPU branch
 	// divergence without it.
-	float volumeLod = clamp(log2(max(1.0, distFromCam / 2000.0)), 0.0, 4.0);
+	float volumeLod = clamp(log2(max(1.0, distFromCam / 5000.0)), 0.0, 4.0);
 	return SAMPLE_3D_LINEAR_LOD(volumeIndex, uvw, volumeLod).r;
 }
 
@@ -75,22 +129,50 @@ vec3 getCloudAdvectionSpeed(float h) {
 // Shared by cloud_raymarch.comp and cloud_shadow_gen.comp so the shadow pass renders the same
 // cloud shapes it's supposed to be casting a shadow for (ported from boidish's
 // calculateCloudDensity).
-float cloudShapeDensity(float baseNoise, float hFrac, float coverage, float cloudType, float moisture) {
-	float shapedCoverage = pow(coverage, remapClamp(hFrac, 0.7, 0.8, 1.0, mix(1.0, 0.5, cloudType)));
+// Full-control overload: `altitudeOffset` in [-1, 1] shifts non-deep decks vertically.
+float cloudShapeDensity(
+	float baseNoise,
+	float hFrac,
+	float coverage,
+	float cloudType,
+	float moisture,
+	float altitudeOffset
+) {
+	float convectiveWeight = smoothstep(0.45, 0.75, cloudType);
 
-	float heightGradient = GetDensityHeightGradientForPoint(hFrac, cloudType);
+	// Perturb hFrac slightly with the shared 3D base noise so bases and tops undulate instead of
+	// slicing along flat horizontal planes; convective LCL bases stay flatter than stratiform.
+	float warpAmp = mix(0.065, 0.025, convectiveWeight);
+	float hWarped = hFrac + (baseNoise - 0.5) * warpAmp;
 
-	// Anvil spreading: strong convective (cumulus-weighted) clouds flatten out near their top
-	// instead of tapering to a point -- the classic cumulonimbus silhouette.
-	float cumulusWeight = clamp(cloudType * 2.0 - 1.0, 0.0, 1.0);
-	float anvilFactor = mix(1.0, 0.25, cumulusWeight * smoothstep(0.6, 0.9, hFrac));
-	float coverageThreshold = pow(1.0 - shapedCoverage, remapClamp(hFrac, 0.6, 0.9, 1.0, anvilFactor));
+	float localT;
+	float heightGradient = evalHeightProfile(hWarped, cloudType, moisture, altitudeOffset, localT);
+	if (heightGradient <= 0.0) return 0.0;
 
-	// Remap-based coverage erosion: treats coverageThreshold as a floor the shaped noise must
-	// clear before any density survives, then ramps 0..1 above it.
+	// Taper coverage upward through the deck so columns narrow into domes/turrets instead of
+	// straight-walled cylinders.
+	float verticalTaper = mix(1.0, 0.50, smoothstep(0.20, 0.85, localT));
+	float shapedCoverage = coverage * verticalTaper;
+
+	// Fixed anvil spreading: flare coverage outward near the top of deep convective towers
+	// rather than raising the erosion threshold.
+	float deepConv = smoothstep(0.65, 1.0, cloudType) * smoothstep(0.45, 0.85, moisture);
+	float anvilMask = deepConv * smoothstep(0.72, 0.90, localT);
+	shapedCoverage = mix(shapedCoverage, max(shapedCoverage, sqrt(clamp(coverage, 0.0, 1.0))), anvilMask * 0.80);
+
+	float coverageThreshold = 1.0 - clamp(shapedCoverage, 0.0, 1.0);
 	float shapedNoise = remapClamp(baseNoise * heightGradient, coverageThreshold, 1.0, 0.0, 1.0);
-	return shapedNoise * (0.5 + 1.5 * moisture);
+
+	// Tie optical extinction strength to moisture: thin translucent wisps when dry, dense cores when wet.
+	float densityScale = mix(0.35, 1.75, moisture);
+	return shapedNoise * densityScale;
 }
+
+// Drop-in replacement matching your existing 5-argument call sites in raymarch and shadow passes.
+float cloudShapeDensity(float baseNoise, float hFrac, float coverage, float cloudType, float moisture) {
+	return cloudShapeDensity(baseNoise, hFrac, coverage, cloudType, moisture, 0.0);
+}
+
 
 // Per-channel extinction coefficient at a point, given its weather context and the artist
 // cloudExtinctionColor/Scale sliders (CloudLightingManager). Shared so the shadow pass darkens/

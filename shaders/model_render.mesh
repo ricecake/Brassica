@@ -7,6 +7,9 @@ layout(triangles, max_vertices = 128, max_primitives = 128) out;
 #include "bindless.glsl"
 #include "gltf_mesh.glsl"
 #include "model_instance.glsl"
+#include "helpers/material_system.glsl"
+#include "common.glsl"
+#include "helpers/wind.glsl"
 
 layout(push_constant) uniform ModelRenderPushConstants {
 	uint instanceBufIdx;
@@ -42,8 +45,11 @@ taskPayloadSharedEXT ModelTaskPayload payload;
 layout(location = 0) out vec3      outWorldPos[];
 layout(location = 1) out vec3      outNormal[];
 layout(location = 2) out vec2      outUv[];
+layout(location = 5) out vec3 outRestPos[];
+layout(location = 6) out vec3 outRestNormal[];
 layout(location = 3) flat out uint outMaterialIndex[];
 layout(location = 4) flat out uint outMaterialBufferIndex[];
+layout(location = 7) flat out vec3 outInstanceWind[];
 
 void main() {
 	// The task shader's own EmitMeshTasksEXT(desc.meshletCount, 1, 1) call is scoped to this
@@ -68,6 +74,8 @@ void main() {
 	uint vCount = min(meshlet.vertexCount, 128u);
 	uint pCount = min(meshlet.triangleCount, 128u);
 	SetMeshOutputsEXT(vCount, pCount);
+
+	vec3 wind = getLocalWind(relPosition + uCameraPosition.xyz, uTimeMs);
 
 	for (uint i = 0u; i < vCount; ++i) {
 		uint srcVertexIndexLocal = uGltfMeshletVertexBuffers[nonuniformEXT(push.meshletVertexBufIdx)]
@@ -99,17 +107,40 @@ void main() {
 			localNormal = normalize(mat3(skin) * v.normal);
 		}
 
+		MaterialData mat = uMaterialBuffers[nonuniformEXT(push.materialBufferIndex)].data[meshlet.materialIndex];
+		if (mat.material_role == MATERIAL_ROLE_PROCEDURAL_LEAF && length(wind) > 0.00) {
+			// Convert world wind direction into unrotated model space
+			vec4 invRot       = vec4(-rotation.xyz, rotation.w);
+			vec3 localWindDir = RotateByQuat(invRot, normalize(wind));
+
+			// Spatial wave in rest space breaks up uniform hull translation
+			float timeSec     = float(uTimeMs) * 0.001;
+			// float hullPhase   = dot(v.position, vec3(4.3, 3.7, 5.1)) + dot(relPosition, vec3(0.7));
+			// float flutterWave = sin(timeSec * 3.2 + hullPhase) * 0.65
+			// 				+ sin(timeSec * 5.7 + hullPhase * 1.7) * 0.35;
+			float flutterWave = dot_noise_fbm(v.position*5, 2, 0.25*smoothstep(0.0, 3.0, length(wind))*timeSec);
+
+			// Directional compliance along wind + subtle normal breathing
+			vec3 flutterOffset = (localWindDir * 0.7 + localNormal * 0.3)
+							* (flutterWave * 0.035 * length(wind));
+
+			localPos   += flutterOffset;
+			localNormal = normalize(localNormal + localWindDir * (flutterWave * 0.08 * length(wind)));
+		}
+
 		vec3 instancePos = RotateByQuat(rotation, localPos * scale);
 		vec3 relWorldPos = relPosition + instancePos;
 		vec3 instanceNormal = RotateByQuat(rotation, localNormal);
-
 		vec3 viewPos = mat3(uViewMatrix) * relWorldPos;
 		gl_MeshVerticesEXT[i].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
 		outWorldPos[i] = relWorldPos + uCameraPosition.xyz;
 		outNormal[i] = instanceNormal;
 		outUv[i] = v.uv;
+		outRestPos[i] = v.position;
+		outRestNormal[i] = v.normal;
 		outMaterialIndex[i] = meshlet.materialIndex;
 		outMaterialBufferIndex[i] = push.materialBufferIndex;
+		outInstanceWind[i] = wind;
 	}
 
 	// meshlet.triangleOffset is model-local (as its producer authored it); meshletTriangleWordBase

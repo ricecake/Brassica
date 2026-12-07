@@ -1,0 +1,68 @@
+#version 460
+#extension GL_EXT_nonuniform_qualifier : require
+
+#include "bindless.glsl"
+#include "common.glsl"
+#include "helpers/cloud_azimuth_guide.glsl"
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(push_constant) uniform CloudAzimuthGuidePushConstants {
+	vec2  cellCenterXZ;        // Snapped center of camera's current CA cell
+	uint  weatherBiomeIndex;   // Sampled bindless index for TerrainWeatherBiomeTexture
+	uint  guideOutStorageIdx;  // Storage bindless index for CloudAzimuthGuideTexture (1024x1 rgba32ui)
+	uint  weatherDim;          // 2048 (constants::Weather::kCoverageTextureDim)
+	float minCoverage;         // Must match cloud_raymarch.comp threshold (0.01)
+} push;
+
+const float STEP_DIST = 900.0; // < 0.5 * 1840.78m CA cell pitch
+
+bool sampleCellOccupied(vec2 worldXZ, float worldExtent) {
+	// Matches cloud_raymarch.comp's exact wrapping weatherUV formula
+	vec2 uv = fract((worldXZ / worldExtent) + 0.5);
+	return SAMPLE_NEAREST(push.weatherBiomeIndex, uv).r > push.minCoverage;
+}
+
+void main() {
+	int bin = int(gl_GlobalInvocationID.x);
+	if (bin >= AZIMUTH_GUIDE_BINS) return;
+
+	float worldExtent = getWeatherWorldExtent();
+	float cellSize    = getWeatherCellSize(push.weatherDim);
+	float padRadius   = getWeatherCellPadRadius(push.weatherDim);
+
+	float theta = (float(bin) + 0.5) * AZIMUTH_GUIDE_BIN_ANG;
+	vec2  dir   = vec2(cos(theta), sin(theta));
+	vec2  perp  = vec2(-dir.y, dir.x);
+
+	uvec4 mask = uvec4(0u);
+
+	// Conservatively cover the camera's cell and its 8 immediate neighbors
+	for (int oz = -1; oz <= 1; ++oz) {
+		for (int ox = -1; ox <= 1; ++ox) {
+			if (sampleCellOccupied(push.cellCenterXZ + vec2(ox, oz) * cellSize, worldExtent)) {
+				setBitRange128(mask, 0, horizDistToBit(padRadius * 2.0));
+			}
+		}
+	}
+
+	int steps = int(ceil(AZIMUTH_GUIDE_MAX_DIST / STEP_DIST));
+	for (int i = 1; i <= steps; ++i) {
+		float r         = float(i) * STEP_DIST;
+		vec2  center    = push.cellCenterXZ + dir * r;
+		float halfWidth = padRadius + 0.5 * r * AZIMUTH_GUIDE_BIN_ANG;
+
+		// 5-tap lateral beam check prevents any 1840.78m cell from slipping between rays
+		bool hit = sampleCellOccupied(center, worldExtent)
+		        || sampleCellOccupied(center + perp * halfWidth, worldExtent)
+		        || sampleCellOccupied(center - perp * halfWidth, worldExtent)
+		        || sampleCellOccupied(center + perp * (0.5 * halfWidth), worldExtent)
+		        || sampleCellOccupied(center - perp * (0.5 * halfWidth), worldExtent);
+
+		if (hit) {
+			setBitRange128(mask, horizDistToBit(r - padRadius), horizDistToBit(r + padRadius));
+		}
+	}
+
+	imageStore(uImagesRGBA32UI[nonuniformEXT(push.guideOutStorageIdx)], ivec2(bin, 0), mask);
+}

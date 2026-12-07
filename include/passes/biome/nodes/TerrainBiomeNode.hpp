@@ -109,7 +109,6 @@ namespace brassica {
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Compute);
 			r.Modify<TerrainWeatherBiomeTexture>();
-			r.Modify<TerrainWeatherPingPongTexture>();
 			r.Modify<TerrainWeatherMapATexture>();
 			r.Modify<TerrainWeatherMapBTexture>();
 			r.Modify<TerrainBiomeMainTexture>();

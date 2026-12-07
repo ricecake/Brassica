@@ -33,6 +33,26 @@ namespace brassica::graph {
 		{ t.Execute(nctx) };
 	};
 
+	namespace detail {
+
+		template <BuilderNode T>
+		void InvokeSetup(T& node, SetupBuilder& builder, const FrameContext& ctx) {
+			if constexpr (requires { T::Roles::Setup(builder, ctx); }) {
+				T::Roles::Setup(builder, ctx);
+			}
+			node.Setup(builder, ctx);
+		}
+
+		template <BuilderNode T>
+		void InvokeExecute(T& node, NodeContext& ctx) {
+			if constexpr (requires { T::Roles::Populate(ctx, node.push); }) {
+				T::Roles::Populate(ctx, node.push);
+			}
+			node.Execute(ctx);
+		}
+
+	} // namespace detail
+
 	// What kind of special role (if any) a node plays, captured at NodeHandle::Make<T> time
 	// from compile-time knowledge of T. Used by Dot.hpp to style/route rendering without
 	// string-matching TypeName() output. Ordinary is the default for any type that doesn't
@@ -145,11 +165,11 @@ namespace brassica::graph {
 
 			Recipe Setup(const FrameContext& ctx) override {
 				SetupBuilder builder;
-				value.Setup(builder, ctx);
+				detail::InvokeSetup(value, builder, ctx);
 				return LowerBuilder(builder, m_consumes, m_produces, m_relations);
 			}
 
-			void Execute(NodeContext& ctx) override { value.Execute(ctx); }
+			void Execute(NodeContext& ctx) override { detail::InvokeExecute(value, ctx); }
 
 			NodeDescriptor Descriptor() const override {
 				return NodeDescriptor{TypeName<T>(), m_consumes, m_produces, NodeKindOf<T>, PhaseOf<T>};
@@ -169,11 +189,11 @@ namespace brassica::graph {
 
 			Recipe Setup(const FrameContext& ctx) override {
 				SetupBuilder builder;
-				ptr->Setup(builder, ctx);
+				detail::InvokeSetup(*ptr, builder, ctx);
 				return LowerBuilder(builder, m_consumes, m_produces, m_relations);
 			}
 
-			void Execute(NodeContext& ctx) override { ptr->Execute(ctx); }
+			void Execute(NodeContext& ctx) override { detail::InvokeExecute(*ptr, ctx); }
 
 			NodeDescriptor Descriptor() const override {
 				return NodeDescriptor{TypeName<T>(), m_consumes, m_produces, NodeKindOf<T>, PhaseOf<T>};
@@ -348,13 +368,13 @@ namespace brassica::graph {
 				r.Active(false);
 				return;
 			}
-			inner.Setup(r, ctx);
+			detail::InvokeSetup(inner, r, ctx);
 		}
 
 		void Execute(NodeContext& ctx) {
 			if (executed)
 				return;
-			inner.Execute(ctx);
+			detail::InvokeExecute(inner, ctx);
 
 			if (ctx.resources) {
 				ctx.resources->WaitIdle();

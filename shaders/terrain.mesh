@@ -25,6 +25,7 @@ layout(location = 1) out vec3 outNormal[];
 layout(location = 2) out vec4 outAlbedo[];
 layout(location = 3) out vec4 outMaterial[];
 layout(location = 4) out vec4 outMaterialWeights[];
+layout(location = 5) out float outWaterLevel[];
 
 
 vec3 getTerrainMapColor(float h, vec3 normal) {
@@ -205,7 +206,7 @@ void main() {
 	float sandWeight = 0.0;
 	if (normal.y > 0.4) {
 		float distToWater = abs(height - localWaterLevel);
-		if (distToWater < 6.0) {
+		if (distToWater < 10.0) {
 			float shoreFactor = (1.0 - smoothstep(0.0, 6.0, distToWater)) * smoothstep(0.4, 0.8, normal.y);
 			sandWeight = shoreFactor * 0.85;
 			vec3 sandColor = mix(vec3(0.82, 0.75, 0.55), regionalRockColor * 1.15, 0.25);
@@ -251,6 +252,7 @@ void main() {
 	outAlbedo[vertexIndex] = vec4(baseColor, 1.0);
 	outMaterial[vertexIndex] = vec4(metallic, roughness, glint, substrate);
 	outMaterialWeights[vertexIndex] = matWeights;
+	outWaterLevel[vertexIndex] = localWaterLevel;
 
 	// Only generate skirts on the absolute outer edges of the macro-slot
 	bool drawSkirtTop = (ly == 0) && (cy == 0);
@@ -291,6 +293,7 @@ void main() {
 		outAlbedo[skirtIdx] = vec4(baseColor, 1.0);
 		outMaterial[skirtIdx] = vec4(metallic, roughness, glint, substrate);
 		outMaterialWeights[skirtIdx] = matWeights;
+		outWaterLevel[skirtIdx] = params.waterLevel;
 	}
 
 	if (lx < 10 && ly < 10) {

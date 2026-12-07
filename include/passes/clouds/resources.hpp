@@ -25,7 +25,7 @@ namespace brassica {
 	struct CloudShadowMap: FixedImage2D<CloudShadowMap, graph::Lifetime::Persistent> {
 		static constexpr std::uint32_t kWidth = 1024;
 		static constexpr std::uint32_t kHeight = 1024;
-		static constexpr std::uint32_t kLayers = 5;
+		static constexpr std::uint32_t kLayers = 2;
 		static constexpr vk::Format    kFormat = vk::Format::eR16G16B16A16Sfloat;
 		static constexpr vk::ImageUsageFlags kUsage =
 			vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
@@ -115,5 +115,14 @@ namespace brassica {
 	// CloudDepth itself is always fresh every frame in Stages A-C, so there's no separate
 	// "history depth" resource needed beyond this channel).
 	struct CloudMoments: ScreenImage2D<CloudMoments, graph::Lifetime::Persistent>, detail::CloudRaymarchOutputShape {};
+
+	struct CloudAzimuthGuideTexture : FixedImage2D<CloudAzimuthGuideTexture, graph::Lifetime::Persistent> {
+		static constexpr std::uint32_t kWidth = 1024;
+		static constexpr std::uint32_t kHeight = 1;
+		static constexpr vk::Format kFormat = vk::Format::eR32G32B32A32Uint;
+		static constexpr vk::ImageUsageFlags kUsage = vk::ImageUsageFlagBits::eStorage |
+			vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+
+	};
 
 } // namespace brassica

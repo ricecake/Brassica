@@ -37,6 +37,8 @@ layout(std140, set = 0, binding = 0) uniform FrameUBO {
 // Binding 4 (acceleration structures) is deliberately NOT declared here -- see
 // bindless_tlas.glsl.
 layout(set = 1, binding = 0) uniform texture2D uTextures2D[];
+layout(set = 1, binding = 0) uniform utexture2D uSampledUTextures2D[];
+
 layout(set = 1, binding = 1) uniform texture2DArray uTextureArrays[];
 layout(set = 1, binding = 2) uniform sampler uSamplers[];
 layout(set = 1, binding = 3, rgba32f) uniform image2D uImagesRGBA32F[];
@@ -97,6 +99,7 @@ layout(set = 1, binding = 3, rg32f) coherent uniform image2DArray uImageArraysRG
 // two different physical images (History<ShadingRateMap>'s double-buffer), never round-tripping
 // through its own write within one dispatch, so neither property is needed here.
 layout(set = 1, binding = 3, r8ui) uniform uimage2D uImagesR8UI[];
+layout(set = 1, binding = 3, rgba32ui) uniform uimage2D uImagesRGBA32UI[];
 // Binding 5: a real 3D-volume sampled catalog, independently sized/counted from bindings 0/1
 // (PhysicalRegistry::AssignAndWriteBindlessIndices, sampledImage3DBinding) -- a genuine texture3D,
 // not a 2D-array pressed into service for a volume it was never shaped for.
@@ -158,5 +161,8 @@ layout(set = 1, binding = 7) uniform utexture2D uUTextures2D[];
 // IDs, not continuous data, so filtering them would be meaningless.
 #define SAMPLE_STENCIL_NEAREST(idx, uv)                                                                               \
 	texture(usampler2D(uUTextures2D[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]), uv).r
+
+#define SAMPLE_2D_NEAREST_FETCH(idx, uvw, lod)                                                                           \
+       texelFetch(sampler2D(uTextures2D[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_NEAREST_REPEAT]), uvw, lod)
 
 #endif // BRASSICA_BINDLESS_GLSL

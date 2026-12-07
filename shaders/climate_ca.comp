@@ -311,9 +311,9 @@ void main() {
 	// cloudCoverage almost never actually saturates to 0 or 1 -- it just graduates, which read as
 	// a sky that's always "partly cloudy" and never genuinely clear or overcast. Narrowed to
 	// roughly that measured sigma so the noise's own spread can carry a cell past either edge.
-	const float kCoverageSoftness = 0.5;
+	const float kCoverageSoftness = 0.75;
 	float coverageThreshold = mix(1.0, 0.0, baseCoverage);
-	float texturedNoise = cloudNoise + detailNoise * 0.3;
+	float texturedNoise = cloudNoise + detailNoise * 0.5;
 	float cloudCoverage = smoothstep(
 		coverageThreshold - kCoverageSoftness,
 		coverageThreshold + kCoverageSoftness,

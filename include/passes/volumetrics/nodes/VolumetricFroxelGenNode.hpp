@@ -143,6 +143,7 @@ namespace brassica {
 			// produces is consumed until CloudCompositeNode's fog-compositing half, well after HiZDownsampleNode has
 			// already built this frame's real pyramid from this frame's GBufferDepth.
 			r.Read<HiZTexture>();
+			r.Read<TransmittanceLUT>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -169,12 +170,14 @@ namespace brassica {
 			std::uint32_t cpuLightsIndex = ctx.BufferIndex<CpuLightsBuffer>();
 			std::uint32_t gpuLightsIndex = ctx.BufferIndex<GpuLightsBuffer>();
 			std::uint32_t hizIndex = ctx.Index<HiZTexture>();
+			std::uint32_t transmittanceLUTIndex = ctx.Index<TransmittanceLUT>();
+
 
 			genPush.indices0.x = pack16(scat0, scat1);
 			genPush.indices0.y = pack16(scat2, ext0);
 			genPush.indices0.z = pack16(ext1, ext2);
 			genPush.indices0.w = pack16(numTerrainLevels, skyViewIndex);
-			genPush.indices2.x = hizIndex;
+			genPush.indices2.x = pack16(hizIndex, transmittanceLUTIndex);
 
 			genPush.indices1.x = pack16(clipmapIndex, minMaxIndex);
 			genPush.indices1.y = pack16(cloudShadowIndex, weatherBiomeIndex);

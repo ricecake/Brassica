@@ -21,7 +21,7 @@
 namespace brassica {
 
 	struct FoliagePushConstants {
-		glm::uvec4    gridParams{8u, 16u, 2048u, 1024u}; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
+		glm::uvec4    gridParams{8u, 16u, 4096u, 1024u}; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
 		// Reserved: TerrainBiomeTexture's per-location value is hardcoded to 0 in
@@ -205,7 +205,8 @@ namespace brassica {
 			}
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
-			uint32_t          taskGroupCount = (push.gridParams.z + 31) / 32;
+			// uint32_t          taskGroupCount = (push.gridParams.z + 31) / 32;
+			uint32_t          taskGroupCount = ((push.gridParams.z * 16u) + 31u) / 32u;
 			if (dls && dls->vkCmdDrawMeshTasksEXT) {
 				vkCmd.drawMeshTasksEXT(taskGroupCount, 1, 1, *dls);
 			}

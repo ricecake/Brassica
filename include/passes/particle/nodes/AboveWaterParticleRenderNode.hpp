@@ -101,7 +101,7 @@ namespace brassica {
 			r.Read<ParticleTypeBuffer>();
 			r.Read<AboveWaterParticleAliveBuffer>();
 			r.Read<AboveWaterParticleIndirectBuffer>();
-			r.Modify<GBufferDepth>();
+			r.Modify<GBufferDepth>().AnyOrder();
 			r.Modify<HdrColor>();
 			r.After<WaterNode>();
 			// Not required by any currently-registered graph -- see

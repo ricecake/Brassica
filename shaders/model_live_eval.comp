@@ -23,29 +23,9 @@ layout(push_constant) uniform ModelLiveEvalPushConstants {
 }
 push;
 
-// Stateless analytic wind (the plan's own decision). Reuses the engine's single shared
-// prevailing-wind model (helpers/wind.glsl) instead of inventing a parallel one, fed a real
-// per-instance latitude derived from world position -- world +Z = +latitude (north), world
-// +X = +longitude (east), origin at the equator/prime-meridian (confirmed via
-// src/ui/QuickSettingsWidget.cpp's HUD lat/lon readout and climate_ca.comp/
-// climate_weather.comp's shared world<->weather-UV mapping, both independently corroborating
-// the same unnegated sign -- src/lighting/LightManager.cpp's sun-angle computation uses the
-// opposite sign, a real discrepancy in the existing codebase that this does NOT follow).
-// getPrevailingWind expects lat normalized to [-1, 1] (-1 = south pole, 1 = north pole); dividing
-// the true radians value by PI/2 converts "arc length / radius" into that range.
-float WorldPosToNormalizedLatitude(vec3 worldPos) {
-	return clamp((2.0 / PI) * worldPos.z / FAKE_PLANET_RADIUS, -1.0, 1.0);
-}
-
-const float kModelWindStrength = 0.6; // radians, bend angle at rigidity=0, gust=1
-const float kModelWindGustHz = 0.35;
-const float kModelSeedBendStrength = 0.25; // radians, max static per-instance asymmetry
+const float kModelWindStrength = 0.125; // radians, bend angle at rigidity=0, gust=1
+const float kModelSeedBendStrength = 0.45; // radians, max static per-instance asymmetry
 const float kTwoPi = 6.28318530718;
-
-float Gust(uint timeMs, uint seed) {
-	float phase = pcg_hash(seed) * kTwoPi;
-	return 0.5 + 0.5 * sin(float(timeMs) * 0.001 * (kTwoPi * kModelWindGustHz) + phase);
-}
 
 vec4 AxisAngleToQuat(vec3 axis, float angle) {
 	float halfAngle = angle * 0.5;
@@ -70,13 +50,8 @@ void main() {
 	ModelInstance  inst = uModelInstanceBuffers[nonuniformEXT(push.instanceBufIdx)].instances[instanceIndex];
 	ModelDescEntry desc = uModelDescBuffers[nonuniformEXT(push.modelDescBufIdx)].entries[inst.modelIndex];
 
-	vec2 prevailing = getPrevailingWind(WorldPosToNormalizedLatitude(inst.position));
-	vec3 worldWindDir =
-		(length(prevailing) > 1e-4) ? normalize(vec3(prevailing.x, 0.0, prevailing.y)) : vec3(1.0, 0.0, 0.0);
-	// Converted into the instance's own local space once per instance, not per joint (the
-	// plan's own phrase).
+	vec3 worldWindDir = getLocalWind(inst.position, uTimeMs);
 	vec3  localWind = InverseRotateByQuat(inst.rotation, worldWindDir);
-	float gustVal = Gust(uTimeMs, inst.seed);
 
 	// Sized to the fixed pool stride, not desc.jointCount -- GLSL arrays can't be dynamically
 	// sized, so every invocation reserves the full kModelLiveMaxJointCount slots regardless of
@@ -92,7 +67,7 @@ void main() {
 		ModelSkeletonJoint sj = uModelSkeletonBuffers[nonuniformEXT(push.skeletonBufIdx)].joints[desc.skeletonBase + j];
 
 		vec3  windAxis = SafeBendAxis(sj.restUpAxis, localWind);
-		float windAngle = kModelWindStrength * (1.0 - sj.rigidity) * gustVal;
+		float windAngle = kModelWindStrength * (1.0 - sj.rigidity) * length(localWind);
 		vec4  windBend = AxisAngleToQuat(windAxis, windAngle);
 
 		// Static per-instance, per-joint asymmetry -- same rigidity damping as windBend, a

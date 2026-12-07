@@ -16,152 +16,161 @@ layout(push_constant) uniform WaterPushConstants {
 	uint  gPositionIndex;
 	uint  gAlbedoIndex;
 	uint  gNormalIndex;
-	uint  sceneColor;
+	uint  sceneColorIndex;
 	uint  minMaxIndex;
 	uint  gMaterialIndex;
 	uint  skyViewIndex;
 	uint  cpuLightsIndex;
 	uint  gpuLightsIndex;
 	uint  biomeIndex;
-}
-params;
+} params;
 
-struct TaskPayload {
-	uint meshletIDs[32];
-	uint lodLevels[32];
+struct WaterTaskPayload {
+	vec2 relMeshletMinXZ[512];
+	uint macroLOD[512];
+	uint subDivShift[512];
+	uint childXY[512];
+	uint macroColRow[512];
 };
 
-taskPayloadSharedEXT TaskPayload payload;
-
-float getWaterRingScale(float ring) {
-	return pow(2.0, ring);
-}
-
+taskPayloadSharedEXT WaterTaskPayload payload;
 shared uint meshletCount;
 
-float getWaterSurfaceHeight(vec2 worldXZ, uint ringLevel) {
+float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
 	if (params.biomeIndex == 0u || params.biomeIndex == 0xFFFFFFFFu) {
-		return 100.0;
+		return params.waterLevel;
 	}
-	uint sampleLOD = min(ringLevel, params.gridParams.x - 1u);
-	return sampleTerrainBiome(params.biomeIndex, worldXZ, 6, params.gridParams.w).y;
+	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
+	return sampleTerrainBiome(params.biomeIndex, worldXZ, sampleLOD, params.gridParams.w).g;
 }
 
 void main() {
 	uint threadID = gl_LocalInvocationID.x;
-	if (threadID == 0) {
-		meshletCount = 0;
+	if (threadID == 0u) {
+		meshletCount = 0u;
 	}
 	barrier();
 
-	uint meshletID = gl_WorkGroupID.x * 32 + threadID;
-
-	bool visible = true;
-	uint ringLevel = 0;
-	float waterSurface = params.waterLevel;
+	uint meshletID = gl_WorkGroupID.x * 32u + threadID;
+	bool visible = false;
+	uint lodLevel = 0u;
 
 	if (meshletID < params.gridParams.z) {
 		uint meshletsPerRow = params.gridParams.y;
-		uint totalPerRing = meshletsPerRow * meshletsPerRow;
-		uint numRings = params.gridParams.x;
-		ringLevel = min(meshletID / totalPerRing, numRings - 1);
-		uint localID = meshletID % totalPerRing;
+		uint totalPerRing   = meshletsPerRow * meshletsPerRow;
+		uint numRings       = params.gridParams.x;
+		lodLevel            = min(meshletID / totalPerRing, numRings - 1u);
+		uint localID        = meshletID % totalPerRing;
 
 		uint row = localID / meshletsPerRow;
 		uint col = localID % meshletsPerRow;
 
-		vec3 camForward = normalize(-uInvViewMatrix[2].xyz);
-		float pitch = abs(camForward.y);
-		float lowAngleFactor = clamp(1.0 - pitch * 2.5, 0.0, 1.0);
-		float angleCompression = mix(1.0, 0.65, lowAngleFactor);
+		// Match terrain.task snapping and sizing identically
+		float baseMeshletSize = 32.0;
+		float meshletSize     = baseMeshletSize * getLODScale(float(lodLevel));
+		vec2  cameraSnap      = floor(uCameraPosition.xz / meshletSize) * meshletSize;
+		vec2  relCameraSnap   = cameraSnap - uCameraPosition.xz;
 
-		float baseMeshletSize = 24.0;
-		float meshletSize = baseMeshletSize * getWaterRingScale(float(ringLevel)) * angleCompression;
-		float texelSize = (uCameraPosition.w > 0.0 ? uCameraPosition.w : 0.5) * getWaterRingScale(float(ringLevel));
-
-		vec2 cameraSnap = floor(uCameraPosition.xz / texelSize) * texelSize;
-		vec2 relCameraSnap = cameraSnap - uCameraPosition.xz;
-		float maxWaveAmp = 20.0;
+		vec2  centerXZ     = cameraSnap + (vec2(float(col), float(row)) - float(meshletsPerRow) * 0.5 + 0.5) * meshletSize;
+		float waterSurface = getWaterSurfaceHeight(centerXZ, lodLevel);
+		float maxWaveAmp   = 6.0;
 
 		vec3 relMinB = vec3(
 			relCameraSnap.x + (float(col) - float(meshletsPerRow) * 0.5) * meshletSize,
-			getWaterSurfaceHeight(cameraSnap, ringLevel) - maxWaveAmp - uCameraPosition.y,
+			waterSurface - maxWaveAmp - uCameraPosition.y,
 			relCameraSnap.y + (float(row) - float(meshletsPerRow) * 0.5) * meshletSize
 		);
 		vec3 relMaxB = relMinB + vec3(meshletSize, 2.0 * maxWaveAmp, meshletSize);
 
-		vec2 maxRel = max(abs(relMinB.xz), abs(relMaxB.xz));
+		vec2  maxRel     = max(abs(relMinB.xz), abs(relMaxB.xz));
 		float maxDropOff = dot(maxRel, maxRel) / (2.0 * FAKE_PLANET_RADIUS);
 		relMinB.y -= maxDropOff;
 
-		mat4 viewRel = mat4(mat3(uViewMatrix));
-		mat4 viewProjRel = uProjMatrix * viewRel;
+		mat4 viewProjRel = uProjMatrix * mat4(mat3(uViewMatrix));
+		visible = isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(50.0, 50.0, 50.0), -100.0);
 
-		visible = true;//isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(50.0, 100.0, 50.0), -100.0);
-
-		if (visible && ringLevel > 0) {
-			float prevMeshletSize = baseMeshletSize * getWaterRingScale(float(ringLevel - 1)) * angleCompression;
-			float prevTexelSize = (uCameraPosition.w > 0.0 ? uCameraPosition.w : 0.5) * getWaterRingScale(float(ringLevel - 1));
-			vec2 prevCameraSnap = floor(uCameraPosition.xz / prevTexelSize) * prevTexelSize;
-			vec2 prevRelSnap = prevCameraSnap - uCameraPosition.xz;
-			float prevExtent = float(meshletsPerRow) * 0.5 * prevMeshletSize;
+		// Cull inner-ring overlap (matches terrain.task)
+		if (visible && lodLevel > 0u) {
+			float prevMeshletSize = baseMeshletSize * getLODScale(float(lodLevel - 1u));
+			vec2  prevCameraSnap  = floor(uCameraPosition.xz / prevMeshletSize) * prevMeshletSize;
+			vec2  prevRelSnap     = prevCameraSnap - uCameraPosition.xz;
+			float prevExtent      = float(meshletsPerRow) * 0.5 * prevMeshletSize;
 
 			bool insideX = relMinB.x >= prevRelSnap.x - prevExtent && relMaxB.x <= prevRelSnap.x + prevExtent;
 			bool insideZ = relMinB.z >= prevRelSnap.y - prevExtent && relMaxB.z <= prevRelSnap.y + prevExtent;
-
 			if (insideX && insideZ) {
-				visible = true;
+				visible = false;
 			}
 		}
 
-		// Gentle dry-land cull: if the terrain's lowest point across this whole tile still sits
-		// above the highest the water surface can reach, the tile is entirely dry and never
-		// visible -- skip mesh shading/rasterizing it. Sampled at a coarser LOD than the tile's
-		// own ring so one minmax cluster (4 texels = 2*2^L world units) covers the full
-		// meshletSize (= 24*2^ring) footprint with margin; the 3x3 grid absorbs cluster/tile
-		// misalignment.
+		// Dry-land cull
 		if (visible && params.minMaxIndex > 0u) {
-			vec2 worldMinXZ = uCameraPosition.xz + relMinB.xz;
-			vec2 worldMaxXZ = uCameraPosition.xz + relMaxB.xz;
-			uint sampleLOD = min(ringLevel + 4u, params.gridParams.x - 1u);
+			vec2 worldMinXZ = cameraSnap + (vec2(float(col), float(row)) - float(meshletsPerRow) * 0.5) * meshletSize;
+			vec2 worldMaxXZ = worldMinXZ + vec2(meshletSize);
+			uint sampleLOD  = min(lodLevel + 3u, numRings - 1u);
 
 			float tileMinHeight = 1e9;
 			for (int j = 0; j < 3; j++) {
 				for (int i = 0; i < 3; i++) {
-					vec2 t = vec2(float(i), float(j)) * 0.5;
-					vec2 sampleXZ = mix(worldMinXZ, worldMaxXZ, t);
-					vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, sampleXZ, sampleLOD, params.gridParams.w);
+					vec2 sampleXZ = mix(worldMinXZ, worldMaxXZ, vec2(float(i), float(j)) * 0.5);
+					vec2 minMax   = sampleTerrainMinMax(params.minMaxIndex, sampleXZ, sampleLOD, params.gridParams.w);
 					tileMinHeight = min(tileMinHeight, minMax.x);
 				}
 			}
 
-			float dryLandMargin = 50.0;
-			if (tileMinHeight > getWaterSurfaceHeight(worldMinXZ, 5) + maxWaveAmp + dryLandMargin) {
-				visible = true;
+			if (tileMinHeight > waterSurface + maxWaveAmp + 50.0) {
+				visible = false;
 			}
 		}
 
-		// Gentle horizon cull: the water surface never rises above waterLevel + maxWaveAmp, so
-		// that's the tile's height above the waterLevel reference regardless of ring.
-		if (visible) {
-			vec2  closestXZ = clamp(vec2(0.0), relMinB.xz, relMaxB.xz);
-			float tileDist = length(closestXZ);
-			float camAltitude = uCameraPosition.y - getWaterSurfaceHeight(closestXZ, ringLevel);
-			float slack = meshletSize * 4.0 + 500.0;
+		// Horizon cull
+		if (visible && lodLevel > 1u) {
+			vec2  closestXZ   = clamp(vec2(0.0), relMinB.xz, relMaxB.xz);
+			float tileDist    = length(closestXZ);
+			float camAltitude = uCameraPosition.y - waterSurface;
+			float slack       = meshletSize * 4.0 + 500.0;
 			if (isBeyondHorizon(tileDist, maxWaveAmp, camAltitude, slack)) {
 				visible = false;
 			}
 		}
+
+		if (visible) {
+			// Distance-based close-range subdivision (at most 2:1 ratio between adjacent tiles)
+			vec2  gridRelMin    = (vec2(float(col), float(row)) - float(meshletsPerRow) * 0.5) * meshletSize;
+			vec2  closestGridXZ = clamp(vec2(0.0), gridRelMin, gridRelMin + vec2(meshletSize));
+			float dist          = length(closestGridXZ);
+
+			uint subDivShift = 0u;
+			if (lodLevel == 0u) {
+				if (dist < 96.0)       subDivShift = 2u; // 4x4 -> 8m meshlets, 0.8m vertex spacing
+				else if (dist < 256.0) subDivShift = 1u; // 2x2 -> 16m meshlets, 1.6m vertex spacing
+			} else if (lodLevel == 1u && dist < 160.0) {
+				subDivShift = 1u;
+			}
+
+			uint  gridDim   = 1u << subDivShift;
+			uint  emitCount = gridDim * gridDim;
+			float subSize   = meshletSize / float(gridDim);
+			uint  baseIdx   = atomicAdd(meshletCount, emitCount);
+
+			for (uint i = 0u; i < emitCount; i++) {
+				uint writeIdx = baseIdx + i;
+				if (writeIdx < 512u) {
+					uint cx = i % gridDim;
+					uint cy = i / gridDim;
+					payload.relMeshletMinXZ[writeIdx] = relMinB.xz + vec2(float(cx), float(cy)) * subSize;
+					payload.macroLOD[writeIdx]        = lodLevel;
+					payload.subDivShift[writeIdx]     = subDivShift;
+					payload.childXY[writeIdx]         = (cy << 16u) | cx;
+					payload.macroColRow[writeIdx]     = (row << 16u) | col;
+				}
+			}
+		}
 	}
 
-	if (visible) {
-		uint index = atomicAdd(meshletCount, 1u);
-		payload.meshletIDs[index] = meshletID;
-		payload.lodLevels[index] = ringLevel;
-	}
 	barrier();
 
-	if (threadID == 0) {
-		EmitMeshTasksEXT(meshletCount, 1, 1);
+	if (threadID == 0u) {
+		EmitMeshTasksEXT(min(meshletCount, 512u), 1u, 1u);
 	}
 }

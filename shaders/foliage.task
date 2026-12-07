@@ -8,12 +8,16 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 #include "common.glsl"
 #include "terrain.glsl"
 #include "helpers/culling.glsl"
+#include "helpers/wind.glsl"
+#include "helpers/octahedral.glsl"
+
+#define MAX_BLADES_PER_PATCH 32u
 
 layout(push_constant) uniform FoliagePushConstants {
 	uvec4 gridParams; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	uint  biomeIndex; // reserved -- see FoliageNode.hpp
+	uint  biomeIndex;
 	uint  weatherBiomeIndex;
 	float windTime;
 	float lodBaseRange;
@@ -39,124 +43,292 @@ layout(push_constant) uniform FoliagePushConstants {
 }
 params;
 
-// Each surviving tile now hands its clumps a continuous density/fade curve (foliage.mesh) instead
-// of a precomputed step count -- the task shader's only remaining job is deciding which tiles are
-// worth emitting at all (frustum/parent-nesting/occlusion), not how dense they'll be.
-struct FoliageTaskPayload {
-	vec2  relTileMinXZ[32];
-	float tileSize[32];
-	uint  lodLevel[32];
+struct GrassPatchPayload {
+	vec3  relPatchPos;        // Patch center relative to uCameraPosition.xyz
+	float patchRadius;        // Scattering disk radius in world units
+	vec3  groundNormal;       // Unit terrain normal at patch center
+	float targetBlades;       // Continuous fractional blade count in [0, MAX_BLADES_PER_PATCH]
+	vec3  windVec;            // Horizontal wind displacement vector at patch
+	uint  patchSeed;          // World-anchored deterministic seed
+	vec4  colorBottom;        // Clump-tinted biome base color
+	vec4  colorTop;           // Clump-tinted biome tip color
+	float heightScale;        // Clump-varied height scale
+	float widthScale;         // Clump-varied width scale
+	float coverageWidthBoost; // Constant-area LOD width multiplier
+	float rigidity;           // Wind resistance in [0, 0.95]
+	float fade;               // Outer horizon fade forwarded to foliage.frag
+	float clumpLeanYaw;       // Dominant lean angle for this clump
+	float windCrest;          // Wave crest highlight factor in [0, 1]
+	uint  _pad0;
 };
 
-taskPayloadSharedEXT FoliageTaskPayload payload;
+taskPayloadSharedEXT GrassPatchPayload patches[32];
+shared uint s_subgroupOffsets[32];
+shared uint s_totalSurviving;
 
-shared uint tileCount;
+vec4 fetchBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
+	return texelFetch(
+		sampler2D(uTextures2D[nonuniformEXT(biomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
+		ivec2(int(texelX), int(biomeIdx)),
+		0
+	);
+}
+
+// Ghost of Tsushima style layered directional wind waves
+vec3 evaluateRollingWind(vec2 worldXZ, vec3 baseWind, float timeSec, out float waveCrest) {
+	float baseSpeed = length(baseWind.xz);
+	vec2  windDir   = (baseSpeed > 1e-4) ? (baseWind.xz / baseSpeed) : vec2(0.866, 0.5);
+	vec2  crossDir  = vec2(-windDir.y, windDir.x);
+
+	float along     = dot(worldXZ, windDir);
+	float across    = dot(worldXZ, crossDir);
+
+	// Primary macro rolling swell (~34m wavelength) + angled secondary swell (~14m) + local gust (~3.5m)
+	float swell1    = sin(0.0051*along * 0.185 - timeSec * 2.4 + sin(0.0051*across * 0.06) * 1.5);
+	float swell2    = sin(0.0051*(along * 0.82 + across * 0.57) * 0.44 - timeSec * 3.3);
+	float gust      = sin(0.0051*along * 1.75 - across * 1.15 - timeSec * 5.2);
+
+	float wave      = swell1 * 0.55 + swell2 * 0.30 + gust * 0.15;
+	waveCrest       = smoothstep(-0.2, 0.95, wave);
+
+	float amplitude = max(baseSpeed, 0.45) * (0.65 + 0.65 * (wave * 0.5 + 0.5));
+	vec2  swirl     = crossDir * (swell2 * 0.25 * amplitude);
+	vec2  horizWind = windDir * amplitude + swirl;
+
+	return vec3(horizWind.x, 0.0, horizWind.y);
+}
 
 void main() {
 	uint threadID = gl_LocalInvocationID.x;
+	uint patchID  = gl_WorkGroupID.x * 32u + threadID;
+	uint tileID   = patchID >> 4u; // 4x4 = 16 patches per clipmap tile
 
-	if (threadID == 0) {
-		tileCount = 0;
-	}
-	barrier();
-
-	uint tileID = gl_WorkGroupID.x * 32 + threadID;
 	bool visible = false;
+	GrassPatchPayload outPatch;
 
-	if (tileID < params.gridParams.z) {
+	if (tileID < params.gridParams.z && params.densityMultiplier > 0.001) {
+		uint patchLocal  = patchID & 15u;
 		uint tilesPerRow = params.gridParams.y;
 		uint totalPerLOD = tilesPerRow * tilesPerRow;
-		uint lodLevel = min(tileID / totalPerLOD, params.gridParams.x - 1);
-		uint localID = tileID % totalPerLOD;
+		uint lodLevel    = min(tileID / totalPerLOD, params.gridParams.x - 1u);
+		uint localTileID = tileID % totalPerLOD;
 
-		uint row = localID / tilesPerRow;
-		uint col = localID % tilesPerRow;
+		uint tileRow = localTileID / tilesPerRow;
+		uint tileCol = localTileID % tilesPerRow;
 
-		float baseSize = params.baseTileSize > 0.0 ? params.baseTileSize : 16.0;
-		float tileSize = baseSize * getLODScale(float(lodLevel));
-		float texelSize = (uCameraPosition.w > 0.0 ? uCameraPosition.w : 0.5) * getLODScale(float(lodLevel));
+		// Use a tighter default base size (6.0m -> 1.5m patch spacing at LOD 0) so grass forms a dense field
+		float baseSize  = (params.baseTileSize > 0.0) ? min(params.baseTileSize, 6.0) : 6.0;
+		float lodScale  = getLODScale(float(lodLevel));
+		float tileSize  = baseSize * lodScale;
+		float texelSize = ((uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5) * lodScale;
 
-		vec2 cameraSnap = floor(uCameraPosition.xz / texelSize) * texelSize;
+		vec2 cameraSnap    = floor(uCameraPosition.xz / texelSize) * texelSize;
 		vec2 relCameraSnap = cameraSnap - uCameraPosition.xz;
 
-		vec3 relMinB = vec3(
-			relCameraSnap.x + (float(col) - float(tilesPerRow) * 0.5) * tileSize,
-			-200.0 - uCameraPosition.y,
-			relCameraSnap.y + (float(row) - float(tilesPerRow) * 0.5) * tileSize
-		);
-		vec3 relMaxB = relMinB + vec3(tileSize, 1500.0, tileSize);
+		vec2 tileMinRel = relCameraSnap + (vec2(float(tileCol), float(tileRow)) - float(tilesPerRow) * 0.5) * tileSize;
+		vec2 tileMaxRel = tileMinRel + vec2(tileSize);
 
-		if (params.minMaxIndex > 0u) {
-			vec2 centerXZ = cameraSnap + (vec2(float(col), float(row)) - float(tilesPerRow) * 0.5 + vec2(0.5)) * tileSize;
-			vec2 minMax = sampleTerrainMinMax(
-				params.minMaxIndex,
-				centerXZ,
-				lodLevel,
-				params.gridParams.w
-			);
-			relMinB.y = minMax.x - 10.0 - uCameraPosition.y;
-			relMaxB.y = minMax.y + 20.0 - uCameraPosition.y;
+		// 1. Exclude tiles fully covered by the next finer LOD ring
+		bool coveredByFinerLOD = false;
+		if (lodLevel > 0u) {
+			float prevScale     = getLODScale(float(lodLevel - 1u));
+			float prevTileSize  = baseSize * prevScale;
+			float prevTexelSize = ((uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5) * prevScale;
+			vec2  prevSnap      = floor(uCameraPosition.xz / prevTexelSize) * prevTexelSize;
+			vec2  prevRelSnap   = prevSnap - uCameraPosition.xz;
+			float prevExtent    = float(tilesPerRow) * 0.5 * prevTileSize;
+
+			coveredByFinerLOD =
+				tileMinRel.x >= prevRelSnap.x - prevExtent && tileMaxRel.x <= prevRelSnap.x + prevExtent &&
+				tileMinRel.y >= prevRelSnap.y - prevExtent && tileMaxRel.y <= prevRelSnap.y + prevExtent;
 		}
 
-		mat4 viewRel = mat4(mat3(uViewMatrix));
-		mat4 viewProjRel = uProjMatrix * viewRel;
+		if (!coveredByFinerLOD) {
+			// 2. World-anchored 4x4 sub-cell coordinates inside the tile
+			float cellStep        = tileSize * 0.25;
+			vec2  tileMinWorld    = uCameraPosition.xz + tileMinRel;
+			ivec2 cellCoord0      = ivec2(floor(tileMinWorld / cellStep + 0.001));
+			ivec2 cellCoord       = cellCoord0 + ivec2(int(patchLocal & 3u), int(patchLocal >> 2u));
+			uint  cellSeed        = hashUint(uint(cellCoord.x) * 1973u ^ uint(cellCoord.y) * 9277u ^ (lodLevel * 101u));
 
-		visible = isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(20.0, 50.0, 20.0), -50.0);
+			vec2 cellCenterWorld  = (vec2(cellCoord) + 0.5) * cellStep;
+			vec2 jitter           = (vec2(pcg_hash(cellSeed + 11u), pcg_hash(cellSeed + 23u)) * 2.0 - 1.0) * (cellStep * 0.42);
+			vec2 patchCenterWorld = cellCenterWorld + jitter;
+			vec2 patchCenterRel   = patchCenterWorld - uCameraPosition.xz;
+			// Overlapping radius (0.72 * cellStep) eliminates bare gaps between adjacent clumps
+			float patchRadius     = cellStep * 0.72;
 
-		if (visible && lodLevel > 0) {
-			float prevTileSize = baseSize * getLODScale(float(lodLevel - 1));
-			float prevTexelSize = (uCameraPosition.w > 0.0 ? uCameraPosition.w : 0.5) * getLODScale(float(lodLevel - 1));
-			vec2 prevCameraSnap = floor(uCameraPosition.xz / prevTexelSize) * prevTexelSize;
-			vec2 prevRelSnap = prevCameraSnap - uCameraPosition.xz;
-			float prevExtent = float(tilesPerRow) * 0.5 * prevTileSize;
-
-			bool insideX = relMinB.x >= prevRelSnap.x - prevExtent && relMaxB.x <= prevRelSnap.x + prevExtent;
-			bool insideZ = relMinB.z >= prevRelSnap.y - prevExtent && relMaxB.z <= prevRelSnap.y + prevExtent;
-
-			if (insideX && insideZ) {
-				visible = false;
+			// Coarse AABB for early frustum rejection before clipmap fetch
+			float yMin = -200.0 - uCameraPosition.y;
+			float yMax = 1500.0 - uCameraPosition.y;
+			if (params.minMaxIndex > 0u) {
+				vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, patchCenterWorld, lodLevel, params.gridParams.w);
+				yMin = minMax.x - 5.0 - uCameraPosition.y;
+				yMax = minMax.y + 10.0 - uCameraPosition.y;
 			}
-		}
+			vec3 relMinB = vec3(patchCenterRel.x - patchRadius, yMin, patchCenterRel.y - patchRadius);
+			vec3 relMaxB = vec3(patchCenterRel.x + patchRadius, yMax, patchCenterRel.y + patchRadius);
 
-		// Self-occlusion cull: a tile fully hidden behind nearer, higher scene geometry or terrain is never worth
-		// dispatching a mesh workgroup for. Skipped for the nearest ring (lodLevel 0).
-		// Toggle via FoliageState::enableOcclusionCulling (foliageFlags bit 0).
-		if (visible && lodLevel >= 1u && (params.foliageFlags & 1u) != 0u) {
-			if (params.hizIndex > 0u) {
-				if (isAABBOccludedByHiZ(relMinB, relMaxB, viewProjRel, params.hizIndex)) {
-					visible = false;
-				}
-			} else if (params.minMaxIndex > 0u) {
-				TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(
-					params.minMaxIndex,
-					params.gridParams.w,
-					params.terrainNumLevels,
-					params.waterLevel
-				);
-				vec3 worldMinB = relMinB + uCameraPosition.xyz;
-				vec3 worldMaxB = relMaxB + uCameraPosition.xyz;
-				float occlusionSlack = tileSize * 2.0 + 50.0;
-				if (isAABBOccludedByTerrain(occCtx, worldMinB, worldMaxB, occlusionSlack)) {
-					visible = false;
-				}
-			}
-		}
+			mat4 viewProjRel = uProjMatrix * mat4(mat3(uViewMatrix));
+			// In main(), right after computing patchCenterRel and distToCam:
+			uint  maxRingIdx     = max(params.gridParams.x, 1u) - 1u;
+			float maxRingScale   = exp2(float(maxRingIdx));
+			float maxHalfExtent  = max(baseSize * maxRingScale * float(max(tilesPerRow, 1u)) * 0.5, 1.0);
+			float maxGrassExtent = min(maxHalfExtent, 1500.0);
+			float distToCam = length(patchCenterRel);
 
-		if (visible) {
-			uint idx = atomicAdd(tileCount, 1u);
-			if (idx < 32u) {
-				payload.relTileMinXZ[idx] = relMinB.xz;
-				payload.tileSize[idx] = tileSize;
-				payload.lodLevel[idx] = lodLevel;
+			if (distToCam < maxGrassExtent && isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(2.0, 5.0, 2.0), -10.0)) {
+				float dropOff = terrainDropOff(patchCenterWorld);
+
+				// Select the finest clipmap ring whose world extent actually covers patchCenterRel
+				float baseTexel       = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
+				float clipHalfExtent0 = 0.5 * float(params.gridParams.w) * baseTexel;
+				float chebyshevDist   = max(abs(patchCenterRel.x), abs(patchCenterRel.y));
+				uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
+				uint  sampleLOD       = clamp(max(lodLevel, minValidLOD), 0u, max(params.terrainNumLevels, 1u) - 1u);
+
+				vec4  terrainSample = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
+				float terrainHeight = terrainSample.r - dropOff;
+				vec3  terrainNormal = octahedralUVToDirection(terrainSample.ba);
+				if (any(isnan(terrainNormal)) || dot(terrainNormal, terrainNormal) < 0.01) {
+					terrainNormal = vec3(0.0, 1.0, 0.0);
+				} else {
+					terrainNormal = normalize(terrainNormal);
+				}
+
+				bool validSurface =
+					terrainHeight >= -50.0 &&
+					terrainHeight >= params.waterLevel - 0.2 &&
+					terrainNormal.y >= 0.55;
+
+				// 3. Tight AABB occlusion check using sampled terrain height
+				if (validSurface && lodLevel >= 1u && (params.foliageFlags & 1u) != 0u) {
+					vec3 tightMinB = vec3(patchCenterRel.x - patchRadius, terrainHeight - 1.0 - uCameraPosition.y, patchCenterRel.y - patchRadius);
+					vec3 tightMaxB = vec3(patchCenterRel.x + patchRadius, terrainHeight + 4.0 - uCameraPosition.y, patchCenterRel.y + patchRadius);
+
+					// if (params.hizIndex > 0u) {
+					// 	if (isAABBOccludedByHiZ(tightMinB, tightMaxB, viewProjRel, params.hizIndex)) {
+					// 		validSurface = false;
+					// 	}
+					// } else
+					if (params.minMaxIndex > 0u) {
+						TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(
+							params.minMaxIndex,
+							params.gridParams.w,
+							params.terrainNumLevels,
+							params.waterLevel
+						);
+						float occlusionSlack = patchRadius * 2.0 + 10.0;
+						if (isAABBOccludedByTerrain(occCtx, tightMinB + uCameraPosition.xyz, tightMaxB + uCameraPosition.xyz, occlusionSlack)) {
+							validSurface = false;
+						}
+					}
+				}
+
+				// 4. Biome, clump variation & constant-area LOD scaling
+				if (validSurface) {
+					vec4 weatherSample = sampleTerrainWeatherBiome(
+						params.weatherBiomeIndex,
+						vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y)
+					);
+					float temp       = weatherSample.g;
+					float moisture   = weatherSample.b;
+					float severity   = weatherSample.a;
+					float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
+					WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
+					uint biomeIdx    = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+
+					vec4 bColorTop    = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 0u);
+					vec4 bColorBottom = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 1u);
+					vec4 bHWDF        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 2u); // height, width, density, flowerRatio
+					vec4 bRHWW        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 3u); // rigidity, heightVar, widthVar, windInfl
+					vec4 bCVE         = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 4u); // colorVariability, enabled, _, _
+
+					if (bCVE.y >= 0.5) {
+						// Outer fade only at the outermost LOD ring boundary so fields stretch across all active LODs
+						uint  maxRingIdx     = max(params.gridParams.x, 1u) - 1u;
+						float maxRingScale   = getLODScale(float(maxRingIdx));
+						float maxHalfExtent  = max(baseSize * maxRingScale * float(max(tilesPerRow, 1u)) * 0.5, 1.0);
+						float fade           = 1.0 - smoothstep(maxGrassExtent * 0.78, maxGrassExtent, distToCam);
+
+						float lodRange       = max(params.lodBaseRange, 1.0);
+						float distFactor     = 1.0 - smoothstep(lodRange * 2.0, maxGrassExtent * 0.85, distToCam);
+						float baseBlades     = mix(6.0, float(MAX_BLADES_PER_PATCH), distFactor);
+
+						float biomeDensity   = max(bHWDF.z, 0.0);
+						float targetBlades   = clamp(baseBlades * params.densityMultiplier * biomeDensity * fade, 0.0, float(MAX_BLADES_PER_PATCH));
+
+						if (targetBlades > 0.01) {
+							// Clump-specific coherent variation
+							float clumpHVar      = 1.0 + (pcg_hash(cellSeed + 31u) * 2.0 - 1.0) * bRHWW.y;
+							float clumpWVar      = 1.0 + (pcg_hash(cellSeed + 37u) * 2.0 - 1.0) * bRHWW.z;
+							vec3  clumpTint      = (vec3(pcg_hash(cellSeed + 41u), pcg_hash(cellSeed + 43u), pcg_hash(cellSeed + 47u)) * 2.0 - 1.0) * bCVE.x;
+
+							// Gentle height growth with LOD ring + constant-area width compensation (S^2 / H_lod / densityRatio)
+							float lodHeightBoost = 1.0 + 0.35 * log2(max(lodScale, 1.0));
+							float densityRatio   = max(targetBlades, 1.0) / float(MAX_BLADES_PER_PATCH);
+							float areaScale      = (lodScale * lodScale) / lodHeightBoost;
+							float widthBoost     = clamp(sqrt(areaScale / densityRatio), 1.0, 14.0);
+
+							vec3  worldPos       = vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y);
+							vec3  rawWind        = getLocalWind(worldPos, uTimeMs);
+							float windInf        = params.windMultiplier * max(bRHWW.w, 0.0);
+							float waveCrest      = 0.0;
+							vec3  rollingWind    = evaluateRollingWind(patchCenterWorld, rawWind, params.windTime, waveCrest) * windInf;
+
+							outPatch.relPatchPos        = vec3(patchCenterRel.x, terrainHeight - uCameraPosition.y, patchCenterRel.y);
+							outPatch.patchRadius        = patchRadius;
+							outPatch.groundNormal       = terrainNormal;
+							outPatch.targetBlades       = targetBlades;
+							outPatch.windVec            = rollingWind;
+							outPatch.patchSeed          = cellSeed;
+							outPatch.colorBottom        = vec4(clamp(bColorBottom.rgb + clumpTint * 0.5, 0.0, 1.0), bColorBottom.a);
+							outPatch.colorTop           = vec4(clamp(bColorTop.rgb + clumpTint, 0.0, 1.0), bColorTop.a);
+							outPatch.heightScale        = bHWDF.x * params.lengthMultiplier * max(clumpHVar, 0.35) * lodHeightBoost;
+							outPatch.widthScale         = bHWDF.y * params.widthMultiplier * max(clumpWVar, 0.45);
+							outPatch.coverageWidthBoost = widthBoost;
+							outPatch.rigidity           = clamp(params.rigidityMultiplier * max(bRHWW.x, 0.05), 0.0, 0.95);
+							outPatch.fade               = fade;
+							outPatch.clumpLeanYaw       = pcg_hash(cellSeed + 53u) * TAU;
+							outPatch.windCrest          = waveCrest * clamp(windInf, 0.0, 1.5);
+							visible                     = true;
+						}
+					}
+				}
 			}
 		}
 	}
 
-	barrier();
+	// Lock-free subgroup compaction into taskPayloadSharedEXT
+	uvec4 ballot       = subgroupBallot(visible);
+	uint  sgCount      = subgroupBallotBitCount(ballot);
+	uint  sgLaneOffset = subgroupBallotExclusiveBitCount(ballot);
 
-	if (threadID == 0) {
-		// 16 clumps per tile -- see foliage.mesh, which now gives each clump its own mesh
-		// workgroup/vertex budget instead of sharing one 128-vertex budget across a whole tile.
-		EmitMeshTasksEXT(min(tileCount, 32u) * 16u, 1, 1);
+	if (gl_NumSubgroups == 1u) {
+		if (visible) {
+			patches[sgLaneOffset] = outPatch;
+		}
+		if (threadID == 0u) {
+			EmitMeshTasksEXT(sgCount, 1u, 1u);
+		}
+	} else {
+		if (threadID == 0u) {
+			s_totalSurviving = 0u;
+		}
+		barrier();
+
+		if (subgroupElect()) {
+			s_subgroupOffsets[gl_SubgroupID] = atomicAdd(s_totalSurviving, sgCount);
+		}
+		barrier();
+
+		if (visible) {
+			patches[s_subgroupOffsets[gl_SubgroupID] + sgLaneOffset] = outPatch;
+		}
+		barrier();
+
+		if (threadID == 0u) {
+			EmitMeshTasksEXT(s_totalSurviving, 1u, 1u);
+		}
 	}
 }

@@ -367,15 +367,62 @@ float miePhase(float cosTheta) {
 	return (1.0 - g2) / (4.0 * PI * pow(max(1e-4, 1.0 + g2 - 2.0 * g * cosTheta), 1.5));
 }
 
+float getPlanetHorizonMu(float r) {
+	float rSafe = max(r, kEarthRadius);
+	return -sqrt(max(0.0, 1.0 - (kEarthRadius * kEarthRadius) / (rSafe * rSafe)));
+}
+
+void worldPosToPlanetRadiusMu(vec3 worldPos, vec3 sunDir, out float r_km, out float mu) {
+	vec3 earthCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
+	vec3 toPoint = worldPos - earthCenter;
+	float r_m = length(toPoint);
+	r_km = r_m * 0.001;
+	mu = dot(toPoint / max(r_m, 1e-4), sunDir);
+}
+
 vec2 transmittanceToUV(float r, float mu) {
-	float x_mu = mu * 0.5 + 0.5;
-	float x_r = (r - kEarthRadius) / kAtmosphereHeight;
-	return vec2(x_mu, x_r);
+	float rClamped = clamp(r, kEarthRadius, kTopRadius);
+	float H   = sqrt(max(0.0, kTopRadius * kTopRadius - kEarthRadius * kEarthRadius));
+	float rho = sqrt(max(0.0, rClamped * rClamped - kEarthRadius * kEarthRadius));
+
+	float discriminant = rClamped * rClamped * (mu * mu - 1.0) + kTopRadius * kTopRadius;
+	float d = max(0.0, -rClamped * mu + sqrt(max(0.0, discriminant)));
+
+	float dMin = kTopRadius - rClamped;
+	float dMax = rho + H;
+	float x_mu = (d - dMin) / max(dMax - dMin, 1e-5);
+	float x_r  = rho / max(H, 1e-5);
+
+	return clamp(vec2(x_mu, x_r), 0.0, 1.0);
 }
 
 void UVToTransmittance(vec2 uv, out float r, out float mu) {
-	mu = uv.x * 2.0 - 1.0;
-	r = kEarthRadius + uv.y * kAtmosphereHeight;
+	float x_mu = clamp(uv.x, 0.0, 1.0);
+	float x_r  = clamp(uv.y, 0.0, 1.0);
+
+	float H   = sqrt(max(0.0, kTopRadius * kTopRadius - kEarthRadius * kEarthRadius));
+	float rho = H * x_r;
+	r = sqrt(rho * rho + kEarthRadius * kEarthRadius);
+
+	float dMin = kTopRadius - r;
+	float dMax = rho + H;
+	float d    = dMin + x_mu * (dMax - dMin);
+
+	mu = (d <= 1e-5) ? 1.0 : clamp((H * H - rho * rho - d * d) / (2.0 * r * d), -1.0, 1.0);
+}
+
+vec3 sampleAtmosphereTransmittance(uint index, float r, float mu) {
+	if (index == 0u || index == 0xFFFFu || index == 0xFFFFFFFFu) {
+		return vec3(1.0);
+	}
+	float muHorizon = getPlanetHorizonMu(r);
+	const float kSolarAngularRadius = 0.00465;
+	float limbVisibility = smoothstep(muHorizon - kSolarAngularRadius, muHorizon + kSolarAngularRadius, mu);
+	if (limbVisibility <= 0.0) {
+		return vec3(0.0);
+	}
+	vec2 uv = transmittanceToUV(r, max(mu, muHorizon));
+	return SAMPLE_LINEAR(index, uv).rgb * limbVisibility;
 }
 
 // Inverts sky_view_lut.comp's own elevation/azimuth parameterization of its output texture.

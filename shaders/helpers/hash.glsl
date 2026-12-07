@@ -39,3 +39,34 @@ uint hashUint(uint x) {
 	x ^= x >> 16;
 	return x;
 }
+
+float hash(float f) {
+    uint x = floatBitsToUint(f);
+
+	x ^= x >> 16;
+	x *= 0x7feb352dU;
+	x ^= x >> 15;
+	x *= 0x846ca68bU;
+	x ^= x >> 16;
+
+    return float(x) / 4294967295.0;
+}
+
+vec3 hash(vec3 v3) {
+    uvec3 uv = floatBitsToUint(v3);
+    uvec3 res;
+    for (uint i = 0u; i < 3u; i++) {
+        res[i] = uv[i];
+    	res[i] ^= res[i] >> 16;
+    	res[i] *= 0x7feb352dU;
+    	res[i] ^= res[i] >> 15;
+    	res[i] *= 0x846ca68bU;
+    	res[i] ^= res[i] >> 16;
+    }
+    vec3 result;
+    for (uint i = 0u; i < 3u; i++) {
+        result[i] = float(res[i]^res[(i+1u)%3u])/ 4294967295.0;
+    }
+    return result;
+}
+

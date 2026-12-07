@@ -1,5 +1,6 @@
 #version 450
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_samplerless_texture_functions : require
 
 #include "bindless.glsl"
 #include "lighting.glsl"
@@ -10,6 +11,7 @@
 #include "helpers/ambient.glsl"
 #include "lygia/generative/psrdnoise.glsl"
 #include "common.glsl"
+#include "helpers/cloud_azimuth_guide.glsl"
 
 // Stage A of the tile-based temporal pipeline (see the "Tile-based temporal accumulation for
 // cloud raymarching" plan): converts the former cloud_render.frag fragment pass into a compute
@@ -29,6 +31,7 @@ layout(push_constant) uniform CloudRaymarchPushConstants {
 	uint  weatherBiomeIndex;
 	uint  cloudShadowIndex;
 	uint  volumeIndex; // sampled bindless index for CloudDetailVolume
+	uint  azimuthGuideIndex;
 	uint  colorStorageIdx;
 	uint  transmittanceStorageIdx;
 	uint  depthStorageIdx;
@@ -95,6 +98,31 @@ struct CloudMarchResult {
 	float totalWeight;
 };
 
+struct RayHorizProj {
+	uvec4 guideMask;
+	float rOrigin;     // Signed XZ distance from cellCenterXZ along horizDir at t = 0
+	float horizSpeed;  // length(worldRay.xz)
+	bool  hasGuide;
+};
+
+RayHorizProj initRayHorizProj(vec3 worldRay) {
+	RayHorizProj proj;
+	proj.horizSpeed = length(worldRay.xz);
+	if (proj.horizSpeed < 1e-5) {
+		// Near-zenith/nadir ray: stays inside camera's own cell (covered by bit 0)
+		proj.guideMask = uvec4(0u);
+		proj.rOrigin   = 0.0;
+		proj.hasGuide  = false;
+		return proj;
+	}
+	vec2 horizDir    = worldRay.xz / proj.horizSpeed;
+	vec2 cellCenter  = snapToWeatherCellCenter(uCameraPosition.xz, uint(textureSize(uTextures2D[nonuniformEXT(push.weatherBiomeIndex)], 0).x));
+	proj.rOrigin     = dot(uCameraPosition.xz - cellCenter, horizDir);
+	proj.guideMask   = fetchAzimuthGuideMask(push.azimuthGuideIndex, horizDir);
+	proj.hasGuide    = true;
+	return proj;
+}
+
 // lightningPulseColor: rgb = the selected strike's color, w = its flicker envelope;
 // lightningGlowWorldPos: that same strike's (flat) world position -- both picked once per pixel
 // in main() by the strike most visible along this ray (see there for why), not per raymarch
@@ -108,7 +136,8 @@ CloudMarchResult marchClouds(
 	vec3  sunRadiance,
 	vec4  lightningPulseColor,
 	vec3  lightningGlowWorldPos,
-	vec2  pixel
+	vec2  pixel,
+	RayHorizProj horizProj
 ) {
 	float baseStepSize = 50.0;
 	float t = t_start;
@@ -119,6 +148,24 @@ CloudMarchResult marchClouds(
 	vec3  cloudTransmittance = vec3(1.0);
 	vec3  lightEnergy = vec3(0.0);
 	float prevDensity = 0.0;
+
+	if (horizProj.hasGuide) {
+		int firstBit = findLSB128(horizProj.guideMask);
+		int lastBit  = findMSB128(horizProj.guideMask);
+		if (firstBit < 0 || lastBit < 0) {
+			return CloudMarchResult(vec3(0.0), vec3(1.0), 0.0, 0.0);
+		}
+		if (firstBit > 0) {
+			float tGuideIn = (bitToHorizDistMin(firstBit) - horizProj.rOrigin) / horizProj.horizSpeed;
+			t = max(t, tGuideIn);
+		}
+		float tGuideOut = (bitToHorizDistMax(lastBit) - horizProj.rOrigin) / horizProj.horizSpeed;
+		t_end = min(t_end, tGuideOut);
+		if (t >= t_end) {
+			return CloudMarchResult(vec3(0.0), vec3(1.0), 0.0, 0.0);
+		}
+	}
+
 	// Actual distance since the last sample whose density was folded into prevDensity -- NOT the
 	// same as "the step about to be taken" (nextStep). The bifurcated step-sizer below rewinds t
 	// by -cheapStep on cloud entry so the boundary gets resampled at fine resolution; without
@@ -164,7 +211,7 @@ CloudMarchResult marchClouds(
 		vec3 p_cloud = uCameraPosition.xyz + worldRay * t;
 		float distFromCam = t;
 
-		vec3 planetCenter = vec3(0.0, -FAKE_PLANET_RADIUS, 0.0);
+		vec3 planetCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
 		vec3 toPlanetCenter = p_cloud - planetCenter;
 		float r_world = length(toPlanetCenter);
 		vec3 surfaceDir = normalize(toPlanetCenter);
@@ -200,13 +247,14 @@ CloudMarchResult marchClouds(
 			// convention (atmosphere_lowres.comp/helpers/clouds.glsl), applied to this specific
 			// noise call rather than ported line-for-line -- boidish's own doCheap hooks around
 			// this exact warp are dead/commented out in its current source.
-			bool doCheap = false;//(t >= mix(t_start, t_end, 0.5)) || all(lessThan(cloudTransmittance, vec3(0.5)));
+			bool doCheap = (t >= mix(t_start, t_end, 0.5)) || all(lessThan(cloudTransmittance, vec3(0.5)));
 			vec3 curlOffset = vec3(0.0);
 			if (!doCheap) {
+			// if (true) {
 				mat3 grad;
-				cross_noise_fbm(advectedPos/(prevDensity+2500), 4, uTime*0.1, grad);
+				vec3 x = cross_noise_fbm(advectedPos/(prevDensity+2500), 4, 0.05*uTime, grad);
 				vec3 cross_curl = get_curl(grad);
-				curlOffset = 500.0*cross_curl;// * (smoothstep(0.0, 0.75, cloudHeightFrac));
+				curlOffset = 250*cross_curl * (smoothstep(0.0, 0.5, cloudHeightFrac));
 			}
 
 			float baseDensity = sampleCloudVolume(advectedPos+curlOffset, distFromCam, push.volumeIndex);
@@ -228,7 +276,23 @@ CloudMarchResult marchClouds(
 		if (!inCloud) {
 			prevDensity = density;
 			tPrev = t;
-			t += nextStep;
+			float advance = nextStep;
+			if (horizProj.hasGuide) {
+				float rCur = horizProj.rOrigin + horizProj.horizSpeed * t;
+				if (rCur >= 0.0) {
+					int curBit  = horizDistToBit(rCur);
+					int nextBit = nextSetBit128(horizProj.guideMask, curBit);
+					if (nextBit < 0) {
+						break; // Remainder of this azimuth is completely clear
+					}
+					if (nextBit > curBit) {
+						float tNextBucket = (bitToHorizDistMin(nextBit) - horizProj.rOrigin) / horizProj.horizSpeed;
+						advance = max(advance, tNextBucket - t);
+					}
+				}
+			}
+			t += advance;
+			tPrev = t; // Prevent trapezoidal integration across the skipped void interval
 			continue;
 		}
 
@@ -480,8 +544,11 @@ const ivec2 bayer_offsets[16] = ivec2[](
 			float resultWeightedDistSum = 0.0;
 			float resultTotalWeight = 0.0;
 
-			bool nearVisible = t_s1 < t_e1 && t_s1 < surfaceDistKM;
-			bool farVisible = t_s2 < t_e2 && t_s2 < surfaceDistKM;
+			RayHorizProj horizProj = initRayHorizProj(worldRay);
+			bool guideHasClouds = !horizProj.hasGuide || (findLSB128(horizProj.guideMask) >= 0);
+
+			bool nearVisible = guideHasClouds && (t_s1 < t_e1) && (t_s1 < surfaceDistKM);
+			bool farVisible  = guideHasClouds && (t_s2 < t_e2) && (t_s2 < surfaceDistKM);
 
 			if (nearVisible) {
 				CloudMarchResult near = marchClouds(
@@ -492,7 +559,8 @@ const ivec2 bayer_offsets[16] = ivec2[](
 					sunRadiance,
 					lightningPulseColor,
 					lightningGlowWorldPos,
-					vec2(pixel)
+					vec2(pixel),
+					horizProj
 				);
 				resultRgb += near.lightEnergy;
 				resultTransmittance *= near.transmittance;
@@ -509,7 +577,8 @@ const ivec2 bayer_offsets[16] = ivec2[](
 					sunRadiance,
 					lightningPulseColor,
 					lightningGlowWorldPos,
-					vec2(pixel)
+					vec2(pixel),
+					horizProj
 				);
 				float resultTransmittanceScalar =
 					(resultTransmittance.r + resultTransmittance.g + resultTransmittance.b) / 3.0;
