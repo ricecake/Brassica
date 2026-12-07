@@ -128,22 +128,59 @@ void main() {
 	float maxSpeed = 2.0;
 
 	if (p.type == 0u) { // Birds
-		maxSpeed = 8.0;
-		p.misc.x += dt * (12.0 + length(p.velocity.xyz) * 2.0); // Wing flap phase
+		maxSpeed = 26.0;
+		vec3 prevVel = p.velocity.xyz;
 
-		// Thermal uplift & meandering curl acceleration
-		p.velocity.xyz += cross_noise_fbm(p.position.xyz * 0.015, 3, 0.125 * uTime) * 4.0 * dt;
+		// 1. Coherent large-scale cross-noise swoops + subtle per-bird eddy for fake flocking
+		vec3 curlFlow = cross_noise_fbm(p.position.xyz * 0.008, 3, 0.125 * uTime);
+		vec3 eddy = cross_noise_fbm(p.position.xyz * 0.025 + vec3(float(idx & 7u) * 0.15), 2, 0.25 * uTime);
 
-		// Soft height band (4m to 20m above terrain/water)
-		float floorY = max(minAlt + 4.0, uPush.waterLevel + 4.0);
-		float ceilY = floorY + 16.0;
+		vec3 targetVel = curlFlow * 20.0 + eddy * 4.5;
+		// Maintain forward horizontal cruising momentum so birds sweep smoothly across the sky
+		float horizSpeed = length(targetVel.xz);
+		if (horizSpeed < 10.0) {
+			vec2 fallbackDir = length(p.velocity.xz) > 0.1 ? normalize(p.velocity.xz) : vec2(1.0, 0.0);
+			targetVel.xz = fallbackDir * 14.0 + targetVel.xz * 0.4;
+		}
+		p.velocity.xyz = mix(p.velocity.xyz, targetVel, 1.0 - exp(-1.6 * dt));
+
+		// 2. Higher altitude band (22m to 87m above terrain/water) with smooth thermal recovery
+		float floorY = max(minAlt + 22.0, uPush.waterLevel + 18.0);
+		float ceilY = floorY + 65.0;
 		if (p.position.y < floorY) {
-			p.velocity.y += (floorY - p.position.y) * 3.5 * dt;
+			p.velocity.y += (floorY - p.position.y) * 2.2 * dt;
 		} else if (p.position.y > ceilY) {
-			p.velocity.y -= (p.position.y - ceilY) * 2.0 * dt;
+			p.velocity.y -= (p.position.y - ceilY) * 0.85 * dt;
 		}
 
-		p.velocity.xyz *= exp(-0.95 * dt);
+		// 3. Velocity-coupled wing movement (fast deep strokes on climb/slow flight, tuck/glide on dives)
+		float speed = length(p.velocity.xyz);
+		float climbRate = p.velocity.y;
+		float climbEffort = clamp((climbRate + 1.0) * 0.22, 0.0, 1.4) + smoothstep(16.0, 8.0, speed) * 0.5;
+		float targetGlide = clamp(smoothstep(-1.5, -6.5, climbRate) + smoothstep(18.0, 25.0, speed) * 0.7, 0.0, 1.0);
+
+		float glide = mix(p.misc.w, targetGlide, 1.0 - exp(-5.0 * dt));
+		p.misc.w = glide;
+
+		float flapFreq = mix(13.0 + climbEffort * 11.0, 0.4, glide);
+		p.misc.x += dt * flapFreq;
+
+		float targetAmp = mix(clamp(0.45 + climbEffort * 0.35, 0.45, 1.0), 0.08, glide);
+		p.misc.y = mix(p.misc.y, targetAmp, 1.0 - exp(-6.0 * dt));
+
+		// Subtle vertical body heave on downstroke
+		p.position.y -= cos(p.misc.x) * p.misc.y * (1.0 - glide) * 0.4 * dt;
+
+		// 4. Bank (roll) angle derived from lateral turning acceleration
+		vec3 velDir = speed > 0.01 ? p.velocity.xyz / speed : vec3(0.0, 0.0, -1.0);
+		vec3 worldUp = vec3(0.0, 1.0, 0.0);
+		vec3 flatRight = cross(velDir, worldUp);
+		flatRight = length(flatRight) > 0.001 ? normalize(flatRight) : vec3(1.0, 0.0, 0.0);
+
+		vec3 accel = (p.velocity.xyz - prevVel) / max(dt, 0.0001);
+		float lateralAccel = dot(accel, flatRight);
+		float targetBank = clamp(lateralAccel * 0.065, -0.85, 0.85);
+		p.misc.z = mix(p.misc.z, targetBank, 1.0 - exp(-5.0 * dt));
 	} else if (p.type == 1u) { // Fish
 		maxSpeed = 3.0;
 		p.misc.x += dt * 10.0; // Tail wiggle phase

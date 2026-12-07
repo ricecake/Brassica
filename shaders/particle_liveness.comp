@@ -115,33 +115,35 @@ void main() {
 
 	uParticles[idx].type = pType;
 
-	vec3 toParticle = uParticles[idx].position.xyz - camPos;
+vec3 toParticle = uParticles[idx].position.xyz - camPos;
 	float distToCam = length(toParticle);
 
-	// Cull particles behind the camera once past near radius (matching boidish updateLifetime)
+	// Cull particles behind the camera once past near radius
 	vec2 flatFwd = normalize(length(camFwd.xz) > 0.001 ? camFwd.xz : vec2(0.0, -1.0));
-	float behindCullDist = (pType == 0u) ? 80.0 : 25.0;
+	float behindCullDist = (pType == 0u) ? 110.0 : 25.0;
+	float maxCullDist = (pType == 0u) ? 450.0 : 300.0;
 	bool behindCamera = (distToCam > behindCullDist) && (dot(toParticle.xz, flatFwd) < -0.5 * distToCam);
 
-	bool expired = uParticles[idx].lifetime <= 0.0 || distToCam > 300.0 || behindCamera;
+	bool expired = uParticles[idx].lifetime <= 0.0 || distToCam > maxCullDist || behindCamera;
 
 	if (expired) {
 		uint seed = idx * 747796405u + uFrameIndex * 2891336453u;
-		float totalLifetime = ((pType == 0u) ? 25.0 : 10.0) + hash1(seed + 7u) * 8.0;
+		float totalLifetime = ((pType == 0u) ? 35.0 : 10.0) + hash1(seed + 7u) * 12.0;
 		float skippedTime = hash1(seed + 11u) * totalLifetime;
 
 		uParticles[idx].maxLifetime = totalLifetime;
 		uParticles[idx].lifetime = totalLifetime - skippedTime;
 
-		// Area-uniform radial distance within particle.mesh's 220m..300m fade window
-		float minR = (pType == 0u) ? 20.0 : 8.0;
-		float maxR = (pType == 0u) ? 260.0 : 180.0;
+		// Area-uniform radial distance within mesh fade envelope
+		float minR = (pType == 0u) ? 35.0 : 8.0;
+		float maxR = (pType == 0u) ? 380.0 : 180.0;
 		float rDist = sqrt(minR * minR + hash1(seed + 13u) * (maxR * maxR - minR * minR));
 
-		// Cubic forward-biased horizontal angle (+-45 deg around camera XZ heading)
+		// Forward-biased horizontal cone (+-60 deg for birds, +-45 deg otherwise)
 		float uAngle = hash1(seed + 17u) * 2.0 - 1.0;
 		float shapedAngle = mix(uAngle, uAngle * uAngle * uAngle, 0.6);
-		float offsetAngle = shapedAngle * 0.78539816339;
+		float halfCone = (pType == 0u) ? 1.04719755 : 0.78539816;
+		float offsetAngle = shapedAngle * halfCone;
 
 		float c = cos(offsetAngle);
 		float s = sin(offsetAngle);
@@ -161,12 +163,13 @@ void main() {
 			terrainClipmapLevelFor(spawnPos.xz, uPush.terrainTextureDim, uPush.terrainNumLevels)
 		).r;
 
-		if (pType == 0u) { // Birds
-			spawnPos.y = max(terrainAlt + 6.0 + hash1(seed + 29u) * 10.0, uPush.waterLevel + 5.0);
-			vec3 flyDir = normalize(vec3(rotatedDir.x, 0.0, rotatedDir.y) + vec3(hash1(seed + 37u) - 0.5, 0.05, hash1(seed + 41u) - 0.5));
-			uParticles[idx].velocity = vec4(flyDir * (6.0 + hash1(seed + 43u) * 3.0), 0.0);
-			uParticles[idx].color = vec4(0.2, 0.22, 0.25, 1.0);
-			uParticles[idx].misc = vec4(hash1(seed + 47u) * 6.2831853, 0.0, 0.0, 0.0);
+		if (pType == 0u) { // Birds: higher altitude + faster initial cruise
+			spawnPos.y = max(terrainAlt + 25.0 + hash1(seed + 29u) * 45.0, uPush.waterLevel + 20.0);
+			vec3 flyDir = normalize(vec3(rotatedDir.x, 0.0, rotatedDir.y) + vec3(hash1(seed + 37u) - 0.5, 0.08, hash1(seed + 41u) - 0.5));
+			uParticles[idx].velocity = vec4(flyDir * (14.0 + hash1(seed + 43u) * 6.0), 0.0);
+			uParticles[idx].color = vec4(0.22, 0.24, 0.28, 1.0);
+			// misc: x = flap phase, y = flap amplitude, z = bank angle (rad), w = glide factor
+			uParticles[idx].misc = vec4(hash1(seed + 47u) * 6.2831853, 0.6, 0.0, 0.0);
 		} else if (pType == 1u) { // Fish
 			spawnPos.y = min(terrainAlt + 1.0 + hash1(seed + 29u) * 2.0, uPush.waterLevel - 1.5);
 			vec3 swimDir = normalize(vec3(hash1(seed + 37u) - 0.5, 0.0, hash1(seed + 41u) - 0.5));
