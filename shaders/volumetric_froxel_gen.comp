@@ -545,19 +545,10 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 
 			float heightDiff = max(0.0, worldPos.y - fogBase);
 
-			// float noiseCuttoff = 1.0 - smoothstep(10000, 40000, dist);
-			// float noise = 1.0;
-			// if (noiseCuttoff > 0.0) {
-				// noise = noiseCuttoff*dot_noise_fbm((worldPos)*mix(0.0005, 0.025, 1.0-smoothstep(500, 1000, dist)), 3, 0.25*uTime);
-				// noise = noiseCuttoff*dnoise((worldPos)*mix(0.0005, 0.025, 1.0-smoothstep(500, 1000, dist)), vec3(1,0,0), 0.25*uTime);
-			// }
-			// float density = baseDensity * densityMult * exp(-fogFalloff * heightDiff)  * clamp(0.5+0.5*(noise), 0.125, 0.850);
-			// density *= (1.0 - smoothstep(4500, 10000, uCameraPosition.y));
-
-float macroFogDensity = baseDensity * densityMult * exp(-fogFalloff * heightDiff);
-float density = macroFogDensity * evalFogSliceWave(
-    distNear, effectiveVoxelSizeZ, k1DotCam, k1DotView, k2DotCam, k2DotView, push.cameraPos.w
-);
+			float macroFogDensity = baseDensity * densityMult * exp(-fogFalloff * heightDiff);
+			float density = macroFogDensity * evalFogSliceWave(
+				distNear, effectiveVoxelSizeZ, k1DotCam, k1DotView, k2DotCam, k2DotView, push.cameraPos.w
+			);
 
 			// Atmospheric Rayleigh and Mie scattering coefficients
 			float heightM = max(0.0, worldPos.y);
@@ -626,92 +617,93 @@ float density = macroFogDensity * evalFogSliceWave(
 				emissivity     = mix(emissivity, 0.0, waterFactor);
 			}
 
-float shadowTerm = calculateVolumetricTerrainShadow(worldPos, push.sunDir.xyz, shadowMapIndex, gridTextureDim);
-
 			// --- 1. CLOUD SHADOW EVALUATION ---
+			float shadowTerm = 1.0;
 			vec4 cloudShadowData = vec4(0.0, 0.0, 0.0, 1.0);
 			float cloudTransmittance = 1.0;
 
-if (cloudShadowIndex > 0u && cloudShadowIndex != 0xFFFFu && push.sunDir.y > 0.001) {
-    cloudShadowData = sampleCloudShadow(cloudShadowIndex, worldPos, push.sunDir.xyz, push.cameraPos.xyz, 320000.0);
-    cloudTransmittance = pow(clamp(cloudShadowData.a, 0.0, 1.0), 1.8);
-    shadowTerm *= cloudTransmittance;
-}
+			if (cloudShadowIndex > 0u && cloudShadowIndex != 0xFFFFu && push.sunDir.y > 0.001) {
+				cloudShadowData = sampleCloudShadow(cloudShadowIndex, worldPos, push.sunDir.xyz, push.cameraPos.xyz, 320000.0, true);
+				cloudTransmittance = pow(clamp(cloudShadowData.a, 0.0, 1.0), 1.8);
+				shadowTerm *= cloudTransmittance;
+			}
+			else {
+				shadowTerm = calculateVolumetricTerrainShadow(worldPos, push.sunDir.xyz, shadowMapIndex, gridTextureDim);
+			}
 
-vec4 upSunWeather = vec4(0.0);
-float localSigmaBase = 0.125 * baseDensity * densityMult;
-shadowTerm *= evalFogSelfShadowTransmittance(
-    worldPos, sDir, localSigmaBase, fogFalloff, weatherSample, weatherBiomeIndex, worldExtent,
-    k1DotCam, k1DotView, k1DotSun, k2DotCam, k2DotView, k2DotSun, dist, push.cameraPos.w, upSunWeather
-);
+			vec4 upSunWeather = vec4(0.0);
+			float localSigmaBase = 0.125 * baseDensity * densityMult;
+			shadowTerm *= evalFogSelfShadowTransmittance(
+				worldPos, sDir, localSigmaBase, fogFalloff, weatherSample, weatherBiomeIndex, worldExtent,
+				k1DotCam, k1DotView, k1DotSun, k2DotCam, k2DotView, k2DotSun, dist, push.cameraPos.w, upSunWeather
+			);
 
 			// --- 2. DIRECT SUN SCATTERING --- (cosTheta hoisted above the cascade/z loop --
 			// viewRayDir/sunDir-only, invariant per thread)
-// --- 2. DIRECT SUN SCATTERING ---
-float miePhase = dualHenyeyGreenstein(cosTheta, effectiveG);
-float msPhase  = dualHenyeyGreenstein(cosTheta, effectiveG * 0.15);
-float msWeight = clamp(0.15 + 0.35 * weatherMoisture + 0.25 * rainFactor + 0.35 * snowFactor, 0.10, 0.75);
-float finalMiePhase = mix(miePhase, msPhase, msWeight);
+			// --- 2. DIRECT SUN SCATTERING ---
+			float miePhase = dualHenyeyGreenstein(cosTheta, effectiveG);
+			float msPhase  = dualHenyeyGreenstein(cosTheta, effectiveG * 0.15);
+			float msWeight = clamp(0.15 + 0.35 * weatherMoisture + 0.25 * rainFactor + 0.35 * snowFactor, 0.10, 0.75);
+			float finalMiePhase = mix(miePhase, msPhase, msWeight);
 
 
-float r_km = 600.0;
-vec3 planetCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
-vec3 toPlanetCenter = worldPos - planetCenter;
-float r_world = length(toPlanetCenter);
-vec3 surfaceDir = normalize(toPlanetCenter);
-float mu = dot(surfaceDir, push.sunDir.xyz);
-vec3 atmosphereTransmittance = getTransmittance(r_km, mu);
+			float r_km = 600.0;
+			vec3 planetCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
+			vec3 toPlanetCenter = worldPos - planetCenter;
+			float r_world = length(toPlanetCenter);
+			vec3 surfaceDir = normalize(toPlanetCenter);
+			float mu = dot(surfaceDir, push.sunDir.xyz);
+			vec3 atmosphereTransmittance = getTransmittance(r_km, mu);
 
-vec3 sunScat   = atmosphereTransmittance * push.sunColor.rgb * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
-// vec3 sunScat   = vec3(100,0,0) * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
-vec3 directSun = (totalScatCoeff * finalMiePhase) * sunScat;
+			vec3 sunScat   = atmosphereTransmittance * push.sunColor.rgb * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
+			// vec3 sunScat   = vec3(100,0,0) * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
+			vec3 directSun = (totalScatCoeff * finalMiePhase) * sunScat;
+
+						// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
+			// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
+			vec3 skyAmbient = vec3(0.20, 0.35, 0.55) * max(0.2, push.sunDir.y) + vec3(0.05, 0.08, 0.12);
+			if (skyViewIndex != 0xFFFFu && skyViewIndex != 0u) {
+				vec3 zenithSky  = sampleSkyView(skyViewIndex, vec3(0.0, 1.0, 0.0));
+				vec3 horizonSky = sampleSkyView(skyViewIndex, normalize(vec3(push.sunDir.x, 0.1, push.sunDir.z)));
+				skyAmbient = mix(zenithSky, horizonSky, 0.35);
+			}
+
+			// Blend local overhead weather with up-sun weather, faded out above the cloud deck
+			float belowCloudDeck = 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, CLOUD_LAYER_TOP, worldPos.y);
+			float effCoverage    = mix(weatherCoverage, upSunWeather.r, 0.5) * belowCloudDeck;
+			float effMoisture    = mix(weatherMoisture, upSunWeather.b, 0.5);
+
+			// Overcast cloud decks block clear-sky Rayleigh blue and shift dome light toward neutral grey-white
+			float overcastMask = smoothstep(0.25, 0.85, effCoverage);
+			float skyLuma      = dot(skyAmbient, vec3(0.2126, 0.7152, 0.0722));
+			vec3  overcastDome = vec3(skyLuma) * mix(0.85, 0.45, effMoisture);
+			skyAmbient         = mix(skyAmbient, overcastDome, overcastMask * 0.75);
+
+			// Macro weather optical depth floor prevents zero-powder dropouts outside cloudShadowIndex's window
+			float weatherMacroOD   = smoothstep(0.20, 0.95, effCoverage) * mix(1.2, 5.5, effMoisture);
+			float opticalDepth     = max(max(0.0, cloudShadowData.z), weatherMacroOD);
+
+			vec3  msTransmittance       = vec3(exp(-opticalDepth), exp(-opticalDepth * 0.25), exp(-opticalDepth * 0.05));
+			float diffusedTransmittance = dot(msTransmittance, vec3(0.15, 0.45, 0.40)) + 0.05;
+			float powder                = 1.0 - exp(-opticalDepth * 2.0);
+
+			// vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y);
+			// skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
+
+			// float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.2 + snowFactor * 1.8, 0.0, 2.0);
+			// skyAmbient *= ambientMSBoost;
+			// vec3 ambientScat = (fogScatCoeff + mieScat) * skyAmbient + (rayleighScat * length(skyAmbient));
+
 
 			// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
-// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
-vec3 skyAmbient = vec3(0.20, 0.35, 0.55) * max(0.2, push.sunDir.y) + vec3(0.05, 0.08, 0.12);
-if (skyViewIndex != 0xFFFFu && skyViewIndex != 0u) {
-    vec3 zenithSky  = sampleSkyView(skyViewIndex, vec3(0.0, 1.0, 0.0));
-    vec3 horizonSky = sampleSkyView(skyViewIndex, normalize(vec3(push.sunDir.x, 0.1, push.sunDir.z)));
-    skyAmbient = mix(zenithSky, horizonSky, 0.35);
-}
-
-// Blend local overhead weather with up-sun weather, faded out above the cloud deck
-float belowCloudDeck = 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, CLOUD_LAYER_TOP, worldPos.y);
-float effCoverage    = mix(weatherCoverage, upSunWeather.r, 0.5) * belowCloudDeck;
-float effMoisture    = mix(weatherMoisture, upSunWeather.b, 0.5);
-
-// Overcast cloud decks block clear-sky Rayleigh blue and shift dome light toward neutral grey-white
-float overcastMask = smoothstep(0.25, 0.85, effCoverage);
-float skyLuma      = dot(skyAmbient, vec3(0.2126, 0.7152, 0.0722));
-vec3  overcastDome = vec3(skyLuma) * mix(0.85, 0.45, effMoisture);
-skyAmbient         = mix(skyAmbient, overcastDome, overcastMask * 0.75);
-
-// Macro weather optical depth floor prevents zero-powder dropouts outside cloudShadowIndex's window
-float weatherMacroOD   = smoothstep(0.20, 0.95, effCoverage) * mix(1.2, 5.5, effMoisture);
-float opticalDepth     = max(max(0.0, cloudShadowData.z), weatherMacroOD);
-
-vec3  msTransmittance       = vec3(exp(-opticalDepth), exp(-opticalDepth * 0.25), exp(-opticalDepth * 0.05));
-float diffusedTransmittance = dot(msTransmittance, vec3(0.15, 0.45, 0.40)) + 0.05;
-float powder                = 1.0 - exp(-opticalDepth * 2.0);
-
-// vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y);
-// skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
-
-// float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.2 + snowFactor * 1.8, 0.0, 2.0);
-// skyAmbient *= ambientMSBoost;
-// vec3 ambientScat = (fogScatCoeff + mieScat) * skyAmbient + (rayleighScat * length(skyAmbient));
-
-
-// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
-// Attenuate injected cloud tint by cloud shadow transmittance and omit ambientMSBoost
-// so diffuse sky scatter cannot exceed dome radiance over long sightlines
-vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y) * mix(0.25, 1.0, cloudTransmittance);
-skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
-// vec3 ambientScat = (fogScatCoeff + mieScat + rayleighScat) * skyAmbient;
-float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.1 + snowFactor * 1.3, 0.0, 1.50);
-skyAmbient *= ambientMSBoost;
-vec3 ambientScat = (fogScatCoeff + mieScat) * skyAmbient + (rayleighScat * length(skyAmbient));
-
+			// Attenuate injected cloud tint by cloud shadow transmittance and omit ambientMSBoost
+			// so diffuse sky scatter cannot exceed dome radiance over long sightlines
+			vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y) * mix(0.25, 1.0, cloudTransmittance);
+			skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
+			// vec3 ambientScat = (fogScatCoeff + mieScat + rayleighScat) * skyAmbient;
+			float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.1 + snowFactor * 1.3, 0.0, 1.50);
+			skyAmbient *= ambientMSBoost;
+			vec3 ambientScat = (fogScatCoeff + mieScat) * skyAmbient + (rayleighScat * length(skyAmbient));
 
 			// --- 4. UPWELLING GROUND BOUNCE ---
 			// Sun hits the terrain and bounces back UP into the fog.
