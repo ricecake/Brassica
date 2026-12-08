@@ -20,194 +20,80 @@ layout(push_constant) uniform VolumetricFroxelGenPushConstants {
 	vec4  sunDir;      // xyz = sun direction, w = sun intensity
 	vec4  sunColor;    // rgb = sun color/radiance, w = phase anisotropy g
 	uvec4 indices0;    // x = scat0|scat1, y = scat2|ext0, z = ext1|ext2, w = numTerrainLevels|skyView
-	// x = clipmap|minMax, y = cloudShadow|weatherBiome, z = shadowMap|gridTextureDim,
-	// w = cpuLightsIndex|gpuLightsIndex (previously fully unused -- had held a bit-cast float
-	// mieHumidityBoost; that and fogParams's density/falloff/base now come from
-	// u_mieHumidityBoost/u_fogDensity/u_fogHeightFalloff/u_fogBaseHeight on the shared
-	// AtmosphereUBO, atmosphere/common.glsl).
-	uvec4 indices1;
-	// x = hizIndex (bindless sampled index for HiZTexture, S3's early-occlusion skip); y/z/w
-	// reserved, unpacked here instead of indices0/1 since those are already fully packed.
-	uvec4 indices2;
+	uvec4 indices1;    // x = clipmap|minMax, y = cloudShadow|weatherBiome, z = shadowMap|gridTextureDim, w = cpuLights|gpuLights
+	uvec4 indices2;    // x = hizIndex|transmittanceLUTIndex, y = multiScatteringLUTIndex|reserved, z/w = reserved
 } push;
 
-
-const int NUM_FOG_PAIRS = 3;
+const int   NUM_FOG_PAIRS = 3;
+const float kInvKmToM     = 0.001;
+const float kInvFourPi    = 1.0 / (4.0 * PI);
+const float kInvPi        = 1.0 / PI;
+const float kExpAlpha     = 3.5;
 
 // Orthogonal wave pairs rotated by golden-angle azimuth increments (137.5 deg)
 // so no two normals align mod 180 deg and each basis element forms 3D puffs rather than lines.
 const vec3 FOG_WAVE_K1[NUM_FOG_PAIRS] = vec3[](
-    vec3( 0.00241,  0.00063,  0.00074), // ~1.2 km puffs (az 17 deg)
-    vec3(-0.00511, -0.00228,  0.00244), // ~520 m puffs  (az 154.5 deg)
-    vec3( 0.00483,  0.00600, -0.01195)  // ~220 m puffs  (az 292 deg)
+	vec3( 0.00241,  0.00063,  0.00074), // ~1.2 km puffs (az 17 deg)
+	vec3(-0.00511, -0.00228,  0.00244), // ~520 m puffs  (az 154.5 deg)
+	vec3( 0.00483,  0.00600, -0.01195)  // ~220 m puffs  (az 292 deg)
 );
 const vec3 FOG_WAVE_K2[NUM_FOG_PAIRS] = vec3[](
-    vec3(-0.00081, -0.00090,  0.00264), // orthogonal to K1[0] (az 107 deg)
-    vec3(-0.00273,  0.00218, -0.00572), // orthogonal to K1[1] (az 244.5 deg)
-    vec3( 0.01312, -0.00630,  0.00530)  // orthogonal to K1[2] (az 22 deg)
+	vec3(-0.00081, -0.00090,  0.00264), // orthogonal to K1[0] (az 107 deg)
+	vec3(-0.00273,  0.00218, -0.00572), // orthogonal to K1[1] (az 244.5 deg)
+	vec3( 0.01312, -0.00630,  0.00530)  // orthogonal to K1[2] (az 22 deg)
 );
 const float FOG_PAIR_AMP[NUM_FOG_PAIRS]    = float[](0.45, 0.35, 0.20);
 const float FOG_PAIR_SPEED1[NUM_FOG_PAIRS] = float[]( 0.09, -0.17,  0.29);
 const float FOG_PAIR_SPEED2[NUM_FOG_PAIRS] = float[](-0.11,  0.21, -0.33);
 
-float fogSinc(float x) {
-    if (abs(x) < 1e-3) {
-        float x2 = x * x;
-        return 1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0));
-    }
-    return sin(x) / x;
-}
+struct FroxelIndices {
+	uint scat[3];
+	uint ext[3];
+	uint numTerrainLevels;
+	uint skyView;
+	uint minMax;
+	uint cloudShadow;
+	uint weatherBiome;
+	uint shadowMap;
+	uint gridTextureDim;
+	uint cpuLights;
+	uint gpuLights;
+	uint hiz;
+	uint transmittanceLUT;
+	uint multiScatteringLUT;
+};
 
-// Closed-form average of 4 * cos^2(c1 + w1*s) * cos^2(c2 + w2*s) over s in [0, d]
-float evalPairSliceMean(float c1, float w1, float c2, float w2, float d) {
-    float cPlus  = c1 + c2;
-    float wPlus  = w1 + w2;
-    float cMinus = c1 - c2;
-    float wMinus = w1 - w2;
+struct FogWaveProjections {
+	float k1DotCam[NUM_FOG_PAIRS];
+	float k1DotView[NUM_FOG_PAIRS];
+	float k1DotSun[NUM_FOG_PAIRS];
+	float k2DotCam[NUM_FOG_PAIRS];
+	float k2DotView[NUM_FOG_PAIRS];
+	float k2DotSun[NUM_FOG_PAIRS];
+};
 
-    float t1     = cos(2.0 * c1     + w1     * d) * fogSinc(w1     * d);
-    float t2     = cos(2.0 * c2     + w2     * d) * fogSinc(w2     * d);
-    float tPlus  = cos(2.0 * cPlus  + wPlus  * d) * fogSinc(wPlus  * d);
-    float tMinus = cos(2.0 * cMinus + wMinus * d) * fogSinc(wMinus * d);
+struct WeatherFogState {
+	vec4  sampleRaw;
+	float coverage;
+	float moisture;
+	float precipFactor;
+	float snowFraction;
+	float rainFactor;
+	float snowFactor;
+	float sigmaBase;
+	float falloff;
+	float density;
+};
 
-    return 1.0 + t1 + t2 + 0.5 * (tPlus + tMinus);
-}
-
-// Closed-form Laplace integral: beta * int_0^inf exp(-beta*s) * 4*cos^2(c1+w1*s)*cos^2(c2+w2*s) ds
-float evalPairExpMean(float c1, float w1, float c2, float w2, float beta) {
-    float b2 = beta * beta;
-
-    float twoC1 = 2.0 * c1;
-    float m1    = (b2 * cos(twoC1) - 2.0 * w1 * beta * sin(twoC1)) / (b2 + 4.0 * w1 * w1);
-
-    float twoC2 = 2.0 * c2;
-    float m2    = (b2 * cos(twoC2) - 2.0 * w2 * beta * sin(twoC2)) / (b2 + 4.0 * w2 * w2);
-
-    float cPlus = 2.0 * (c1 + c2);
-    float wPlus = w1 + w2;
-    float mPlus = (b2 * cos(cPlus) - 2.0 * wPlus * beta * sin(cPlus)) / (b2 + 4.0 * wPlus * wPlus);
-
-    float cMinus = 2.0 * (c1 - c2);
-    float wMinus = w1 - w2;
-    float mMinus = (b2 * cos(cMinus) - 2.0 * wMinus * beta * sin(cMinus)) / (b2 + 4.0 * wMinus * wMinus);
-
-    return 1.0 + m1 + m2 + 0.5 * (mPlus + mMinus);
-}
-
-// 1. Exact slice-averaged cellular puff modulation over [distNear, distNear + sliceLen] (mean = 1.0)
-float evalFogSliceWave(
-    float distNear,
-    float sliceLen,
-    float k1DotCam[NUM_FOG_PAIRS],
-    float k1DotView[NUM_FOG_PAIRS],
-    float k2DotCam[NUM_FOG_PAIRS],
-    float k2DotView[NUM_FOG_PAIRS],
-    float time
-) {
-    float waveSum = 0.0;
-    for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
-        float c1 = mod(k1DotCam[i] + k1DotView[i] * distNear + time * FOG_PAIR_SPEED1[i], PI);
-        float c2 = mod(k2DotCam[i] + k2DotView[i] * distNear + time * FOG_PAIR_SPEED2[i], PI);
-        waveSum += FOG_PAIR_AMP[i] * evalPairSliceMean(c1, k1DotView[i], c2, k2DotView[i], sliceLen);
-    }
-    return 0.35 + 0.65 * waveSum;
-}
-
-void evalWeatherFogParams(
-    vec4  weatherSample,
-    float worldY,
-    out float outSigmaBase,
-    out float outFogFalloff
-) {
-    float weatherCoverage = weatherSample.r;
-    float weatherType     = weatherSample.g;
-    float weatherMoisture = weatherSample.b;
-
-    float precipFactor = smoothstep(0.35, 0.9, weatherMoisture) * smoothstep(0.2, 0.6, weatherCoverage);
-    precipFactor *= 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, CLOUD_LAYER_TOP, worldY);
-
-    float altitudeLapse = (max(0.0, worldY) / 5000.0) * 0.25;
-    float effectiveTemp = clamp(weatherType - altitudeLapse, 0.0, 1.0);
-    float snowFraction  = 1.0 - smoothstep(0.20, 0.35, effectiveTemp);
-
-    outFogFalloff = u_fogHeightFalloff * mix(
-        1.0, 0.8, clamp(weatherMoisture * 0.6 + weatherCoverage * 0.4, precipFactor, 1.0)
-    );
-
-    float baseDensity = u_fogDensity * (0.125 + 0.125 * weatherMoisture + 0.8 * weatherCoverage);
-    float densityMult = mix(1.0, mix(2.5, 3.2, snowFraction), precipFactor);
-
-    outSigmaBase = 0.125 * baseDensity * densityMult;
-}
-
-// 2. Closed-form optical depth along sun ray matching (0.35 + 0.65 * waveField)
-float evalFogSelfShadowTransmittance(
-    vec3  worldPos,
-    vec3  sDir,
-    float localSigmaBase,
-    float localFogFalloff,
-    vec4  localWeatherSample,
-    uint  weatherBiomeIndex,
-    float worldExtent,
-    float k1DotCam[NUM_FOG_PAIRS],
-    float k1DotView[NUM_FOG_PAIRS],
-    float k1DotSun[NUM_FOG_PAIRS],
-    float k2DotCam[NUM_FOG_PAIRS],
-    float k2DotView[NUM_FOG_PAIRS],
-    float k2DotSun[NUM_FOG_PAIRS],
-    float dist,
-    float time,
-    out vec4 outUpSunWeather
-) {
-    outUpSunWeather = localWeatherSample;
-    if (sDir.y <= 0.001) return 1.0;
-
-    float raySunY = max(sDir.y, 0.05);
-    float fogBase = u_fogBaseHeight;
-    float dSlab   = max(0.0, fogBase - worldPos.y) / raySunY;
-    float beta    = max(localFogFalloff * raySunY, 1e-5);
-    float invBeta = 1.0 / beta;
-
-    float sEff = (0.5 * dSlab * dSlab + invBeta * (dSlab + invBeta)) / (dSlab + invBeta);
-    float sTap = min(2.0 * sEff, 50000.0);
-
-    float upSunSigmaBase = localSigmaBase;
-    if (weatherBiomeIndex > 0u && weatherBiomeIndex != 0xFFFFu) {
-        vec3 upSunPos   = worldPos + sDir * sTap;
-        vec2 upSunUV    = fract((upSunPos.xz / worldExtent) + 0.5);
-        outUpSunWeather = SAMPLE_LINEAR(weatherBiomeIndex, upSunUV);
-        float unusedFalloff;
-        evalWeatherFogParams(outUpSunWeather, upSunPos.y, upSunSigmaBase, unusedFalloff);
-    }
-
-    float effSigmaBase = 0.5 * (localSigmaBase + upSunSigmaBase);
-    if (effSigmaBase <= 1e-6) return 1.0;
-
-    float yStart = max(worldPos.y, fogBase);
-    float sigma0 = effSigmaBase * exp(-localFogFalloff * (yStart - fogBase));
-
-    float tauSlabWave = 0.0;
-    float tauExpWave  = 0.0;
-
-    for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
-        float c1 = mod(k1DotCam[i] + k1DotView[i] * dist + time * FOG_PAIR_SPEED1[i], PI);
-        float c2 = mod(k2DotCam[i] + k2DotView[i] * dist + time * FOG_PAIR_SPEED2[i], PI);
-        float w1 = k1DotSun[i];
-        float w2 = k2DotSun[i];
-
-        if (dSlab > 0.0) {
-            tauSlabWave += FOG_PAIR_AMP[i] * evalPairSliceMean(c1, w1, c2, w2, dSlab);
-            c1 = mod(c1 + w1 * dSlab, PI);
-            c2 = mod(c2 + w2 * dSlab, PI);
-        }
-
-        tauExpWave += FOG_PAIR_AMP[i] * evalPairExpMean(c1, w1, c2, w2, beta);
-    }
-
-    float tauSlab = effSigmaBase * dSlab * (0.35 + 0.65 * tauSlabWave);
-    float tauExp  = (sigma0 * invBeta)   * (0.35 + 0.65 * tauExpWave);
-    return exp(-(tauSlab + tauExp));
-}
+struct MediumSample {
+	vec3  scatRayleigh;
+	vec3  scatMieAndFog;
+	vec3  extinction;
+	float emissivity;
+	float effectiveG;
+	float waterSunAttenuation;
+	float waterBlend;
+};
 
 uint unpackLow16(uint val) {
 	return val & 0xFFFFu;
@@ -217,57 +103,453 @@ uint unpackHigh16(uint val) {
 	return (val >> 16u) & 0xFFFFu;
 }
 
-float dualHenyeyGreenstein(float cosTheta, float g) {
-	float g1 = g;
-	float g2 = -0.3;
-	float alpha = 0.7;
-
-	float hg1 = (1.0 - g1 * g1) / (4.0 * PI * max(0.0001, pow(1.0 + g1 * g1 - 2.0 * g1 * cosTheta, 1.5)));
-	float hg2 = (1.0 - g2 * g2) / (4.0 * PI * max(0.0001, pow(1.0 + g2 * g2 - 2.0 * g2 * cosTheta, 1.5)));
-
-	return mix(hg2, hg1, alpha);
+bool isValidBindlessIndex(uint idx) {
+	return idx > 0u && idx != 0xFFFFu && idx != 0xFFFFFFFFu;
 }
 
-// Maps normalized slice coordinate [0..1] to ray distance exponentially
+FroxelIndices unpackFroxelIndices() {
+	FroxelIndices idx;
+	idx.scat[0]            = unpackLow16(push.indices0.x);
+	idx.scat[1]            = unpackHigh16(push.indices0.x);
+	idx.scat[2]            = unpackLow16(push.indices0.y);
+	idx.ext[0]             = unpackHigh16(push.indices0.y);
+	idx.ext[1]             = unpackLow16(push.indices0.z);
+	idx.ext[2]             = unpackHigh16(push.indices0.z);
+	idx.numTerrainLevels   = unpackLow16(push.indices0.w);
+	idx.skyView            = unpackHigh16(push.indices0.w);
+	idx.minMax             = unpackHigh16(push.indices1.x);
+	idx.cloudShadow        = unpackLow16(push.indices1.y);
+	idx.weatherBiome       = unpackHigh16(push.indices1.y);
+	idx.shadowMap          = unpackLow16(push.indices1.z);
+	idx.gridTextureDim     = unpackHigh16(push.indices1.z);
+	idx.cpuLights          = unpackLow16(push.indices1.w);
+	idx.gpuLights          = unpackHigh16(push.indices1.w);
+	idx.hiz                = unpackLow16(push.indices2.x);
+	idx.transmittanceLUT   = unpackHigh16(push.indices2.x);
+	idx.multiScatteringLUT = unpackLow16(push.indices2.y);
+	return idx;
+}
+
+// --- Cellular Fog Wave & Weather Helpers ---
+
+float fogSinc(float x) {
+	if (abs(x) < 1e-3) {
+		float x2 = x * x;
+		return 1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0));
+	}
+	return sin(x) / x;
+}
+
+// Closed-form average of 4 * cos^2(c1 + w1*s) * cos^2(c2 + w2*s) over s in [0, d]
+float evalPairSliceMean(float c1, float w1, float c2, float w2, float d) {
+	float cPlus  = c1 + c2;
+	float wPlus  = w1 + w2;
+	float cMinus = c1 - c2;
+	float wMinus = w1 - w2;
+
+	float t1     = cos(2.0 * c1     + w1     * d) * fogSinc(w1     * d);
+	float t2     = cos(2.0 * c2     + w2     * d) * fogSinc(w2     * d);
+	float tPlus  = cos(2.0 * cPlus  + wPlus  * d) * fogSinc(wPlus  * d);
+	float tMinus = cos(2.0 * cMinus + wMinus * d) * fogSinc(wMinus * d);
+
+	return 1.0 + t1 + t2 + 0.5 * (tPlus + tMinus);
+}
+
+// Closed-form Laplace integral: beta * int_0^inf exp(-beta*s) * 4*cos^2(c1+w1*s)*cos^2(c2+w2*s) ds
+float evalPairExpMean(float c1, float w1, float c2, float w2, float beta) {
+	float b2 = beta * beta;
+
+	float twoC1 = 2.0 * c1;
+	float m1    = (b2 * cos(twoC1) - 2.0 * w1 * beta * sin(twoC1)) / (b2 + 4.0 * w1 * w1);
+
+	float twoC2 = 2.0 * c2;
+	float m2    = (b2 * cos(twoC2) - 2.0 * w2 * beta * sin(twoC2)) / (b2 + 4.0 * w2 * w2);
+
+	float cPlus = 2.0 * (c1 + c2);
+	float wPlus = w1 + w2;
+	float mPlus = (b2 * cos(cPlus) - 2.0 * wPlus * beta * sin(cPlus)) / (b2 + 4.0 * wPlus * wPlus);
+
+	float cMinus = 2.0 * (c1 - c2);
+	float wMinus = w1 - w2;
+	float mMinus = (b2 * cos(cMinus) - 2.0 * wMinus * beta * sin(cMinus)) / (b2 + 4.0 * wMinus * wMinus);
+
+	return 1.0 + m1 + m2 + 0.5 * (mPlus + mMinus);
+}
+
+FogWaveProjections initFogWaveProjections(vec3 camPos, vec3 viewRayDir, vec3 sunDir) {
+	FogWaveProjections proj;
+	for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
+		proj.k1DotCam[i]  = dot(FOG_WAVE_K1[i], camPos);
+		proj.k1DotView[i] = dot(FOG_WAVE_K1[i], viewRayDir);
+		proj.k1DotSun[i]  = dot(FOG_WAVE_K1[i], sunDir);
+		proj.k2DotCam[i]  = dot(FOG_WAVE_K2[i], camPos);
+		proj.k2DotView[i] = dot(FOG_WAVE_K2[i], viewRayDir);
+		proj.k2DotSun[i]  = dot(FOG_WAVE_K2[i], sunDir);
+	}
+	return proj;
+}
+
+// Exact slice-averaged cellular puff modulation over [distNear, distNear + sliceLen] (mean = 1.0)
+float evalFogSliceWave(float distNear, float sliceLen, FogWaveProjections proj, float time) {
+	float waveSum = 0.0;
+	for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
+		float c1 = mod(proj.k1DotCam[i] + proj.k1DotView[i] * distNear + time * FOG_PAIR_SPEED1[i], PI);
+		float c2 = mod(proj.k2DotCam[i] + proj.k2DotView[i] * distNear + time * FOG_PAIR_SPEED2[i], PI);
+		waveSum += FOG_PAIR_AMP[i] * evalPairSliceMean(c1, proj.k1DotView[i], c2, proj.k2DotView[i], sliceLen);
+	}
+	return 0.35 + 0.65 * waveSum;
+}
+
+// Unified weather-fog parameterization shared between voxel density and sun self-shadowing
+WeatherFogState evalWeatherFogState(vec4 weatherSample, float worldY) {
+	WeatherFogState w;
+	w.sampleRaw = weatherSample;
+	w.coverage  = weatherSample.r;
+	float weatherType = weatherSample.g;
+	w.moisture  = weatherSample.b;
+
+	w.precipFactor = smoothstep(0.45, 0.85, w.moisture) * smoothstep(0.55, 0.90, w.coverage);
+	w.precipFactor *= 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, CLOUD_LAYER_TOP, worldY);
+
+	float altitudeLapse = (max(0.0, worldY) / 5000.0) * 0.25;
+	float effectiveTemp = clamp(weatherType - altitudeLapse, 0.0, 1.0);
+
+	w.snowFraction = 1.0 - smoothstep(0.20, 0.35, effectiveTemp);
+	w.rainFactor   = w.precipFactor * (1.0 - w.snowFraction);
+	w.snowFactor   = w.precipFactor * w.snowFraction;
+
+	w.falloff = u_fogHeightFalloff * mix(
+		1.0, 0.8, clamp(w.moisture * 0.6 + w.coverage * 0.3, w.precipFactor, 1.0)
+	);
+
+	float baseDensity = u_fogDensity * (0.125 + 0.125 * w.moisture + 0.25 * w.coverage);
+	float densityMult = mix(1.0, mix(2.5, 3.2, w.snowFraction), w.precipFactor);
+
+	w.sigmaBase = 0.125 * baseDensity * densityMult;
+	float heightDiff = max(0.0, worldY - u_fogBaseHeight);
+	w.density = w.sigmaBase * exp(-w.falloff * heightDiff);
+	return w;
+}
+
+// Closed-form optical depth along sun ray matching (0.35 + 0.65 * waveField)
+float evalFogSelfShadowTransmittance(
+	vec3               worldPos,
+	vec3               sDir,
+	WeatherFogState    localFog,
+	uint               weatherBiomeIndex,
+	float              worldExtent,
+	FogWaveProjections proj,
+	float              dist,
+	float              time,
+	out vec4           outUpSunWeather
+) {
+	outUpSunWeather = localFog.sampleRaw;
+	if (sDir.y <= 0.001) return 1.0;
+
+	float raySunY = max(sDir.y, 0.05);
+	float fogBase = u_fogBaseHeight;
+	float dSlab   = max(0.0, fogBase - worldPos.y) / raySunY;
+	float beta    = max(localFog.falloff * raySunY, 1e-5);
+	float invBeta = 1.0 / beta;
+
+	float sEff = (0.5 * dSlab * dSlab + invBeta * (dSlab + invBeta)) / (dSlab + invBeta);
+	float sTap = min(2.0 * sEff, 50000.0);
+
+	float upSunSigmaBase = localFog.sigmaBase;
+	if (isValidBindlessIndex(weatherBiomeIndex)) {
+		vec3 upSunPos   = worldPos + sDir * sTap;
+		vec2 upSunUV    = fract((upSunPos.xz / worldExtent) + 0.5);
+		outUpSunWeather = SAMPLE_LINEAR(weatherBiomeIndex, upSunUV);
+		upSunSigmaBase  = evalWeatherFogState(outUpSunWeather, upSunPos.y).sigmaBase;
+	}
+
+	float effSigmaBase = 0.5 * (localFog.sigmaBase + upSunSigmaBase);
+	if (effSigmaBase <= 1e-6) return 1.0;
+
+	float yStart = max(worldPos.y, fogBase);
+	float sigma0 = effSigmaBase * exp(-localFog.falloff * (yStart - fogBase));
+
+	float tauSlabWave = 0.0;
+	float tauExpWave  = 0.0;
+
+	for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
+		float c1 = mod(proj.k1DotCam[i] + proj.k1DotView[i] * dist + time * FOG_PAIR_SPEED1[i], PI);
+		float c2 = mod(proj.k2DotCam[i] + proj.k2DotView[i] * dist + time * FOG_PAIR_SPEED2[i], PI);
+		float w1 = proj.k1DotSun[i];
+		float w2 = proj.k2DotSun[i];
+
+		if (dSlab > 0.0) {
+			tauSlabWave += FOG_PAIR_AMP[i] * evalPairSliceMean(c1, w1, c2, w2, dSlab);
+			c1 = mod(c1 + w1 * dSlab, PI);
+			c2 = mod(c2 + w2 * dSlab, PI);
+		}
+
+		tauExpWave += FOG_PAIR_AMP[i] * evalPairExpMean(c1, w1, c2, w2, beta);
+	}
+
+	float tauSlab = effSigmaBase * dSlab * (0.35 + 0.65 * tauSlabWave);
+	float tauExp  = (sigma0 * invBeta)   * (0.35 + 0.65 * tauExpWave);
+	return exp(-(tauSlab + tauExp));
+}
+
+// --- Frustum & Terrain Occlusion Helpers ---
+
 float froxelNormToDist(float zNorm, float maxDist, float alpha) {
 	return maxDist * (exp(alpha * zNorm) - 1.0) / (exp(alpha) - 1.0);
 }
 
 float froxelDistToNorm(float dist, float maxDist, float alpha) {
-    float normDist = clamp(dist / maxDist, 0.0, 1.0);
-    return log(1.0 + normDist * (exp(alpha) - 1.0)) / alpha;
+	float normDist = clamp(dist / maxDist, 0.0, 1.0);
+	return log(1.0 + normDist * (exp(alpha) - 1.0)) / alpha;
 }
 
-float calculateVolumetricTerrainShadow(vec3 worldPos, vec3 lightDir, uint shadowMapIndex, uint gridDim) {
-	if (shadowMapIndex == 0xFFFFu || shadowMapIndex == 0u) return 1.0;
-
-	float softVal = evaluateTerrainShadowFromMap(shadowMapIndex, worldPos, lightDir, gridDim);
-	return mix(0.15, 1.0, softVal);
-}
-
-// Ray direction through one CORNER of a froxel column's frustum slice (cornerX/cornerY in
-// [0..128]/[0..96], the edges of the 128x96 column grid -- not a column's own center the way
-// viewRayDir below is). Same projection formula as viewRayDir, just evaluated without the
-// center's +0.5 offset.
 vec3 froxelCornerRayDir(uint cornerX, uint cornerY, vec3 camRight, vec3 camUp, float tanHalfFov, float aspect, vec3 camForward) {
 	float ndcX = (float(cornerX) / 128.0) * 2.0 - 1.0;
 	float ndcY = 1.0 - (float(cornerY) / 96.0) * 2.0;
 	return normalize(ndcX * aspect * tanHalfFov * camRight + ndcY * tanHalfFov * camUp + camForward);
 }
 
-// isDirectionOccludedByTerrain's cell/layer DDA steps horizontally (XZ) -- for a near-vertical
-// ray (small dir.xz), that DDA's own per-axis "exit" math degenerates toward "never exits this
-// cell/layer," collapsing the whole trace into one giant step whose gMin ends up ~= the ray's
-// own origin height, compared against the origin's immediate local terrain cell -- a false HIT
-// is then plausible from ordinary nearby terrain roughness alone, even with open sky directly
-// ahead. Confirmed via real-hardware report: isolated "pillars" (single froxel columns) reading
-// fully occluded while looking up near the ground, worse the steeper the look angle. Skipping
-// the trace once a ray is steep enough is always safe (same "prefer under-culling over a false-
-// black artifact" rule the 4-corner conservatism above already follows) -- terrain overhangs
-// directly above the camera aren't a case this fog-occlusion feature needs to get right.
-// Phase-weighted scattering contribution of one local (point/spot/emissive/flash) light at a
-// froxel sample -- shared by all 4 cluster-bucket loops in main() below so the
-// calculateLightContribution + phase-function pairing can't drift between them.
+float computeColumnOpaqueDistance(
+	uvec2 xy,
+	vec3  camRight,
+	vec3  camUp,
+	float tanHalfFov,
+	float aspect,
+	vec3  camForward,
+	uint  minMaxIndex,
+	uint  gridTextureDim,
+	uint  numTerrainLevels,
+	float maxRange
+) {
+	TerrainOcclusionContext terrainOccCtx =
+		makeTerrainOcclusionContext(minMaxIndex, gridTextureDim, numTerrainLevels, 0.0);
+
+	vec3 corner00 = froxelCornerRayDir(xy.x,      xy.y,      camRight, camUp, tanHalfFov, aspect, camForward);
+	vec3 corner10 = froxelCornerRayDir(xy.x + 1u, xy.y,      camRight, camUp, tanHalfFov, aspect, camForward);
+	vec3 corner01 = froxelCornerRayDir(xy.x,      xy.y + 1u, camRight, camUp, tanHalfFov, aspect, camForward);
+	vec3 corner11 = froxelCornerRayDir(xy.x + 1u, xy.y + 1u, camRight, camUp, tanHalfFov, aspect, camForward);
+
+	float d00 = maxRange;
+	float d10 = maxRange;
+	float d01 = maxRange;
+	float d11 = maxRange;
+	isDirectionOccludedByTerrain(terrainOccCtx, push.cameraPos.xyz, corner00, d00);
+	isDirectionOccludedByTerrain(terrainOccCtx, push.cameraPos.xyz, corner10, d10);
+	isDirectionOccludedByTerrain(terrainOccCtx, push.cameraPos.xyz, corner01, d01);
+	isDirectionOccludedByTerrain(terrainOccCtx, push.cameraPos.xyz, corner11, d11);
+
+	return min(maxRange, max(max(d00, d10), max(d01, d11)));
+}
+
+// --- Phase, Medium Optics, Shadows & Multi-Scattering Helpers ---
+
+float dualHenyeyGreenstein(float cosTheta, float g) {
+	float g1    = clamp(g, -0.99, 0.99);
+	float g2    = -0.3;
+	float alpha = 0.7;
+
+	float hg1 = (1.0 - g1 * g1) * kInvFourPi / max(0.0001, pow(1.0 + g1 * g1 - 2.0 * g1 * cosTheta, 1.5));
+	float hg2 = (1.0 - g2 * g2) * kInvFourPi / max(0.0001, pow(1.0 + g2 * g2 - 2.0 * g2 * cosTheta, 1.5));
+	return mix(hg2, hg1, alpha);
+}
+
+// Multi-order Mie/fog phase: blends primary forward lobe with broader multi-scatter lobes
+// as moisture, precipitation, and optical depth increase.
+float evalMultiScatterMiePhase(float cosTheta, float g, float msOrderWeight) {
+	float p0 = dualHenyeyGreenstein(cosTheta, g);
+	float p1 = dualHenyeyGreenstein(cosTheta, g * 0.45);
+	float p2 = mix(dualHenyeyGreenstein(cosTheta, g * 0.15), kInvFourPi, 0.5);
+	vec3  w  = vec3(
+		(1.0 - msOrderWeight) * (1.0 - msOrderWeight),
+		2.0 * msOrderWeight * (1.0 - msOrderWeight),
+		msOrderWeight * msOrderWeight
+	);
+	return p0 * w.x + p1 * w.y + p2 * w.z;
+}
+
+MediumSample evaluateMediumAtVoxel(
+	vec3               worldPos,
+	float              rawWorldY,
+	WeatherFogState    fog,
+	float              distNear,
+	float              effectiveVoxelSizeZ,
+	FogWaveProjections proj,
+	float              sunAnisotropyG
+) {
+	MediumSample m;
+	bool  cameraUnderwater = uCameraPosition.y < u_waterLevel;
+	float waterLevelKM     = u_waterLevel * kInvKmToM;
+	float rawHeightKM      = rawWorldY * kInvKmToM;
+	float queryHeightKM    = cameraUnderwater ? rawHeightKM : max(rawHeightKM, waterLevelKM + 1e-4);
+
+	Sampling atm      = getAtmosphereProperties(queryHeightKM);
+	float waterFactor = cameraUnderwater ? atm.waterBlend : 0.0;
+	float airWeight   = 1.0 - waterFactor;
+
+	// Apply weather-moisture boost only to the air aerosol fraction
+	float humidityBoostDelta = fog.moisture * u_mieHumidityBoost * airWeight;
+	float mieDensity         = getMieDensity(max(0.0, queryHeightKM));
+	vec3  extraMieScatM      = hazeColor * (kMieScattering * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
+	vec3  extraMieExtM       = hazeColor * (kMieExtinction * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
+
+	// Cellular weather fog (m^-1), faded out underwater
+	float cellularDensity       = fog.density * evalFogSliceWave(distNear, effectiveVoxelSizeZ, proj, push.cameraPos.w);
+	vec3  baseScatteringCoeff   = vec3(0.92, 0.95, 1.0);
+	vec3  rainScatteringCoeff   = vec3(0.98, 0.99, 1.0);
+	vec3  snowScatteringCoeff   = vec3(1.0, 1.0, 1.0);
+	vec3  precipScatteringCoeff = mix(rainScatteringCoeff, snowScatteringCoeff, fog.snowFraction);
+	vec3  fogScatCoeff          = cellularDensity * mix(baseScatteringCoeff, precipScatteringCoeff, fog.precipFactor) * airWeight;
+
+	m.scatRayleigh  = atm.rayleigh * kInvKmToM;
+	m.scatMieAndFog = (atm.mie + atm.fogScattering) * kInvKmToM + extraMieScatM + fogScatCoeff;
+	m.extinction    = atm.extinction * kInvKmToM + extraMieExtM + fogScatCoeff;
+	m.emissivity    = (0.001 * cellularDensity) * airWeight;
+	m.waterBlend    = waterFactor;
+
+	if (waterFactor > 0.0) {
+		float waveMod = (1.0 + 0.25 * sin(cellularDensity * uTime * 0.1 + length(worldPos))) *
+		                evalFogSliceWave(distNear, effectiveVoxelSizeZ, proj, uTime);
+		float modBlend   = mix(1.0, waveMod, waterFactor);
+		m.scatMieAndFog *= modBlend;
+		m.extinction    *= modBlend;
+
+		float waterSubmersionDepth = max(0.0, u_waterLevel - rawWorldY);
+		float pathThroughWater     = waterSubmersionDepth / max(0.08, push.sunDir.y);
+		m.waterSunAttenuation      = exp(-(kWaterExtinction.g * kInvKmToM * u_waterScale) * pathThroughWater);
+	} else {
+		m.waterSunAttenuation = 1.0;
+	}
+
+	float rainG   = mix(sunAnisotropyG, 0.88, fog.rainFactor);
+	float airFogG = mix(rainG, 0.72, fog.snowFactor);
+	m.effectiveG  = mix(airFogG, 0.88, waterFactor);
+	return m;
+}
+
+float evaluateSunShadowTerm(
+	vec3               worldPos,
+	vec3               sunDir,
+	FroxelIndices      idx,
+	WeatherFogState    fog,
+	float              worldExtent,
+	FogWaveProjections proj,
+	float              dist,
+	out vec4           outCloudShadowData,
+	out float          outCloudTransmittance,
+	out vec4           outUpSunWeather
+) {
+	float shadowTerm      = 1.0;
+	outCloudShadowData    = vec4(0.0, 0.0, 0.0, 1.0);
+	outCloudTransmittance = 1.0;
+
+	if (isValidBindlessIndex(idx.cloudShadow) && sunDir.y > 0.001) {
+		outCloudShadowData    = sampleCloudShadow(idx.cloudShadow, worldPos, sunDir, push.cameraPos.xyz, 320000.0, true);
+		outCloudTransmittance = pow(clamp(outCloudShadowData.a, 0.0, 1.0), 1.8);
+		shadowTerm *= outCloudTransmittance;
+	} else if (isValidBindlessIndex(idx.shadowMap)) {
+		float softVal = evaluateTerrainShadowFromMap(idx.shadowMap, worldPos, sunDir, idx.gridTextureDim);
+		shadowTerm *= mix(0.15, 1.0, softVal);
+	}
+
+	shadowTerm *= evalFogSelfShadowTransmittance(
+		worldPos, sunDir, fog, idx.weatherBiome, worldExtent, proj, dist, push.cameraPos.w, outUpSunWeather
+	);
+	return shadowTerm;
+}
+
+vec3 sampleMultiScatteringLUT(uint index, float r_km, float mu_s) {
+	vec2 uv = vec2(
+		clamp(mu_s * 0.5 + 0.5, 0.0, 1.0),
+		clamp((r_km - kEarthRadius) / max(kAtmosphereHeight, 1e-4), 0.0, 1.0)
+	);
+	return SAMPLE_LINEAR(index, uv).rgb;
+}
+
+// Dimensionless planetary multi-scattering transfer factor Psi_ms(r, mu_s), matching
+// multiscattering_lut.comp / aerial_perspective.glsl (with SkyViewLUT fallback if unbound).
+vec3 evaluateAtmosphereMultiScatteringFactor(
+	FroxelIndices idx,
+	float         r_km,
+	float         mu_s,
+	vec3          skyAmbient,
+	vec3          sunRadiance
+) {
+	if (isValidBindlessIndex(idx.multiScatteringLUT)) {
+		return sampleMultiScatteringLUT(idx.multiScatteringLUT, r_km, mu_s);
+	}
+	vec3 normSun = max(sunRadiance, vec3(1e-2));
+	return clamp((skyAmbient / normSun) * kInvFourPi, vec3(0.0), vec3(0.25));
+}
+
+// Component-wise diffuse sky-dome + cloud-deck multiple-scattering irradiance (normalized by 1 / 4pi)
+vec3 evaluateSkyAndCloudAmbient(
+	FroxelIndices   idx,
+	vec3            worldPos,
+	vec3            sunDir,
+	vec3            sunRadiance,
+	WeatherFogState fog,
+	vec4            cloudShadowData,
+	float           cloudTransmittance,
+	vec4            upSunWeather,
+	out vec3        outRawSkyDome
+) {
+	vec3 skyDome = vec3(0.20, 0.35, 0.55) * max(0.05, sunDir.y) + vec3(0.01, 0.015, 0.025);
+	if (isValidBindlessIndex(idx.skyView)) {
+		vec3 zenithSky  = sampleSkyView(idx.skyView, vec3(0.0, 1.0, 0.0));
+		vec3 horizonSky = sampleSkyView(idx.skyView, normalize(vec3(sunDir.x, 0.1, sunDir.z)));
+		skyDome = mix(zenithSky, horizonSky, 0.35);
+	}
+	outRawSkyDome = skyDome;
+
+	float belowCloudDeck = 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, CLOUD_LAYER_TOP, worldPos.y);
+	float effCoverage    = mix(fog.coverage, upSunWeather.r, 0.5) * belowCloudDeck;
+	float effMoisture    = mix(fog.moisture, upSunWeather.b, 0.5);
+
+	// Overcast cloud decks block blue zenith light and shift dome light toward neutral gray
+	float overcastMask = smoothstep(0.25, 0.85, effCoverage);
+	float skyLuma      = dot(skyDome, vec3(0.2126, 0.7152, 0.0722));
+	vec3  overcastDome = vec3(skyLuma) * mix(0.85, 0.45, effMoisture);
+	skyDome            = mix(skyDome, overcastDome, overcastMask * 0.75);
+
+	// Forward-diffused sunlight transmitting through the cloud deck (multiple-scattering powder lobe)
+	float weatherMacroOD        = smoothstep(0.20, 0.95, effCoverage) * mix(1.2, 5.5, effMoisture);
+	float opticalDepth          = max(max(0.0, cloudShadowData.z), weatherMacroOD);
+	vec3  msTransmittance       = vec3(exp(-opticalDepth), exp(-opticalDepth * 0.25), exp(-opticalDepth * 0.05));
+	float diffusedTransmittance = dot(msTransmittance, vec3(0.15, 0.45, 0.40));
+	float powder                = 1.0 - exp(-opticalDepth * 2.0);
+
+	vec3 cloudForwardLight = sunRadiance * max(0.0, sunDir.y) * mix(0.25, 1.0, cloudTransmittance) *
+	                         (diffusedTransmittance * powder) * 0.25;
+
+	float ambientMSBoost = 1.0 + clamp(0.35 * effMoisture + 0.5 * fog.rainFactor + 0.65 * fog.snowFactor, 0.0, 0.85);
+	return (skyDome + cloudForwardLight) * ambientMSBoost * kInvFourPi;
+}
+
+vec3 evaluateGroundBounce(
+	vec3            worldPos,
+	vec3            viewRayDir,
+	vec3            sunDir,
+	vec3            sunRadiance,
+	vec3            atmTransmittance,
+	float           shadowTerm,
+	WeatherFogState fog,
+	MediumSample    medium
+) {
+	float heightM = max(0.0, worldPos.y);
+	float altitudeLapse = (heightM / 5000.0) * 0.25;
+	float effectiveTemp = clamp(fog.sampleRaw.g - altitudeLapse, 0.0, 1.0);
+	float groundSnowFactor = clamp(fog.snowFactor * 1.2 + (1.0 - smoothstep(0.15, 0.35, effectiveTemp)), 0.0, 1.0);
+
+	vec3  terrainAlbedo     = mix(vec3(0.18, 0.16, 0.12), vec3(0.85, 0.88, 0.92), groundSnowFactor);
+	vec3  groundAttenuation = exp(-medium.extinction * heightM);
+	vec3  upwellingEnergy   = sunRadiance * atmTransmittance * max(0.0, sunDir.y) * shadowTerm *
+	                          terrainAlbedo * groundAttenuation * kInvPi;
+
+	float upwellingCosTheta = dot(viewRayDir, vec3(0.0, -1.0, 0.0));
+	float upwellingPhase    = dualHenyeyGreenstein(upwellingCosTheta, medium.effectiveG * 0.3);
+	return medium.scatMieAndFog * upwellingEnergy * upwellingPhase;
+}
+
 vec3 evaluateLocalLightScattering(Light light, vec3 worldPos, vec3 viewRayDir, float effectiveG) {
 	if (light.intensity <= 0.0 || light.type == LIGHT_TYPE_DIRECTIONAL) {
 		return vec3(0.0);
@@ -281,242 +563,109 @@ vec3 evaluateLocalLightScattering(Light light, vec3 worldPos, vec3 viewRayDir, f
 	vec3  L;
 	float attenuation;
 	calculateLightContribution(
-		light.type, lightPos, light.direction, light.innerCutoff, light.outerCutoff, light.intensity, worldPos, L,
-		attenuation
+		light.type, lightPos, light.direction, light.innerCutoff, light.outerCutoff, light.intensity, worldPos, L, attenuation
 	);
 	if (attenuation <= 0.0) {
 		return vec3(0.0);
 	}
 
-	float cosL = dot(viewRayDir, L);
+	float cosL       = dot(viewRayDir, L);
 	float localPhase = dualHenyeyGreenstein(cosL, effectiveG);
 	return light.color * light.intensity * attenuation * localPhase;
 }
 
-void traceTerrainOcclusionSafe(TerrainOcclusionContext ctx, vec3 origin, vec3 dir, inout float distance) {
-	isDirectionOccludedByTerrain(ctx, origin, dir, distance);
-}
+vec3 evaluateClusterLocalLights(FroxelIndices idx, vec3 worldPos, vec3 viewRayDir, float effectiveG) {
+	uint    clusterIndex  = getClusterIndex(worldPos);
+	Cluster localCluster  = uClusters[clusterIndex];
+	Cluster globalCluster = uClusters[3456];
 
-vec3 getTransmittance(float r, float mu) {
-	vec2 uv = transmittanceToUV(r, mu);
-	uint transmittanceLUTIndex = unpackHigh16(push.indices2.x);
-	return SAMPLE_LINEAR(transmittanceLUTIndex, uv).rgb;
-}
-
-// Helper in volumetric_froxel_gen.comp
-vec3 reprojectFroxelUVW(vec3 worldPos, float maxDist, float alpha, float tanHalfFov, float aspect) {
-	vec4 prevClip = uPreviousViewProjMatrix * vec4(worldPos, 1.0);
-	if (prevClip.w <= 0.001) return vec3(-1.0);
-
-	vec3 prevNDC = prevClip.xyz / prevClip.w;
-	vec2 prevUV  = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
-
-	// Exact Euclidean distance from previous camera position without needing uPreviousCameraPosition
-	float prevRayLen = prevClip.w * length(vec3(prevNDC.x * aspect * tanHalfFov, prevNDC.y * tanHalfFov, 1.0));
-	float prevZNorm  = froxelDistToNorm(prevRayLen, maxDist, alpha);
-	float prevZTex   = (prevZNorm * 63.0 + 0.5) / 64.0;
-
-	return vec3(prevUV, prevZTex);
-}
-
-// Returns unnormalized 3D texture coordinates in [0, texDims), with texel centers at (i + 0.5).
-// Returns vec3(-1.0) when the reprojected point falls outside the previous frustum.
-vec3 reprojectFroxelTexCoord(
-	vec3  worldPos,
-	ivec3 texDims,
-	float maxDist,
-	float alpha,
-	float tanHalfFov,
-	float aspect
-) {
-	vec4 prevClip = uPreviousViewProjMatrix * vec4(worldPos, 1.0);
-	if (prevClip.w <= 0.001) return vec3(-1.0);
-
-	vec3 prevNDC = prevClip.xyz / prevClip.w;
-	if (any(lessThan(prevNDC.xy, vec2(-1.0))) || any(greaterThan(prevNDC.xy, vec2(1.0)))) {
-		return vec3(-1.0);
+	vec3 total = vec3(0.0);
+	for (uint li = 0u; li < localCluster.cpuCount; ++li) {
+		total += evaluateLocalLightScattering(
+			uCpuLightsBuffers[idx.cpuLights].lights[localCluster.cpuLightIndices[li]], worldPos, viewRayDir, effectiveG
+		);
 	}
-
-	float prevRayLen = prevClip.w * length(vec3(prevNDC.x * aspect * tanHalfFov, prevNDC.y * tanHalfFov, 1.0));
-	float prevZNorm  = froxelDistToNorm(prevRayLen, maxDist, alpha);
-	if (prevZNorm < 0.0 || prevZNorm > 1.0) {
-		return vec3(-1.0);
+	for (uint li = 0u; li < globalCluster.cpuCount; ++li) {
+		total += evaluateLocalLightScattering(
+			uCpuLightsBuffers[idx.cpuLights].lights[globalCluster.cpuLightIndices[li]], worldPos, viewRayDir, effectiveG
+		);
 	}
-
-	vec2 prevUV   = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
-	vec3 texCoord = vec3(prevUV, prevZNorm) * vec3(texDims);
-
-	// Keep floor(texCoord) strictly within [0, texDims - 1] on exact upper-edge hits
-	return clamp(texCoord, vec3(0.0), vec3(texDims) - vec3(1e-4));
+	for (uint li = 0u; li < localCluster.count; ++li) {
+		total += evaluateLocalLightScattering(
+			uGpuLightsBuffers[idx.gpuLights].lights[localCluster.lightIndices[li]], worldPos, viewRayDir, effectiveG
+		);
+	}
+	for (uint li = 0u; li < globalCluster.count; ++li) {
+		total += evaluateLocalLightScattering(
+			uGpuLightsBuffers[idx.gpuLights].lights[globalCluster.lightIndices[li]], worldPos, viewRayDir, effectiveG
+		);
+	}
+	return total;
 }
 
 void main() {
 	uvec2 xy = gl_GlobalInvocationID.xy;
-	if (xy.x >= 128 || xy.y >= 96) return;
+	if (xy.x >= 128u || xy.y >= 96u) return;
 
-	uint scat0 = unpackLow16(push.indices0.x);
-	uint scat1 = unpackHigh16(push.indices0.x);
-	uint scat2 = unpackLow16(push.indices0.y);
-	uint ext0  = unpackHigh16(push.indices0.y);
-	uint ext1  = unpackLow16(push.indices0.z);
-	uint ext2  = unpackHigh16(push.indices0.z);
-	uint numTerrainLevels = unpackLow16(push.indices0.w);
-	uint skyViewIndex    = unpackHigh16(push.indices0.w);
-	uint hizIndex = unpackLow16(push.indices2.x);
-	uint clipMapIndex    = unpackLow16(push.indices1.x);
-	uint minMaxIndex       = unpackHigh16(push.indices1.x);
-	uint cloudShadowIndex  = unpackLow16(push.indices1.y);
-	uint weatherBiomeIndex = unpackHigh16(push.indices1.y);
-	uint shadowMapIndex    = unpackLow16(push.indices1.z);
-	uint gridTextureDim    = unpackHigh16(push.indices1.z);
-	uint cpuLightsIndex    = unpackLow16(push.indices1.w);
-	uint gpuLightsIndex    = unpackHigh16(push.indices1.w);
+	FroxelIndices idx = unpackFroxelIndices();
 
-	uint cascadeScatteringIdx[3] = uint[3](scat0, scat1, scat2);
-	uint cascadeExtinctionIdx[3] = uint[3](ext0, ext1, ext2);
-
-	vec3 camRight = normalize(cross(push.camForward.xyz, push.camUp.xyz));
+	vec3  camRight   = normalize(cross(push.camForward.xyz, push.camUp.xyz));
+	float tanHalfFov = push.camForward.w;
+	float aspect     = push.camUp.w;
 
 	float ndcX = (((float(xy.x) + 0.5) / 128.0) * 2.0 - 1.0);
 	float ndcY = 1.0 - (((float(xy.y) + 0.5) / 96.0) * 2.0);
-
-	float tanHalfFov = push.camForward.w;
-	float aspect = push.camUp.w;
-
-	vec3 viewRayDir = normalize(
+	vec3  viewRayDir = normalize(
 		ndcX * aspect * tanHalfFov * camRight +
 		ndcY * tanHalfFov * push.camUp.xyz +
 		push.camForward.xyz
 	);
 
-	// Loop-invariant across every cascade/z-slice below (128x96x64x3 = ~2.4M voxels engine-wide,
-	// 192 iterations per thread here): each of these depends only on push.*/viewRayDir, both
-	// fixed for the whole thread, so there's no reason to recompute them per voxel. Mirrors the
-	// camRight hoist above, just extended consistently -- these were the stragglers still inside
-	// the loop.
-	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * PI;
-	float sunElevation = max(0.0, push.sunDir.y);
-	float lowSunFactor = 1.0 - smoothstep(0.0, 0.45, sunElevation);
+	vec3  sDir                         = normalize(push.sunDir.xyz);
+	vec3  sunRadiance                  = push.sunColor.rgb * push.sunDir.w;
+	float worldExtent                  = 2.0 * FAKE_PLANET_RADIUS * PI;
+	float sunElevation                 = max(0.0, sDir.y);
+	float lowSunFactor                 = 1.0 - smoothstep(0.0, 0.45, sunElevation);
 	float baseDirectSunScatteringBoost = 1.0 + lowSunFactor * 0.35;
-	float sunAnisotropyG = mix(push.sunColor.w, 0.82, lowSunFactor * 0.7);
-	float cosTheta = dot(viewRayDir, push.sunDir.xyz);
-
-	ivec3 texSize = imageSize(uImages3DRGBA16FRead[cascadeScatteringIdx[0]]);
+	float sunAnisotropyG               = mix(push.sunColor.w, 0.82, lowSunFactor * 0.7);
+	float cosTheta                     = dot(viewRayDir, sDir);
 
 	float cascadeRanges[3] = float[3](300.0, 3000.0, 100000.0);
-	const float kExpAlpha = 3.5;
+	float opaqueDist = computeColumnOpaqueDistance(
+		xy, camRight, push.camUp.xyz, tanHalfFov, aspect, push.camForward.xyz,
+		idx.minMax, idx.gridTextureDim, idx.numTerrainLevels, cascadeRanges[2]
+	);
 
-	float opaqueDist = cascadeRanges[2];
-	{
-		TerrainOcclusionContext terrainOccCtx =
-			makeTerrainOcclusionContext(minMaxIndex, gridTextureDim, numTerrainLevels, 0.0);
-
-		// Conservative: trace all 4 corners of this column's own frustum slice, not just its
-		// center ray (viewRayDir) -- a froxel column is a wide wedge (1/128 x 1/96 of the whole
-		// screen), and a single center-ray hit on a terrain feature at one edge of that wedge
-		// was marking the ENTIRE column opaque even where most of its footprint is actually
-		// open, producing blocky false-occlusion artifacts. Taking the FARTHEST of the 4 corner
-		// hits (a corner that doesn't hit at all leaves its distance at the full cascade range,
-		// via isDirectionOccludedByTerrain's own "leaves hitDistance untouched on a miss"
-		// contract) means the column is only ever marked occluded where its whole footprint
-		// genuinely is -- 4x the trace cost per column, still far cheaper than per-voxel.
-		vec3 corner00 = froxelCornerRayDir(xy.x, xy.y, camRight, push.camUp.xyz, tanHalfFov, aspect, push.camForward.xyz);
-		vec3 corner10 = froxelCornerRayDir(xy.x + 1u, xy.y, camRight, push.camUp.xyz, tanHalfFov, aspect, push.camForward.xyz);
-		vec3 corner01 = froxelCornerRayDir(xy.x, xy.y + 1u, camRight, push.camUp.xyz, tanHalfFov, aspect, push.camForward.xyz);
-		vec3 corner11 = froxelCornerRayDir(xy.x + 1u, xy.y + 1u, camRight, push.camUp.xyz, tanHalfFov, aspect, push.camForward.xyz);
-
-		float terrainDist00 = cascadeRanges[2];
-		float terrainDist10 = cascadeRanges[2];
-		float terrainDist01 = cascadeRanges[2];
-		float terrainDist11 = cascadeRanges[2];
-		traceTerrainOcclusionSafe(terrainOccCtx, push.cameraPos.xyz, corner00, terrainDist00);
-		traceTerrainOcclusionSafe(terrainOccCtx, push.cameraPos.xyz, corner10, terrainDist10);
-		traceTerrainOcclusionSafe(terrainOccCtx, push.cameraPos.xyz, corner01, terrainDist01);
-		traceTerrainOcclusionSafe(terrainOccCtx, push.cameraPos.xyz, corner11, terrainDist11);
-
-		float terrainDist = max(max(terrainDist00, terrainDist10), max(terrainDist01, terrainDist11));
-		opaqueDist = min(opaqueDist, terrainDist);
-	}
-
-	vec3  sDir = normalize(push.sunDir.xyz);
-	float k1DotCam[NUM_FOG_PAIRS], k1DotView[NUM_FOG_PAIRS], k1DotSun[NUM_FOG_PAIRS];
-	float k2DotCam[NUM_FOG_PAIRS], k2DotView[NUM_FOG_PAIRS], k2DotSun[NUM_FOG_PAIRS];
-	for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
-		k1DotCam[i]  = dot(FOG_WAVE_K1[i], push.cameraPos.xyz);
-		k1DotView[i] = dot(FOG_WAVE_K1[i], viewRayDir);
-		k1DotSun[i]  = dot(FOG_WAVE_K1[i], sDir);
-		k2DotCam[i]  = dot(FOG_WAVE_K2[i], push.cameraPos.xyz);
-		k2DotView[i] = dot(FOG_WAVE_K2[i], viewRayDir);
-		k2DotSun[i]  = dot(FOG_WAVE_K2[i], sDir);
-	}
+	FogWaveProjections fogProj = initFogWaveProjections(push.cameraPos.xyz, viewRayDir, sDir);
 
 	for (int c = 0; c < 3; ++c) {
-		uint scatIdx = cascadeScatteringIdx[c];
-		uint extIdx = cascadeExtinctionIdx[c];
+		uint scatIdx = idx.scat[c];
+		uint extIdx  = idx.ext[c];
 		if (scatIdx == 0xFFFFu || extIdx == 0xFFFFu) continue;
 
-		float maxDist = cascadeRanges[c];
+		float maxDist                  = cascadeRanges[c];
+		vec3  accumulatedScattering    = vec3(0.0);
+		vec3  accumulatedTransmittance = vec3(1.0);
+		bool  columnOpaque             = false;
 
-		vec3 accumulatedScattering = vec3(0.0);
-		vec3 accumulatedTransmittance = vec3(1.0);
-		// Latches true the first voxel that's either past opaqueDist (real terrain/HiZ-visible
-		// geometry, computed once per column above) or already fully extinct from accumulated
-		// in-scattering density -- both mean nothing farther along this column can be seen.
-		// dist only increases with z, so once true it stays true for the rest of this cascade.
-		bool columnOpaque = false;
-
-		// float jitter = InterleavedGradientNoise(vec2(xy.yx), int(uFrameIndex));
-
-		// float jitter = mortonOwenThreshold(ivec2((xy.x), (xy.y)), int(uFrameIndex));
 		for (int z = 0; z < 64; ++z) {
 			ivec3 vox = ivec3(xy.x, xy.y, z);
 
-
-			float jitter      = 0.5*InterleavedGradientNoise(vec2(xy), int(uFrameIndex)) - 0.5;
-			float zNearNorm = float(z) / 64.0;
-			float zFarNorm = float(z + 1) / 64.0;
-			// float zCenterNorm = (float(z) + 0.5) / 64.0;
+			float jitter      = 0.5 * InterleavedGradientNoise(vec2(xy), int(uFrameIndex)) - 0.5;
+			float zNearNorm   = float(z) / 64.0;
+			float zFarNorm    = float(z + 1) / 64.0;
 			float zCenterNorm = clamp((float(z) + 0.5 + jitter) / 64.0, zNearNorm, zFarNorm);
 
-			float distNear = froxelNormToDist(zNearNorm, maxDist, kExpAlpha);
-			float distFar = froxelNormToDist(zFarNorm, maxDist, kExpAlpha);
-			float dist = froxelNormToDist(zCenterNorm, maxDist, kExpAlpha);
+			float distNear   = froxelNormToDist(zNearNorm, maxDist, kExpAlpha);
+			float distFar    = froxelNormToDist(zFarNorm, maxDist, kExpAlpha);
+			float dist       = froxelNormToDist(zCenterNorm, maxDist, kExpAlpha);
 			float voxelSizeZ = max(0.001, distFar - distNear);
 
-			vec3 worldPos = push.cameraPos.xyz +viewRayDir * dist;
-			float dropOff = terrainDropOff(worldPos.xz);
-			worldPos.y += dropOff;
-			// if(c > 0 && uFrameIndex % (c+1) != 0) {
-			// 	vec3 prevTexCoord = reprojectFroxelTexCoord(worldPos, texSize, maxDist, kExpAlpha, tanHalfFov, aspect);
-			// 	vec4 lastScat = imageLoad(
-			// 		uImages3DRGBA16FRead[scatIdx],
-			// 		ivec3(floor(prevTexCoord))
-			// 	);
+			vec3 rawWorldPos = push.cameraPos.xyz + viewRayDir * dist;
+			vec3 worldPos    = rawWorldPos;
+			worldPos.y      += terrainDropOff(worldPos.xz);
 
-			// 	vec4 lastTrans = imageLoad(
-			// 		uImages3DRGBA16FRead[extIdx],
-			// 		ivec3(floor(prevTexCoord))
-
-			// 	);
-
-			// 	if (lastTrans.w > 0.0) {
-			// 		imageStore(
-			// 			uImages3DGenericWrite[scatIdx],
-			// 			vox,
-			// 			lastScat
-			// 		);
-
-			// 		imageStore(
-			// 			uImages3DGenericWrite[extIdx],
-			// 			vox,
-			// 			lastTrans
-			// 		);
-			// 		continue;
-			// 	}
-			// }
-
-
-			float visibleFraction = clamp((opaqueDist - distNear) / voxelSizeZ, 0.0, 1.0);
+			float visibleFraction     = clamp((opaqueDist - distNear) / voxelSizeZ, 0.0, 1.0);
 			float effectiveVoxelSizeZ = voxelSizeZ * visibleFraction;
 
 			if (!columnOpaque && distNear >= opaqueDist) {
@@ -528,272 +677,79 @@ void main() {
 
 			if (columnOpaque) {
 				imageStore(uImages3DGenericWrite[scatIdx], vox, vec4(accumulatedScattering, 0.0));
-				imageStore(uImages3DGenericWrite[extIdx], vox, vec4(accumulatedTransmittance, 0.0));
+				imageStore(uImages3DGenericWrite[extIdx],  vox, vec4(accumulatedTransmittance, 0.0));
 				continue;
 			}
 
-			// Sample weather map at worldPos XZ (worldExtent hoisted above the cascade/z loop --
-			// a pure constant, no reason to recompute it 192x per thread)
-			vec2 weatherUV = fract((worldPos.xz / worldExtent) + 0.5);
+			// 1. Weather & Medium Optics
 			vec4 weatherSample = vec4(0.0);
-			if (weatherBiomeIndex > 0u && weatherBiomeIndex != 0xFFFFu) {
-				weatherSample = SAMPLE_LINEAR(weatherBiomeIndex, weatherUV);
+			if (isValidBindlessIndex(idx.weatherBiome)) {
+				vec2 weatherUV = fract((worldPos.xz / worldExtent) + 0.5);
+				weatherSample = SAMPLE_LINEAR(idx.weatherBiome, weatherUV);
 			}
-			float weatherCoverage  = weatherSample.r; // Cloud coverage [0..1]
-			float weatherType      = weatherSample.g; // Weather type [0..1]
-			float weatherMoisture  = weatherSample.b; // Moisture content [0..1]
-
-			float precipFactor = smoothstep(0.5, 0.75, weatherMoisture) * smoothstep(0.9, 0.95, weatherCoverage);
-			precipFactor *= 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, 0.05*CLOUD_LAYER_TOP, worldPos.y);
-			float altitudeLapse = (max(0.0, worldPos.y) / 5000.0) * 0.25;
-			float effectiveTemp = clamp(weatherType - altitudeLapse, 0.0, 1.0);
-
-			float snowFraction = 1.0 - smoothstep(0.20, 0.35, effectiveTemp);
-			float rainFactor = precipFactor * (1.0 - snowFraction);
-			float snowFactor = precipFactor * snowFraction;
-
-			// Weather-dependent fog adjustments
-			float fogBase = u_fogBaseHeight;
-			float fogFalloff = u_fogHeightFalloff * mix(1.0, 0.8, clamp(weatherMoisture * 0.6 + weatherCoverage * 0.25, precipFactor, 1.0));
-			float baseDensity =  u_fogDensity * (0.125 + 0.125 * weatherMoisture + 0.0625 * weatherCoverage);
-
-			// Rain increases fog density; snow blizzards and flurries increase density even further (whiteout conditions)
-			float densityMult = mix(1.0, mix(2.5, 3.2, snowFraction), precipFactor);
-
-			float heightDiff = max(0.0, worldPos.y - fogBase);
-
-			float macroFogDensity = baseDensity * densityMult * exp(-fogFalloff * heightDiff);
-			float density = macroFogDensity * evalFogSliceWave(
-				distNear, effectiveVoxelSizeZ, k1DotCam, k1DotView, k2DotCam, k2DotView, push.cameraPos.w
+			WeatherFogState fog = evalWeatherFogState(weatherSample, worldPos.y);
+			MediumSample    medium = evaluateMediumAtVoxel(
+				worldPos, rawWorldPos.y, fog, distNear, effectiveVoxelSizeZ, fogProj, sunAnisotropyG
 			);
 
-			// // Atmospheric Rayleigh and Mie scattering coefficients
-			// float heightM = max(0.0, worldPos.y);
-			// float rayleighDensity = exp(-heightM / (1000.0*kRayleighScaleHeight));
-			// vec3 rayleighScat = u_rayleighScale*0.001*kRayleighScattering * rayleighDensity;
-			// vec3 rayleighExt = rayleighScat;
-
-			// float humidityFactor = 1.0 + weatherMoisture * u_mieHumidityBoost;
-			// float mieDensity = exp(-heightM / (1000.0*kMieScaleHeight));
-			// vec3 mieScat = u_mieScale*0.001*kMieScattering * mieDensity * humidityFactor;
-			// vec3 mieExt = u_mieScale*kMieExtinction * mieDensity * humidityFactor;
-
-
-			const float kInvKmToM = 0.001;
-
-			float heightM = max(0.0, worldPos.y);
-			float heightKM = heightM * kInvKmToM;
-
-			float rayleighDensity = getRayleighDensity(heightKM);
-			vec3 rayleighScat = (kRayleighScattering * kInvKmToM) * u_rayleighScale * rayleighDensity;
-			vec3 rayleighExt  = rayleighScat;
-
-			float humidityFactor = 1.0 + weatherMoisture * u_mieHumidityBoost;
-			float mieDensity = getMieDensity(heightKM);
-			vec3 mieScat = vec3(0.92, 0.95, 1.0) * (kMieScattering * kInvKmToM) * u_mieScale * mieDensity * humidityFactor;
-			vec3 mieExt  = (kMieExtinction * kInvKmToM) * u_mieScale * mieDensity * humidityFactor;
-			vec3 ozoneExt = (kOzoneAbsorption * kInvKmToM) * getOzoneDensity(heightKM);
-
-			// Optical properties: base air haze, rain droplets, and crystalline snow
-			vec3 baseScatteringCoeff = vec3(0.92, 0.95, 1.0);
-			vec3 rainScatteringCoeff = vec3(0.98, 0.99, 1.0);
-			vec3 snowScatteringCoeff = vec3(1.0, 1.0, 1.0); // Pure white, neutral crystalline scattering
-			vec3 precipScatteringCoeff = mix(rainScatteringCoeff, snowScatteringCoeff, snowFraction);
-			vec3 fogScatCoeff = 0.125*density * mix(baseScatteringCoeff, precipScatteringCoeff, precipFactor);
-
-			vec3 fogExtCoeff = fogScatCoeff;
-			float emissivity = 0.001 * density;
-
-			vec3 totalScatCoeff = fogScatCoeff + rayleighScat + mieScat;
-			vec3 totalExtCoeff = fogExtCoeff + rayleighExt + mieExt + ozoneExt;
-
-			// Low sun elevation godray boost and anisotropy -- sunElevation/lowSunFactor/
-			// sunAnisotropyG hoisted above the cascade/z loop (push.sunDir/push.sunColor-only,
-			// invariant per thread); directSunScatteringBoost still needs its own per-voxel copy
-			// since the underwater branch below conditionally overwrites it.
-			float directSunScatteringBoost = baseDirectSunScatteringBoost;
-			float rainG = mix(sunAnisotropyG, 0.88, rainFactor);
-			float effectiveG = mix(rainG, 0.72, snowFactor);
-
-			// Underwater optical transition: realistic water scattering & extinction
-			// Interpreted underwater as a diffuse, uniform fog like a fine particle cloud
-			float waterSubmersionDepth = u_waterLevel - worldPos.y;
-			float waterFactor = clamp(waterSubmersionDepth / max(0.1, u_waterBlendDepth), 0.0, 1.0);
-			float waterSunAttenuation = 1.0;
-
-			if (waterFactor > 0.0 && uCameraPosition.y < 0.0) {
-				// Base water coefficients per metre: calibrated for stable in-scatter / visibility balance
-				vec3 wScatBase = vec3(0.015, 0.035, 0.045) * u_waterScale;
-				vec3 wExtBase  = vec3(0.060, 0.020, 0.008) * u_waterScale;
-
-				float fineParticleMod = (1.0+(10*0.5+0.5*sin(density*uTime*0.1+length(worldPos))))*evalFogSliceWave(
-					distNear, effectiveVoxelSizeZ, k1DotCam, k1DotView, k2DotCam, k2DotView, uTime
-				);
-
-				vec3 waterScat = wScatBase * fineParticleMod;
-				vec3 waterExt  = wExtBase * fineParticleMod;
-
-				// Water phase function: strong forward scattering (for pointed godrays) mixed with uniform diffuse backscattering
-				float waterAnisotropyG = 0.88; // Fine suspended particulate forward scattering
-				effectiveG = mix(effectiveG, waterAnisotropyG, waterFactor);
-
-				// Water column sun attenuation down from water surface
-				if (waterSubmersionDepth > 0.0) {
-					float pathThroughWater = waterSubmersionDepth / max(0.08, push.sunDir.y);
-					waterSunAttenuation = exp(-wExtBase.g * pathThroughWater);
-				}
-
-				// Pointedly emphasize godrays underwater: forward scattering shafts
-				directSunScatteringBoost = mix(directSunScatteringBoost, 2.5, waterFactor);
-
-				totalScatCoeff = mix(totalScatCoeff, waterScat, waterFactor);
-				totalExtCoeff  = mix(totalExtCoeff, waterExt, waterFactor);
-				emissivity     = mix(emissivity, 0.0, waterFactor);
-			}
-
-			// --- 1. CLOUD SHADOW EVALUATION ---
-			float shadowTerm = 1.0;
-			vec4 cloudShadowData = vec4(0.0, 0.0, 0.0, 1.0);
-			float cloudTransmittance = 1.0;
-
-			if (cloudShadowIndex > 0u && cloudShadowIndex != 0xFFFFu && push.sunDir.y > 0.001) {
-				cloudShadowData = sampleCloudShadow(cloudShadowIndex, worldPos, push.sunDir.xyz, push.cameraPos.xyz, 320000.0, true);
-				cloudTransmittance = pow(clamp(cloudShadowData.a, 0.0, 1.0), 1.8);
-				shadowTerm *= cloudTransmittance;
-			}
-			else {
-				shadowTerm = calculateVolumetricTerrainShadow(worldPos, push.sunDir.xyz, shadowMapIndex, gridTextureDim);
-			}
-
-			vec4 upSunWeather = vec4(0.0);
-			float localSigmaBase = 0.125 * baseDensity * densityMult;
-			shadowTerm *= evalFogSelfShadowTransmittance(
-				worldPos, sDir, localSigmaBase, fogFalloff, weatherSample, weatherBiomeIndex, worldExtent,
-				k1DotCam, k1DotView, k1DotSun, k2DotCam, k2DotView, k2DotSun, dist, push.cameraPos.w, upSunWeather
+			// 2. Shadows & Planetary Transmittance
+			vec4  cloudShadowData;
+			float cloudTransmittance;
+			vec4  upSunWeather;
+			float shadowTerm = evaluateSunShadowTerm(
+				worldPos, sDir, idx, fog, worldExtent, fogProj, dist,
+				cloudShadowData, cloudTransmittance, upSunWeather
 			);
 
-			// --- 2. DIRECT SUN SCATTERING ---
-			float miePhase = dualHenyeyGreenstein(cosTheta, effectiveG);
-			float msPhase  = dualHenyeyGreenstein(cosTheta, effectiveG * 0.15);
-			float msWeight = clamp(0.15 + 0.35 * weatherMoisture + 0.25 * rainFactor + 0.35 * snowFactor, 0.10, 0.75);
-			float finalMiePhase = mix(miePhase, msPhase, msWeight);
+			float r_km, mu;
+			worldPosToPlanetRadiusMu(worldPos, sDir, r_km, mu);
+			vec3 atmTransmittance = sampleAtmosphereTransmittance(idx.transmittanceLUT, r_km, mu);
 
-			float r_km = 600.0;
-			vec3 planetCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
-			vec3 toPlanetCenter = worldPos - planetCenter;
-			float r_world = length(toPlanetCenter);
-			vec3 surfaceDir = normalize(toPlanetCenter);
-			float mu = dot(surfaceDir, push.sunDir.xyz);
-			vec3 atmosphereTransmittance = getTransmittance(max(kEarthRadius, r_world * 0.001), mu);
+			// 3. Direct Sunlight (Rayleigh lobe + Multi-order Mie/Fog lobe)
+			float msOrderWeight = clamp(
+				0.10 + 0.30 * fog.moisture + 0.25 * fog.rainFactor + 0.35 * fog.snowFactor +
+				0.15 * (1.0 - dot(accumulatedTransmittance, vec3(0.3333))),
+				0.08, 0.80
+			);
+			float finalMiePhase = evalMultiScatterMiePhase(cosTheta, medium.effectiveG, msOrderWeight);
 
-			vec3 sunScat   = atmosphereTransmittance * push.sunColor.rgb * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
-			vec3 directSun = (totalScatCoeff * finalMiePhase) * sunScat;
+			float sunBoost      = mix(baseDirectSunScatteringBoost, 2.5, medium.waterBlend);
+			vec3  sunIrradiance = atmTransmittance * sunRadiance * shadowTerm * sunBoost * medium.waterSunAttenuation;
+			vec3  directSun     = (medium.scatRayleigh * rayleighPhase(cosTheta) +
+			                       medium.scatMieAndFog * finalMiePhase) * sunIrradiance;
 
-			// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
-			vec3 skyAmbient = vec3(0.20, 0.35, 0.55) * max(0.2, push.sunDir.y) + vec3(0.05, 0.08, 0.12);
-			if (skyViewIndex != 0xFFFFu && skyViewIndex != 0u) {
-				vec3 zenithSky  = sampleSkyView(skyViewIndex, vec3(0.0, 1.0, 0.0));
-				vec3 horizonSky = sampleSkyView(skyViewIndex, normalize(vec3(push.sunDir.x, 0.1, push.sunDir.z)));
-				skyAmbient = mix(zenithSky, horizonSky, 0.35);
-			}
+			// 4. Multiple Scattering (Planetary LUT + Diffuse Sky/Cloud Dome + Ground Bounce)
+			vec3 rawSkyDome;
+			vec3 skyIrradiance = evaluateSkyAndCloudAmbient(
+				idx, worldPos, sDir, sunRadiance, fog, cloudShadowData, cloudTransmittance, upSunWeather, rawSkyDome
+			);
 
-			// Blend local overhead weather with up-sun weather, faded out above the cloud deck
-			float belowCloudDeck = 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, CLOUD_LAYER_TOP, worldPos.y);
-			float effCoverage    = mix(weatherCoverage, upSunWeather.r, 0.5) * belowCloudDeck;
-			float effMoisture    = mix(weatherMoisture, upSunWeather.b, 0.5);
+			float multiScatAirWeight = 1.0 - medium.waterBlend;
+			vec3  psiMS              = evaluateAtmosphereMultiScatteringFactor(idx, r_km, mu, rawSkyDome, sunRadiance);
+			vec3  atmMultiScat       = psiMS * (medium.scatRayleigh + medium.scatMieAndFog) * sunRadiance * multiScatAirWeight;
 
-			// Overcast cloud decks block clear-sky Rayleigh blue and shift dome light toward neutral grey-white
-			float overcastMask = smoothstep(0.25, 0.85, effCoverage);
-			float skyLuma      = dot(skyAmbient, vec3(0.2126, 0.7152, 0.0722));
-			vec3  overcastDome = vec3(skyLuma) * mix(0.85, 0.45, effMoisture);
-			skyAmbient         = mix(skyAmbient, overcastDome, overcastMask * 0.75);
+			vec3 domeAmbientScat = (medium.scatRayleigh + medium.scatMieAndFog) * skyIrradiance;
+			vec3 groundBounce    = evaluateGroundBounce(
+				worldPos, viewRayDir, sDir, sunRadiance, atmTransmittance, shadowTerm, fog, medium
+			);
 
-			// Macro weather optical depth floor prevents zero-powder dropouts outside cloudShadowIndex's window
-			float weatherMacroOD   = smoothstep(0.20, 0.95, effCoverage) * mix(1.2, 5.5, effMoisture);
-			float opticalDepth     = max(max(0.0, cloudShadowData.z), weatherMacroOD);
+			// 5. Local Lights & Exponential Slice Integration
+			vec3  localLights   = evaluateClusterLocalLights(idx, worldPos, viewRayDir, medium.effectiveG);
+			float dayLightScale = clamp(dot(rawSkyDome, vec3(0.2126, 0.7152, 0.0722)), 0.002, 1.0);
+			vec3  cellScattering = directSun + atmMultiScat + domeAmbientScat + groundBounce +
+			                       localLights + vec3(medium.emissivity * dayLightScale);
 
-			vec3  msTransmittance       = vec3(exp(-opticalDepth), exp(-opticalDepth * 0.25), exp(-opticalDepth * 0.05));
-			float diffusedTransmittance = dot(msTransmittance, vec3(0.15, 0.45, 0.40)) + 0.05;
-			float powder                = 1.0 - exp(-opticalDepth * 2.0);
+			vec3 sliceTransmittance   = exp(-medium.extinction * effectiveVoxelSizeZ);
+			vec3 integratedScattering = cellScattering * (vec3(1.0) - sliceTransmittance) / max(vec3(1e-7), medium.extinction);
 
-			vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y) * mix(0.25, 1.0, cloudTransmittance);
-			skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
-			float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.1 + snowFactor * 1.3, 0.0, 1.50);
-			skyAmbient *= ambientMSBoost;
-			vec3 ambientScat = (fogScatCoeff + mieScat) * skyAmbient + (rayleighScat * length(skyAmbient));
-
-			// --- 4. UPWELLING GROUND BOUNCE ---
-			float groundSnowFactor = clamp(snowFraction * 1.2 + (1.0 - smoothstep(0.15, 0.35, effectiveTemp)), 0.0, 1.0);
-			vec3 averageTerrainAlbedo = mix(vec3(0.18, 0.16, 0.12), vec3(0.85, 0.88, 0.92), groundSnowFactor);
-			vec3 upwellingEnergy = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y) * shadowTerm * averageTerrainAlbedo;
-
-			// The light source is the ground (Vector to light points straight DOWN)
-			float upwellingCosTheta = dot(viewRayDir, vec3(0.0, -1.0, 0.0));
-			float upwellingPhase = dualHenyeyGreenstein(upwellingCosTheta, effectiveG * 0.3); // Diffused by the bounce
-
-			vec3 groundBounceScat = (fogScatCoeff + mieScat) * upwellingEnergy * upwellingPhase;
-
-			// --- 5. LOCAL LIGHTS & INTEGRATION ---
-			uint    clusterIndex = getClusterIndex(worldPos);
-			Cluster localCluster = uClusters[clusterIndex];
-			Cluster globalCluster = uClusters[3456];
-
-			vec3 localLightScattering = vec3(0.0);
-			for (uint li = 0u; li < localCluster.cpuCount; ++li) {
-				uint lightIndex = localCluster.cpuLightIndices[li];
-				localLightScattering += evaluateLocalLightScattering(
-					uCpuLightsBuffers[cpuLightsIndex].lights[lightIndex], worldPos, viewRayDir, effectiveG
-				);
-			}
-			for (uint li = 0u; li < globalCluster.cpuCount; ++li) {
-				uint lightIndex = globalCluster.cpuLightIndices[li];
-				localLightScattering += evaluateLocalLightScattering(
-					uCpuLightsBuffers[cpuLightsIndex].lights[lightIndex], worldPos, viewRayDir, effectiveG
-				);
-			}
-			for (uint li = 0u; li < localCluster.count; ++li) {
-				uint lightIndex = localCluster.lightIndices[li];
-				localLightScattering += evaluateLocalLightScattering(
-					uGpuLightsBuffers[gpuLightsIndex].lights[lightIndex], worldPos, viewRayDir, effectiveG
-				);
-			}
-			for (uint li = 0u; li < globalCluster.count; ++li) {
-				uint lightIndex = globalCluster.lightIndices[li];
-				localLightScattering += evaluateLocalLightScattering(
-					uGpuLightsBuffers[gpuLightsIndex].lights[lightIndex], worldPos, viewRayDir, effectiveG
-				);
-			}
-
-			// Add the groundBounceScat to the final cell energy
-			vec3 cellScattering = directSun + ambientScat + groundBounceScat + localLightScattering + vec3(emissivity);//*vec3(0,100000,0);
-
-			vec3 sliceTransmittance = exp(-totalExtCoeff * effectiveVoxelSizeZ);
-			vec3 integratedScattering = cellScattering * (vec3(1.0) - sliceTransmittance) / max(vec3(1e-7), totalExtCoeff);
-
-			accumulatedScattering += integratedScattering * accumulatedTransmittance;
+			accumulatedScattering    += integratedScattering * accumulatedTransmittance;
 			accumulatedTransmittance *= sliceTransmittance;
 
-			vec4 lastScat = imageLoad(
-				uImages3DRGBA16FRead[scatIdx],
-				vox
-			);
+			vec4 lastScat  = imageLoad(uImages3DRGBA16FRead[scatIdx], vox);
+			vec4 lastTrans = imageLoad(uImages3DRGBA16FRead[extIdx],  vox);
 
-			vec4 lastTrans = imageLoad(
-				uImages3DRGBA16FRead[extIdx],
-				vox
-			);
-
-			imageStore(
-				uImages3DGenericWrite[scatIdx],
-				vox,
-				0.5*(lastScat+vec4(accumulatedScattering, emissivity))
-			);
-
-			imageStore(
-				uImages3DGenericWrite[extIdx],
-				vox,
-				0.5*(lastTrans + vec4(accumulatedTransmittance, 1.0))
-			);
+			imageStore(uImages3DGenericWrite[scatIdx], vox, 0.5 * (lastScat  + vec4(accumulatedScattering, medium.emissivity)));
+			imageStore(uImages3DGenericWrite[extIdx],  vox, 0.5 * (lastTrans + vec4(accumulatedTransmittance, 1.0)));
 		}
 	}
 }
