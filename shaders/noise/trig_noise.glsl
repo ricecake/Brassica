@@ -533,3 +533,35 @@ vec3 cross_noise_fbm(vec3 p, vec3 dir, int oct, float phase, out mat3 out_jacobi
 	out_jacobian = jacobian / max_amp;
 	return val / max_amp;
 }
+
+vec3 trigNoiseGrad(vec3 p, out mat3 grad) {
+    vec3 s = sin(p);
+    vec3 c = cos(p.yzx);
+    vec3 v = cross(s, c);
+
+    vec3 col0 = vec3(-s.y * s.x, -cos(2.0 * p.x),  c.z * c.y);
+    vec3 col1 = vec3( c.z * c.x, -s.z * s.y,      -cos(2.0 * p.y));
+    vec3 col2 = vec3(-cos(2.0 * p.z), c.y * c.x,  -s.x * s.z);
+    grad = mat3(col0, col1, col2);
+
+    return v;
+}
+
+vec3 trigNoiseFbmGrad(vec3 p, float time, out mat3 grad) {
+    const mat3 rot = mat3(
+         0.00,  0.80,  0.60,
+        -0.80,  0.36, -0.48,
+        -0.60, -0.48,  0.64
+    );
+
+    mat3 g0, g1;
+    vec3 p0 = p + vec3(0.0, time, 0.0);
+    vec3 n0 = trigNoiseGrad(p0, g0);
+
+    mat3 m1 = rot * 2.03;
+    vec3 p1 = m1 * p + vec3(17.3, -time * 1.3, 9.1);
+    vec3 n1 = trigNoiseGrad(p1, g1);
+
+    grad = 0.65 * g0 + 0.35 * (g1 * m1);
+    return 0.65 * n0 + 0.35 * n1;
+}
