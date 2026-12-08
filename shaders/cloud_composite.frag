@@ -197,15 +197,6 @@ void main() {
 	vec3 farTransmittance = clamp(totalTransmittance / safeNearTransmittance, vec3(0.0), vec3(1.0));
 	vec3 farScattering = max(vec3(0.0), (totalScattering - nearScattering) / safeNearTransmittance);
 
-	// Sky-view LUT: the back-most thing in the stack (true open sky, or whatever's behind a
-	// gap) -- folded into the far segment specifically so it naturally ends up behind the cloud
-	// in the composite below; the compositing order itself now handles cloud occlusion of it, no
-	// manual cloud-transmittance attenuation needed the way the altitude-threshold version did.
-	if (!hasSurface && push.skyViewIndex > 0u && push.skyViewIndex != 0xFFFFFFFFu && camAltKM >= waterLevelKM) {
-		vec3 skyColor = sampleSkyView(push.skyViewIndex, worldRayDir);
-		farScattering += skyColor * farTransmittance * u_skyConvergence;
-	}
-
 	// === Composite: far fog (behind cloud) -> cloud -> near fog (in front of cloud) ===
 	vec3 result = background * farTransmittance + farScattering;
 	result = result * cloudTransmittance + cloudRgb;

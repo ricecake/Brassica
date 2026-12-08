@@ -56,8 +56,8 @@ float evaluateDirectionalShadow(
 
 	float cosTheta = clamp(dot(N, L), 0.0, 1.0);
 	float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
-	const float minBias = 0.1;
-	const float maxBias = 0.5;
+	const float minBias = 0.01;
+	const float maxBias = 0.05;
 	vec3 rayOrigin = fragPos + (L * cosTheta * minBias) + (N * sinTheta * maxBias);
 
 	// Terrain shadow map and cloud Beer shadow map are authored for the primary directional light (index 0).

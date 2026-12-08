@@ -233,6 +233,11 @@ float froxelNormToDist(float zNorm, float maxDist, float alpha) {
 	return maxDist * (exp(alpha * zNorm) - 1.0) / (exp(alpha) - 1.0);
 }
 
+float froxelDistToNorm(float dist, float maxDist, float alpha) {
+    float normDist = clamp(dist / maxDist, 0.0, 1.0);
+    return log(1.0 + normDist * (exp(alpha) - 1.0)) / alpha;
+}
+
 float calculateVolumetricTerrainShadow(vec3 worldPos, vec3 lightDir, uint shadowMapIndex, uint gridDim) {
 	if (shadowMapIndex == 0xFFFFu || shadowMapIndex == 0u) return 1.0;
 
@@ -289,20 +294,6 @@ vec3 evaluateLocalLightScattering(Light light, vec3 worldPos, vec3 viewRayDir, f
 }
 
 void traceTerrainOcclusionSafe(TerrainOcclusionContext ctx, vec3 origin, vec3 dir, inout float distance) {
-	// EXPERIMENT (2026-11-17, unconfirmed): widened from 0.3 (~72.5 degrees) after a real-hardware
-	// report of dark "pillars" that aren't strongly tied to the camera's overall look angle, each
-	// fixed to one spot while the camera stays within a small area and vanishing/reappearing
-	// elsewhere once it moves far enough -- consistent with this same degenerate-first-step false
-	// HIT, just triggered by a ray that isn't quite steep enough for the old threshold to skip,
-	// against whatever local terrain roughness happens to be nearby right now (hence "fixed" per
-	// camera position, since it's that nearby cell's own data, and it moving on once the camera's
-	// local terrain cell changes). Confirm on real hardware before trusting this value; if pillars
-	// persist, the root fix likely needs to bound terrainMarchStep's own first step near the
-	// origin instead of widening this skip further.
-	const float kMinHorizontalComponent = 0.5; // ~60 degrees above/below horizontal
-	if (length(dir.xz) < kMinHorizontalComponent) {
-		return;
-	}
 	isDirectionOccludedByTerrain(ctx, origin, dir, distance);
 }
 
@@ -310,6 +301,53 @@ vec3 getTransmittance(float r, float mu) {
 	vec2 uv = transmittanceToUV(r, mu);
 	uint transmittanceLUTIndex = unpackHigh16(push.indices2.x);
 	return SAMPLE_LINEAR(transmittanceLUTIndex, uv).rgb;
+}
+
+// Helper in volumetric_froxel_gen.comp
+vec3 reprojectFroxelUVW(vec3 worldPos, float maxDist, float alpha, float tanHalfFov, float aspect) {
+	vec4 prevClip = uPreviousViewProjMatrix * vec4(worldPos, 1.0);
+	if (prevClip.w <= 0.001) return vec3(-1.0);
+
+	vec3 prevNDC = prevClip.xyz / prevClip.w;
+	vec2 prevUV  = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
+
+	// Exact Euclidean distance from previous camera position without needing uPreviousCameraPosition
+	float prevRayLen = prevClip.w * length(vec3(prevNDC.x * aspect * tanHalfFov, prevNDC.y * tanHalfFov, 1.0));
+	float prevZNorm  = froxelDistToNorm(prevRayLen, maxDist, alpha);
+	float prevZTex   = (prevZNorm * 63.0 + 0.5) / 64.0;
+
+	return vec3(prevUV, prevZTex);
+}
+
+// Returns unnormalized 3D texture coordinates in [0, texDims), with texel centers at (i + 0.5).
+// Returns vec3(-1.0) when the reprojected point falls outside the previous frustum.
+vec3 reprojectFroxelTexCoord(
+	vec3  worldPos,
+	ivec3 texDims,
+	float maxDist,
+	float alpha,
+	float tanHalfFov,
+	float aspect
+) {
+	vec4 prevClip = uPreviousViewProjMatrix * vec4(worldPos, 1.0);
+	if (prevClip.w <= 0.001) return vec3(-1.0);
+
+	vec3 prevNDC = prevClip.xyz / prevClip.w;
+	if (any(lessThan(prevNDC.xy, vec2(-1.0))) || any(greaterThan(prevNDC.xy, vec2(1.0)))) {
+		return vec3(-1.0);
+	}
+
+	float prevRayLen = prevClip.w * length(vec3(prevNDC.x * aspect * tanHalfFov, prevNDC.y * tanHalfFov, 1.0));
+	float prevZNorm  = froxelDistToNorm(prevRayLen, maxDist, alpha);
+	if (prevZNorm < 0.0 || prevZNorm > 1.0) {
+		return vec3(-1.0);
+	}
+
+	vec2 prevUV   = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
+	vec3 texCoord = vec3(prevUV, prevZNorm) * vec3(texDims);
+
+	// Keep floor(texCoord) strictly within [0, texDims - 1] on exact upper-edge hits
+	return clamp(texCoord, vec3(0.0), vec3(texDims) - vec3(1e-4));
 }
 
 void main() {
@@ -359,34 +397,15 @@ void main() {
 	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * PI;
 	float sunElevation = max(0.0, push.sunDir.y);
 	float lowSunFactor = 1.0 - smoothstep(0.0, 0.45, sunElevation);
-	// float baseDirectSunScatteringBoost = 1.0 + lowSunFactor * 1.5;
 	float baseDirectSunScatteringBoost = 1.0 + lowSunFactor * 0.35;
 	float sunAnisotropyG = mix(push.sunColor.w, 0.82, lowSunFactor * 0.7);
 	float cosTheta = dot(viewRayDir, push.sunDir.xyz);
 
+	ivec3 texSize = imageSize(uImages3DRGBA16FRead[cascadeScatteringIdx[0]]);
+
 	float cascadeRanges[3] = float[3](300.0, 3000.0, 100000.0);
 	const float kExpAlpha = 3.5;
 
-	// Conservative "furthest this column can possibly need to march" distance, computed once per
-	// column (cascade-independent -- it's a property of the ray itself) rather than per-voxel.
-	// Two independent sources, combined by taking the nearer: a real hierarchical ray/terrain
-	// trace (same traceTerrainOcclusion machinery foliage/decor shadows already use -- far more
-	// precise than a flat min-height threshold, and cheap since it runs once per column, not once
-	// per voxel), and a HiZ min-depth query over this column's own screen-space footprint
-	// (catches everything else already in the GBuffer this frame -- foliage, models, water --
-	// that the terrain-only trace can't see). Neither test can see what's beyond the farthest
-	// cascade, so both start from that bound.
-	//
-	// DEBUG TOGGLES (temporary, for isolating the all-black-below-cloud-layer report -- see
-	// their own comments below for current status). Both at 0 reproduces the pre-S3 behavior
-	// (opaqueDist always == farthest cascade, no early-exit).
-#define DEBUG_VOLUMETRIC_TERRAIN_OCCLUSION 1
-	// Confirmed via real-hardware A/B test to be the source of a full-screen-black regression --
-	// suspected cause is HiZTexture (Lifetime::History) read via a plain Read<>()/ctx.Index<>()
-	// in the SAME frame as its producer, which RelationalCompiler.hpp's zero-init-if-no-active-
-	// writer-precedes-this-read check exempts for Persistent/External lifetimes but not History
-	// (see its hasActiveWriterPreceding comment) -- plausible, not yet confirmed with a GPU
-	// capture. Disabled pending that; re-enable to test once fixed.
 	float opaqueDist = cascadeRanges[2];
 	{
 		TerrainOcclusionContext terrainOccCtx =
@@ -419,17 +438,17 @@ void main() {
 		opaqueDist = min(opaqueDist, terrainDist);
 	}
 
-vec3  sDir = normalize(push.sunDir.xyz);
-float k1DotCam[NUM_FOG_PAIRS], k1DotView[NUM_FOG_PAIRS], k1DotSun[NUM_FOG_PAIRS];
-float k2DotCam[NUM_FOG_PAIRS], k2DotView[NUM_FOG_PAIRS], k2DotSun[NUM_FOG_PAIRS];
-for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
-    k1DotCam[i]  = dot(FOG_WAVE_K1[i], push.cameraPos.xyz);
-    k1DotView[i] = dot(FOG_WAVE_K1[i], viewRayDir);
-    k1DotSun[i]  = dot(FOG_WAVE_K1[i], sDir);
-    k2DotCam[i]  = dot(FOG_WAVE_K2[i], push.cameraPos.xyz);
-    k2DotView[i] = dot(FOG_WAVE_K2[i], viewRayDir);
-    k2DotSun[i]  = dot(FOG_WAVE_K2[i], sDir);
-}
+	vec3  sDir = normalize(push.sunDir.xyz);
+	float k1DotCam[NUM_FOG_PAIRS], k1DotView[NUM_FOG_PAIRS], k1DotSun[NUM_FOG_PAIRS];
+	float k2DotCam[NUM_FOG_PAIRS], k2DotView[NUM_FOG_PAIRS], k2DotSun[NUM_FOG_PAIRS];
+	for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
+		k1DotCam[i]  = dot(FOG_WAVE_K1[i], push.cameraPos.xyz);
+		k1DotView[i] = dot(FOG_WAVE_K1[i], viewRayDir);
+		k1DotSun[i]  = dot(FOG_WAVE_K1[i], sDir);
+		k2DotCam[i]  = dot(FOG_WAVE_K2[i], push.cameraPos.xyz);
+		k2DotView[i] = dot(FOG_WAVE_K2[i], viewRayDir);
+		k2DotSun[i]  = dot(FOG_WAVE_K2[i], sDir);
+	}
 
 	for (int c = 0; c < 3; ++c) {
 		uint scatIdx = cascadeScatteringIdx[c];
@@ -446,59 +465,70 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 		// dist only increases with z, so once true it stays true for the rest of this cascade.
 		bool columnOpaque = false;
 
-		// float jitter = InterleavedGradientNoise(vec2(xy), int(uFrameIndex));
+		// float jitter = InterleavedGradientNoise(vec2(xy.yx), int(uFrameIndex));
 
-		// float jitter = mortonOwenThreshold(ivec2(floatBitsToInt(xy.x), floatBitsToInt(xy.y)), int(uFrameIndex));
+		// float jitter = mortonOwenThreshold(ivec2((xy.x), (xy.y)), int(uFrameIndex));
 		for (int z = 0; z < 64; ++z) {
 			ivec3 vox = ivec3(xy.x, xy.y, z);
 
+
+			float jitter      = 0.5*InterleavedGradientNoise(vec2(xy), int(uFrameIndex)) - 0.5;
 			float zNearNorm = float(z) / 64.0;
 			float zFarNorm = float(z + 1) / 64.0;
-			float zCenterNorm = (float(z) + 0.5) / 64.0;
+			// float zCenterNorm = (float(z) + 0.5) / 64.0;
+			float zCenterNorm = clamp((float(z) + 0.5 + jitter) / 64.0, zNearNorm, zFarNorm);
 
 			float distNear = froxelNormToDist(zNearNorm, maxDist, kExpAlpha);
 			float distFar = froxelNormToDist(zFarNorm, maxDist, kExpAlpha);
 			float dist = froxelNormToDist(zCenterNorm, maxDist, kExpAlpha);
 			float voxelSizeZ = max(0.001, distFar - distNear);
 
-			vec3 worldPos = push.cameraPos.xyz + viewRayDir * dist;
+			vec3 worldPos = push.cameraPos.xyz +viewRayDir * dist;
+			float dropOff = terrainDropOff(worldPos.xz);
+			worldPos.y += dropOff;
+			// if(c > 0 && uFrameIndex % (c+1) != 0) {
+			// 	vec3 prevTexCoord = reprojectFroxelTexCoord(worldPos, texSize, maxDist, kExpAlpha, tanHalfFov, aspect);
+			// 	vec4 lastScat = imageLoad(
+			// 		uImages3DRGBA16FRead[scatIdx],
+			// 		ivec3(floor(prevTexCoord))
+			// 	);
+
+			// 	vec4 lastTrans = imageLoad(
+			// 		uImages3DRGBA16FRead[extIdx],
+			// 		ivec3(floor(prevTexCoord))
+
+			// 	);
+
+			// 	if (lastTrans.w > 0.0) {
+			// 		imageStore(
+			// 			uImages3DGenericWrite[scatIdx],
+			// 			vox,
+			// 			lastScat
+			// 		);
+
+			// 		imageStore(
+			// 			uImages3DGenericWrite[extIdx],
+			// 			vox,
+			// 			lastTrans
+			// 		);
+			// 		continue;
+			// 	}
+			// }
+
 
 			float visibleFraction = clamp((opaqueDist - distNear) / voxelSizeZ, 0.0, 1.0);
 			float effectiveVoxelSizeZ = voxelSizeZ * visibleFraction;
 
-			// distNear, not the voxel's center (dist) -- with exponential Z-sizing, a far voxel
-			// can span thousands of metres, and killing it as soon as its CENTER crosses
-			// opaqueDist discards its entire near half, which can still be legitimately visible
-			// well before the real occluder. Comparing the near edge only ever kills a voxel
-			// once its whole span, including the nearest point, is actually past it.
 			if (!columnOpaque && distNear >= opaqueDist) {
-				// Past real geometry (terrain trace or HiZ) -- there's no fog volume left to
-				// render beyond an opaque surface, so the correct sentinel is "nothing here"
-				// (transmittance 1, the same no-fog-contribution value cloud_composite.frag's own
-				// sampleFroxelCascade already returns on its early-outs), not "fully opaque"
-				// (transmittance 0). Clamping to 0 here was painting an extra, unearned coat of
-				// black fog directly onto the terrain's own already-lit color right at the
-				// occlusion boundary -- visible as a dark band that shifts with that boundary's
-				// own frame-to-frame jitter.
 				columnOpaque = true;
-				// accumulatedTransmittance = vec3(1.0);
 			} else if (!columnOpaque && dot(accumulatedTransmittance, vec3(0.3333)) < 0.05) {
-				// The fog itself has already attenuated nearly everything behind it -- a real
-				// physical result of accumulation, not a boundary artifact. Round down to exactly
-				// 0 purely to skip the remaining voxels' work; unlike the geometry case above,
-				// this one's sentinel value is correct as "fully opaque" already.
 				columnOpaque = true;
 				accumulatedTransmittance = vec3(0.0);
 			}
 
 			if (columnOpaque) {
-				// Past a known real surface (terrain trace or HiZ) or already fully extinct --
-				// skip every bit of the expensive weather/density/lighting work below for the
-				// rest of this cascade. Still write every voxel every frame (never leave a texel
-				// unwritten) so there's no uninitialized-read risk downstream; the written value
-				// is just frozen at "nothing more visible from here on."
-				imageStore(uImages3DGenericWrite[nonuniformEXT(scatIdx)], vox, vec4(accumulatedScattering, 0.0));
-				imageStore(uImages3DGenericWrite[nonuniformEXT(extIdx)], vox, vec4(accumulatedTransmittance, 1.0));
+				imageStore(uImages3DGenericWrite[scatIdx], vox, vec4(accumulatedScattering, 0.0));
+				imageStore(uImages3DGenericWrite[extIdx], vox, vec4(accumulatedTransmittance, 0.0));
 				continue;
 			}
 
@@ -513,24 +543,11 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 			float weatherType      = weatherSample.g; // Weather type [0..1]
 			float weatherMoisture  = weatherSample.b; // Moisture content [0..1]
 
-			// Total precipitation intensity factor (high moisture + cloud coverage)
-			float precipFactor = smoothstep(0.35, 0.9, weatherMoisture) * smoothstep(0.2, 0.6, weatherCoverage);
-
-			// Rain/snow originates from the cloud layer -- structurally contain it there instead
-			// of relying only on the independent camera-altitude fade a few lines down (which
-			// fades by the CAMERA's altitude, not this voxel's, and was the real reason
-			// precipitation tint could read as leaking above the cloud deck when viewed from
-			// above it). Fades out across the cloud band itself rather than a hard cutoff, to
-			// avoid a visible seam at the boundary.
-			precipFactor *= 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, CLOUD_LAYER_TOP, worldPos.y);
-
-			// Determine temperature and snow conditions:
-			// weatherType reflects normalized temperature / instability [0..1]
-			// Temperature decreases with altitude (adiabatic lapse rate: ~25C per 5000m)
+			float precipFactor = smoothstep(0.5, 0.75, weatherMoisture) * smoothstep(0.9, 0.95, weatherCoverage);
+			precipFactor *= 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, 0.05*CLOUD_LAYER_TOP, worldPos.y);
 			float altitudeLapse = (max(0.0, worldPos.y) / 5000.0) * 0.25;
 			float effectiveTemp = clamp(weatherType - altitudeLapse, 0.0, 1.0);
 
-			// Snow transitions below 0.35, fully snowy below 0.20
 			float snowFraction = 1.0 - smoothstep(0.20, 0.35, effectiveTemp);
 			float rainFactor = precipFactor * (1.0 - snowFraction);
 			float snowFactor = precipFactor * snowFraction;
@@ -550,16 +567,32 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 				distNear, effectiveVoxelSizeZ, k1DotCam, k1DotView, k2DotCam, k2DotView, push.cameraPos.w
 			);
 
-			// Atmospheric Rayleigh and Mie scattering coefficients
+			// // Atmospheric Rayleigh and Mie scattering coefficients
+			// float heightM = max(0.0, worldPos.y);
+			// float rayleighDensity = exp(-heightM / (1000.0*kRayleighScaleHeight));
+			// vec3 rayleighScat = u_rayleighScale*0.001*kRayleighScattering * rayleighDensity;
+			// vec3 rayleighExt = rayleighScat;
+
+			// float humidityFactor = 1.0 + weatherMoisture * u_mieHumidityBoost;
+			// float mieDensity = exp(-heightM / (1000.0*kMieScaleHeight));
+			// vec3 mieScat = u_mieScale*0.001*kMieScattering * mieDensity * humidityFactor;
+			// vec3 mieExt = u_mieScale*kMieExtinction * mieDensity * humidityFactor;
+
+
+			const float kInvKmToM = 0.001;
+
 			float heightM = max(0.0, worldPos.y);
-			float rayleighDensity = exp(-heightM / 8000.0);
-			vec3 rayleighScat = vec3(5.8e-6, 1.35e-5, 3.31e-5) * rayleighDensity;
-			vec3 rayleighExt = rayleighScat;
+			float heightKM = heightM * kInvKmToM;
+
+			float rayleighDensity = getRayleighDensity(heightKM);
+			vec3 rayleighScat = (kRayleighScattering * kInvKmToM) * u_rayleighScale * rayleighDensity;
+			vec3 rayleighExt  = rayleighScat;
 
 			float humidityFactor = 1.0 + weatherMoisture * u_mieHumidityBoost;
-			float mieDensity = exp(-heightM / 1200.0);
-			vec3 mieScat = vec3(3.996e-6) * mieDensity * humidityFactor;
-			vec3 mieExt = vec3(3.996e-6 + 4.4e-6) * mieDensity * humidityFactor;
+			float mieDensity = getMieDensity(heightKM);
+			vec3 mieScat = vec3(0.92, 0.95, 1.0) * (kMieScattering * kInvKmToM) * u_mieScale * mieDensity * humidityFactor;
+			vec3 mieExt  = (kMieExtinction * kInvKmToM) * u_mieScale * mieDensity * humidityFactor;
+			vec3 ozoneExt = (kOzoneAbsorption * kInvKmToM) * getOzoneDensity(heightKM);
 
 			// Optical properties: base air haze, rain droplets, and crystalline snow
 			vec3 baseScatteringCoeff = vec3(0.92, 0.95, 1.0);
@@ -568,12 +601,11 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 			vec3 precipScatteringCoeff = mix(rainScatteringCoeff, snowScatteringCoeff, snowFraction);
 			vec3 fogScatCoeff = 0.125*density * mix(baseScatteringCoeff, precipScatteringCoeff, precipFactor);
 
-			// Force ALL moisture to strictly conserve energy (albedo == 1.0 everywhere in air)
 			vec3 fogExtCoeff = fogScatCoeff;
 			float emissivity = 0.001 * density;
 
 			vec3 totalScatCoeff = fogScatCoeff + rayleighScat + mieScat;
-			vec3 totalExtCoeff = fogExtCoeff + rayleighExt + mieExt;
+			vec3 totalExtCoeff = fogExtCoeff + rayleighExt + mieExt + ozoneExt;
 
 			// Low sun elevation godray boost and anisotropy -- sunElevation/lowSunFactor/
 			// sunAnisotropyG hoisted above the cascade/z loop (push.sunDir/push.sunColor-only,
@@ -594,8 +626,10 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 				vec3 wScatBase = vec3(0.015, 0.035, 0.045) * u_waterScale;
 				vec3 wExtBase  = vec3(0.060, 0.020, 0.008) * u_waterScale;
 
-				// Fine uniform particle cloud: subtle low-frequency variation without turbulent air noise
-				float fineParticleMod = 0.95 + 0.05 * dot_noise(worldPos * 0.04, 0.05 * uTime);
+				float fineParticleMod = (1.0+(10*0.5+0.5*sin(density*uTime*0.1+length(worldPos))))*evalFogSliceWave(
+					distNear, effectiveVoxelSizeZ, k1DotCam, k1DotView, k2DotCam, k2DotView, uTime
+				);
+
 				vec3 waterScat = wScatBase * fineParticleMod;
 				vec3 waterExt  = wExtBase * fineParticleMod;
 
@@ -638,14 +672,11 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 				k1DotCam, k1DotView, k1DotSun, k2DotCam, k2DotView, k2DotSun, dist, push.cameraPos.w, upSunWeather
 			);
 
-			// --- 2. DIRECT SUN SCATTERING --- (cosTheta hoisted above the cascade/z loop --
-			// viewRayDir/sunDir-only, invariant per thread)
 			// --- 2. DIRECT SUN SCATTERING ---
 			float miePhase = dualHenyeyGreenstein(cosTheta, effectiveG);
 			float msPhase  = dualHenyeyGreenstein(cosTheta, effectiveG * 0.15);
 			float msWeight = clamp(0.15 + 0.35 * weatherMoisture + 0.25 * rainFactor + 0.35 * snowFactor, 0.10, 0.75);
 			float finalMiePhase = mix(miePhase, msPhase, msWeight);
-
 
 			float r_km = 600.0;
 			vec3 planetCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
@@ -653,13 +684,11 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 			float r_world = length(toPlanetCenter);
 			vec3 surfaceDir = normalize(toPlanetCenter);
 			float mu = dot(surfaceDir, push.sunDir.xyz);
-			vec3 atmosphereTransmittance = getTransmittance(r_km, mu);
+			vec3 atmosphereTransmittance = getTransmittance(max(kEarthRadius, r_world * 0.001), mu);
 
 			vec3 sunScat   = atmosphereTransmittance * push.sunColor.rgb * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
-			// vec3 sunScat   = vec3(100,0,0) * push.sunDir.w * shadowTerm * directSunScatteringBoost * waterSunAttenuation;
 			vec3 directSun = (totalScatCoeff * finalMiePhase) * sunScat;
 
-						// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
 			// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
 			vec3 skyAmbient = vec3(0.20, 0.35, 0.55) * max(0.2, push.sunDir.y) + vec3(0.05, 0.08, 0.12);
 			if (skyViewIndex != 0xFFFFu && skyViewIndex != 0u) {
@@ -687,28 +716,13 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 			float diffusedTransmittance = dot(msTransmittance, vec3(0.15, 0.45, 0.40)) + 0.05;
 			float powder                = 1.0 - exp(-opticalDepth * 2.0);
 
-			// vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y);
-			// skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
-
-			// float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.2 + snowFactor * 1.8, 0.0, 2.0);
-			// skyAmbient *= ambientMSBoost;
-			// vec3 ambientScat = (fogScatCoeff + mieScat) * skyAmbient + (rayleighScat * length(skyAmbient));
-
-
-			// --- 3. CLOUD IRRADIANCE & SKY AMBIENT ---
-			// Attenuate injected cloud tint by cloud shadow transmittance and omit ambientMSBoost
-			// so diffuse sky scatter cannot exceed dome radiance over long sightlines
 			vec3 cloudTint = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y) * mix(0.25, 1.0, cloudTransmittance);
 			skyAmbient += cloudTint * (diffusedTransmittance * powder) * 0.6;
-			// vec3 ambientScat = (fogScatCoeff + mieScat + rayleighScat) * skyAmbient;
 			float ambientMSBoost = 1.0 + clamp(effMoisture + rainFactor * 1.1 + snowFactor * 1.3, 0.0, 1.50);
 			skyAmbient *= ambientMSBoost;
 			vec3 ambientScat = (fogScatCoeff + mieScat) * skyAmbient + (rayleighScat * length(skyAmbient));
 
 			// --- 4. UPWELLING GROUND BOUNCE ---
-			// Sun hits the terrain and bounces back UP into the fog.
-			// When looking down from the air, this creates highly-visible forward scattering.
-			// Snowy ground has significantly higher albedo than bare earth / moist vegetation.
 			float groundSnowFactor = clamp(snowFraction * 1.2 + (1.0 - smoothstep(0.15, 0.35, effectiveTemp)), 0.0, 1.0);
 			vec3 averageTerrainAlbedo = mix(vec3(0.18, 0.16, 0.12), vec3(0.85, 0.88, 0.92), groundSnowFactor);
 			vec3 upwellingEnergy = push.sunColor.rgb * push.sunDir.w * max(0.0, push.sunDir.y) * shadowTerm * averageTerrainAlbedo;
@@ -720,17 +734,6 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 			vec3 groundBounceScat = (fogScatCoeff + mieScat) * upwellingEnergy * upwellingPhase;
 
 			// --- 5. LOCAL LIGHTS & INTEGRATION ---
-			// Cluster-grid lookup (shaders/effects/cluster_light_assignment.comp's output)
-			// instead of a flat 4-CPU/28-GPU scan of the whole light buffer -- that cap meant
-			// fog could only ever see the first 28 GPU lights by buffer index, regardless of
-			// whether they were anywhere near this froxel, so most of the 512-light GPU budget
-			// (fireflies, lightning) was simply invisible to volumetric fog. Mirrors
-			// clustered_lighting.glsl's evaluateClusteredLightContributionPBR exactly: the local
-			// cluster for this sample's own position, plus the global bucket (uClusters[3456])
-			// for large-radius lights that don't fit per-cluster binning -- lightning's flash
-			// lights are exactly this case (radius >> cluster_light_assignment.comp's 500m
-			// global-bucket threshold), so skipping the global bucket here would have made this
-			// still invisible to fog for the one case that most motivated the change.
 			uint    clusterIndex = getClusterIndex(worldPos);
 			Cluster localCluster = uClusters[clusterIndex];
 			Cluster globalCluster = uClusters[3456];
@@ -739,39 +742,30 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 			for (uint li = 0u; li < localCluster.cpuCount; ++li) {
 				uint lightIndex = localCluster.cpuLightIndices[li];
 				localLightScattering += evaluateLocalLightScattering(
-					uCpuLightsBuffers[nonuniformEXT(cpuLightsIndex)].lights[lightIndex], worldPos, viewRayDir, effectiveG
+					uCpuLightsBuffers[cpuLightsIndex].lights[lightIndex], worldPos, viewRayDir, effectiveG
 				);
 			}
 			for (uint li = 0u; li < globalCluster.cpuCount; ++li) {
 				uint lightIndex = globalCluster.cpuLightIndices[li];
 				localLightScattering += evaluateLocalLightScattering(
-					uCpuLightsBuffers[nonuniformEXT(cpuLightsIndex)].lights[lightIndex], worldPos, viewRayDir, effectiveG
+					uCpuLightsBuffers[cpuLightsIndex].lights[lightIndex], worldPos, viewRayDir, effectiveG
 				);
 			}
 			for (uint li = 0u; li < localCluster.count; ++li) {
 				uint lightIndex = localCluster.lightIndices[li];
 				localLightScattering += evaluateLocalLightScattering(
-					uGpuLightsBuffers[nonuniformEXT(gpuLightsIndex)].lights[lightIndex], worldPos, viewRayDir, effectiveG
+					uGpuLightsBuffers[gpuLightsIndex].lights[lightIndex], worldPos, viewRayDir, effectiveG
 				);
 			}
 			for (uint li = 0u; li < globalCluster.count; ++li) {
 				uint lightIndex = globalCluster.lightIndices[li];
 				localLightScattering += evaluateLocalLightScattering(
-					uGpuLightsBuffers[nonuniformEXT(gpuLightsIndex)].lights[lightIndex], worldPos, viewRayDir, effectiveG
+					uGpuLightsBuffers[gpuLightsIndex].lights[lightIndex], worldPos, viewRayDir, effectiveG
 				);
 			}
 
 			// Add the groundBounceScat to the final cell energy
 			vec3 cellScattering = directSun + ambientScat + groundBounceScat + localLightScattering + vec3(emissivity);//*vec3(0,100000,0);
-
-			// Smoothly fade this voxel's own contribution over whatever fraction of its span is
-			// still before opaqueDist, instead of letting the hard columnOpaque cutoff above
-			// apply all-or-nothing at voxel granularity -- the boundary voxel straddling the
-			// terrain hit otherwise either contributes its full width or (next iteration) gets
-			// discarded entirely, either way a hard, visibly black edge once exponential Z-
-			// sizing makes that voxel wide. Self-scales with voxel width, so this is always
-			// "fade over this one voxel," not a fixed-distance fade that's invisible near the
-			// camera and huge far away.
 
 			vec3 sliceTransmittance = exp(-totalExtCoeff * effectiveVoxelSizeZ);
 			vec3 integratedScattering = cellScattering * (vec3(1.0) - sliceTransmittance) / max(vec3(1e-7), totalExtCoeff);
@@ -779,18 +773,26 @@ for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
 			accumulatedScattering += integratedScattering * accumulatedTransmittance;
 			accumulatedTransmittance *= sliceTransmittance;
 
-		// accumulatedScattering *= 0.0;
-		// accumulatedTransmittance = vec3(1.0);
-			imageStore(
-				uImages3DGenericWrite[nonuniformEXT(scatIdx)],
-				vox,
-				vec4(accumulatedScattering, emissivity)
+			vec4 lastScat = imageLoad(
+				uImages3DRGBA16FRead[scatIdx],
+				vox
+			);
+
+			vec4 lastTrans = imageLoad(
+				uImages3DRGBA16FRead[extIdx],
+				vox
 			);
 
 			imageStore(
-				uImages3DGenericWrite[nonuniformEXT(extIdx)],
+				uImages3DGenericWrite[scatIdx],
 				vox,
-				vec4(accumulatedTransmittance, 1.0)
+				0.5*(lastScat+vec4(accumulatedScattering, emissivity))
+			);
+
+			imageStore(
+				uImages3DGenericWrite[extIdx],
+				vox,
+				0.5*(lastTrans + vec4(accumulatedTransmittance, 1.0))
 			);
 		}
 	}
