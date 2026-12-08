@@ -309,6 +309,52 @@ vec3 froxelCornerRayDir(uint cornerX, uint cornerY, vec3 camRight, vec3 camUp, f
 	return normalize(ndcX * aspect * tanHalfFov * camRight + ndcY * tanHalfFov * camUp + camForward);
 }
 
+ivec3 reprojectFroxelTexCoord(
+	vec3  worldPos,
+	ivec3 texDims,
+	float maxDist,
+	float alpha,
+	float tanHalfFov,
+	float aspect
+) {
+	vec4 prevClip = uPreviousViewProjMatrix * vec4(worldPos, 1.0);
+	if (prevClip.w <= 0.001) return ivec3(-1.0);
+
+	vec3 prevNDC = prevClip.xyz / prevClip.w;
+	if (any(lessThan(prevNDC.xy, vec2(-1.0))) || any(greaterThan(prevNDC.xy, vec2(1.0)))) {
+		return ivec3(-1.0);
+	}
+
+	float prevRayLen = prevClip.w * length(vec3(prevNDC.x * aspect * tanHalfFov, prevNDC.y * tanHalfFov, 1.0));
+	float prevZNorm  = froxelDistToNorm(prevRayLen, maxDist, alpha);
+	if (prevZNorm < 0.0 || prevZNorm > 1.0) {
+		return ivec3(-1.0);
+	}
+
+	vec2 prevUV   = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
+	// vec3 texCoord = vec3(prevUV, prevZNorm) * vec3(texDims);
+	ivec3 texCoord = ivec3(vec3(prevUV, prevZNorm) * texDims);
+
+	return clamp(texCoord, ivec3(0.0), texDims);
+	// Keep floor(texCoord) strictly within [0, texDims - 1] on exact upper-edge hits
+	// return clamp(texCoord, vec3(0.0), vec3(texDims) - vec3(1e-4));
+}
+
+vec3 reprojectFroxelUVW(vec3 worldPos, float maxDist, float alpha, float tanHalfFov, float aspect) {
+	vec4 prevClip = uPreviousViewProjMatrix * vec4(worldPos, 1.0);
+	if (prevClip.w <= 0.001) return vec3(-1.0);
+
+	vec3 prevNDC = prevClip.xyz / prevClip.w;
+	vec2 prevUV  = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
+
+	// Exact Euclidean distance from previous camera position without needing uPreviousCameraPosition
+	float prevRayLen = prevClip.w * length(vec3(prevNDC.x * aspect * tanHalfFov, prevNDC.y * tanHalfFov, 1.0));
+	float prevZNorm  = froxelDistToNorm(prevRayLen, maxDist, alpha);
+	float prevZTex   = (prevZNorm * 63.0 + 0.5) / 64.0;
+
+	return vec3(prevUV, prevZTex);
+}
+
 float computeColumnOpaqueDistance(
 	uvec2 xy,
 	vec3  camRight,
@@ -612,6 +658,7 @@ void main() {
 	vec3  camRight   = normalize(cross(push.camForward.xyz, push.camUp.xyz));
 	float tanHalfFov = push.camForward.w;
 	float aspect     = push.camUp.w;
+	ivec3 texDims = imageSize(uImages3DRGBA16FRead[idx.scat[0]]);
 
 	float ndcX = (((float(xy.x) + 0.5) / 128.0) * 2.0 - 1.0);
 	float ndcY = 1.0 - (((float(xy.y) + 0.5) / 96.0) * 2.0);
@@ -745,11 +792,19 @@ void main() {
 			accumulatedScattering    += integratedScattering * accumulatedTransmittance;
 			accumulatedTransmittance *= sliceTransmittance;
 
-			vec4 lastScat  = imageLoad(uImages3DRGBA16FRead[scatIdx], vox);
-			vec4 lastTrans = imageLoad(uImages3DRGBA16FRead[extIdx],  vox);
+			ivec3 prevVox = reprojectFroxelTexCoord(rawWorldPos, texDims, maxDist, kExpAlpha, tanHalfFov, aspect);
+			if (all(greaterThanEqual(prevVox, vec3(0.0))) && all(lessThanEqual(prevVox, texDims))) {
+				vec4 lastScat  = imageLoad(uImages3DRGBA16FRead[scatIdx], prevVox);
+				vec4 lastTrans = imageLoad(uImages3DRGBA16FRead[extIdx],  prevVox);
 
-			imageStore(uImages3DGenericWrite[scatIdx], vox, 0.5 * (lastScat  + vec4(accumulatedScattering, medium.emissivity)));
-			imageStore(uImages3DGenericWrite[extIdx],  vox, 0.5 * (lastTrans + vec4(accumulatedTransmittance, 1.0)));
+				// lastTrans.a < 0.99 indicates the voxel was occluded behind terrain last frame
+				float historyWeight = 0.90 * smoothstep(0.95, 1.0, lastTrans.a);
+				integratedScattering = mix(integratedScattering, lastScat.rgb, historyWeight);
+				sliceTransmittance   = mix(sliceTransmittance,   lastTrans.rgb,  historyWeight);
+			}
+
+			imageStore(uImages3DGenericWrite[scatIdx], vox, vec4(accumulatedScattering, medium.emissivity));
+			imageStore(uImages3DGenericWrite[extIdx],  vox, vec4(accumulatedTransmittance, 1.0));
 		}
 	}
 }
