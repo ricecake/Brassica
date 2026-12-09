@@ -13,6 +13,8 @@ namespace brassica {
 		float targetError{0.02f};
 		float normalWeight{0.8f};
 		float skinWeight{1.0f};
+		bool  sloppy{false};
+		bool  smoothNormals{false};
 	};
 
 	struct SimplifiedLodMesh {
@@ -25,6 +27,12 @@ namespace brassica {
 		std::span<const std::uint32_t> indices,
 		std::vector<GltfVertex>&       outWeldedVertices,
 		std::vector<std::uint32_t>&    outWeldedIndices
+	);
+
+	// Optimizes vertex cache locality, front-to-back overdraw, and vertex fetch order in place.
+	void OptimizeMeshGeometry(
+		std::vector<GltfVertex>&    vertices,
+		std::vector<std::uint32_t>& indices
 	);
 
 	// Simplifies on watertight (position + skin) topology and recomputes crease-aware normals

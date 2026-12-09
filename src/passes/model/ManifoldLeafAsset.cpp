@@ -79,7 +79,23 @@ namespace brassica {
 			return glm::angleAxis(std::acos(d), axis);
 		}
 
+		struct CanopySphere {
+			glm::vec3 center;
+			float     radius;
+		};
+
+		manifold::Manifold MakeOblateSphere(glm::vec3 center, float radius, float verticalSquash, int segments) {
+			manifold::Manifold s = manifold::Manifold::Sphere(static_cast<double>(radius), segments);
+			manifold::mat3x4   xform(
+                manifold::vec3(1.0, 0.0, 0.0),
+                manifold::vec3(0.0, static_cast<double>(verticalSquash), 0.0),
+                manifold::vec3(0.0, 0.0, 1.0),
+                manifold::vec3(center.x, center.y, center.z)
+            );
+			return s.Transform(xform);
+		}
 	} // namespace
+
 
 	manifold::Manifold BuildLeafCluster(
 		float leafSize, int leafCount, std::uint32_t seed, float widthRatio, float attachRadius
@@ -160,74 +176,88 @@ namespace brassica {
 		return canopy.Translate(manifold::vec3(clusterCenter.x, clusterCenter.y, clusterCenter.z));
 	}
 
-manifold::Manifold BuildGlobalCanopyHull(
-	const std::vector<glm::vec3>& terminalPoints, float leafSize, std::uint32_t seed
-) {
-	if (terminalPoints.empty()) {
-		return manifold::Manifold();
-	}
+	manifold::Manifold BuildGlobalCanopyHull(
+		const std::vector<glm::vec3>& terminalPoints, float leafSize, std::uint32_t seed
+	) {
+		if (terminalPoints.empty()) {
+			return manifold::Manifold();
+		}
 
-	std::vector<std::vector<glm::vec3>> clusters;
-	float clusterRadius = leafSize * 1.5f;
+		std::mt19937                          rng(seed ^ 0x9E3779B9u);
+		std::uniform_real_distribution<float> unit(0.0f, 1.0f);
 
-	for (const glm::vec3& pt : terminalPoints) {
-		bool foundCluster = false;
-		for (auto& cluster : clusters) {
-			// Check proximity against ALL points in the cluster to allow chaining
-			for (const glm::vec3& existingPt : cluster) {
-				if (glm::length(pt - existingPt) < clusterRadius) {
-					cluster.push_back(pt);
-					foundCluster = true;
+		const float baseRadius = std::max(0.18f, leafSize * 0.72f);
+		const float minSpacing = baseRadius * 0.55f;
+		const float bridgeThreshold = baseRadius * 1.45f;
+		const float maxBridgeDist = baseRadius * 2.60f;
+
+		std::vector<CanopySphere> candidates;
+		candidates.reserve(terminalPoints.size() * 3u);
+
+		// 1. Primary sphere + 1-2 slightly offset lobes per terminal branch tip
+		for (const glm::vec3& tip : terminalPoints) {
+			float r0 = baseRadius * (0.90f + 0.25f * unit(rng));
+			candidates.push_back({tip, r0});
+
+			int extraLobes = (terminalPoints.size() <= 12) ? 2 : 1;
+			for (int k = 0; k < extraLobes; ++k) {
+				float theta = unit(rng) * glm::two_pi<float>();
+				float upBias = (unit(rng) - 0.35f) * 0.45f;
+				glm::vec3 offsetDir = glm::normalize(glm::vec3(std::cos(theta), upBias, std::sin(theta)));
+				float     offsetDist = r0 * (0.38f + 0.25f * unit(rng));
+				float     rSub = r0 * (0.72f + 0.20f * unit(rng));
+				candidates.push_back({tip + offsetDir * offsetDist, rSub});
+			}
+		}
+
+		// 2. Bridge spheres between moderately separated tips so the canopy stays contiguous
+		for (std::size_t i = 0; i < terminalPoints.size(); ++i) {
+			float       bestDist = maxBridgeDist;
+			std::size_t bestIdx = terminalPoints.size();
+			for (std::size_t j = i + 1; j < terminalPoints.size(); ++j) {
+				float d = glm::distance(terminalPoints[i], terminalPoints[j]);
+				if (d > bridgeThreshold && d < bestDist) {
+					bestDist = d;
+					bestIdx = j;
+				}
+			}
+			if (bestIdx < terminalPoints.size()) {
+				glm::vec3 mid = 0.5f * (terminalPoints[i] + terminalPoints[bestIdx]);
+				mid.y += baseRadius * 0.12f;
+				candidates.push_back({mid, baseRadius * 0.85f});
+			}
+		}
+
+		// 3. Cull nearly-coincident spheres before CSG union to cut triangle count
+		std::vector<CanopySphere> accepted;
+		accepted.reserve(candidates.size());
+		for (const CanopySphere& c : candidates) {
+			bool redundant = false;
+			for (const CanopySphere& a : accepted) {
+				float d = glm::distance(c.center, a.center);
+				if (d < minSpacing && c.radius <= a.radius * 1.05f) {
+					redundant = true;
 					break;
 				}
 			}
-			if (foundCluster) break;
+			if (!redundant) {
+				accepted.push_back(c);
+			}
 		}
-		if (!foundCluster) {
-			clusters.push_back({pt});
-		}
-	}
 
-	std::vector<manifold::Manifold> clusteredHulls;
-	clusteredHulls.reserve(clusters.size());
-
-	for (const auto& cluster : clusters) {
+		// 10 circular segments keeps sphere silhouettes smooth while bounding CSG vertex count
+		constexpr int kCanopySphereSegments = 10;
 		std::vector<manifold::Manifold> spheres;
-		spheres.reserve(cluster.size());
-
-		for (const glm::vec3& pt : cluster) {
-			manifold::Manifold sphere = manifold::Manifold::Sphere(static_cast<double>(leafSize), 5);
-			// Flatten the spheres horizontally before hulling to create a bean-like profile
-			sphere = sphere.Scale(manifold::vec3(1.4, 0.6, 1.2));
-			spheres.push_back(sphere.Translate(manifold::vec3(pt.x, pt.y, pt.z)));
+		spheres.reserve(accepted.size());
+		for (const CanopySphere& s : accepted) {
+			float squash = 0.80f + 0.12f * unit(rng);
+			spheres.push_back(MakeOblateSphere(s.center, s.radius, squash, kCanopySphereSegments));
 		}
 
-		manifold::Manifold localHull = manifold::Manifold::Hull(spheres);
-
-		localHull = localHull.Warp([seed](manifold::vec3& v) {
-			float noise = std::sin(v.x * 4.0f + seed) *
-						  std::cos(v.y * 4.0f + seed) *
-						  std::sin(v.z * 4.0f + seed);
-			float displacement = 1.0f + (noise * 0.08f);
-			v.x *= displacement;
-			v.y *= displacement;
-			v.z *= displacement;
-		});
-
-		clusteredHulls.push_back(localHull);
+		if (spheres.size() == 1u) {
+			return spheres[0];
+		}
+		return manifold::Manifold::BatchBoolean(spheres, manifold::OpType::Add);
 	}
-
-	if (clusteredHulls.size() == 1) {
-		return clusteredHulls[0];
-	}
-
-	manifold::Manifold combined = manifold::Manifold::BatchBoolean(clusteredHulls, manifold::OpType::Add);
-	if (combined.Status() != manifold::Manifold::Error::NoError) {
-		spdlog::warn("BuildGlobalCanopyHull: boolean union failed, returning first cluster");
-		return clusteredHulls[0];
-	}
-
-	return combined;
-}
 
 } // namespace brassica

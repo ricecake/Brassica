@@ -255,31 +255,31 @@ namespace brassica {
 		std::vector<manifold::Manifold> segments;
 		segments.reserve(jointCount);
 		for (const ManifoldJointSpec& joint : joints) {
+			// Reduce radial tessellation on thin twigs while preserving trunk/branch roundness
+			float maxR = std::max(joint.radiusLow, joint.radiusHigh);
+			int   segDivs = (maxR > 0.0f && maxR < 0.08f) ? std::max(6, circularSegments - 3) : circularSegments;
+
 			manifold::Manifold segment;
 			if (joint.customShape) {
-				// Built in the same canonical local frame a straight cylinder would occupy (base
-				// at local z=0, growing to +Z) -- positioned the same way every other joint is.
 				segment = joint.customShape().Transform(SegmentTransform(joint.start, joint.end - joint.start));
 			} else if (!joint.curveWaypoints.empty()) {
-				// Already positioned in absolute rest-space (including its own straight-fallback
-				// paths) -- see BuildCurvedSegment's own comment for why no SegmentTransform
-				// applies here.
-				segment =
-					BuildCurvedSegment(joint.start, joint.end, joint.curveWaypoints, joint.radiusLow, joint.radiusHigh, circularSegments);
+				segment = BuildCurvedSegment(
+					joint.start, joint.end, joint.curveWaypoints, joint.radiusLow, joint.radiusHigh, segDivs
+				);
 			} else {
-				// Unchanged from before curves/custom shapes existed -- byte-identical output.
 				double height = static_cast<double>(glm::length(joint.end - joint.start));
 				segment = manifold::Manifold::Cylinder(
-					height, static_cast<double>(joint.radiusLow), static_cast<double>(joint.radiusHigh), circularSegments,
-					false
+					height, static_cast<double>(joint.radiusLow), static_cast<double>(joint.radiusHigh), segDivs, false
 				);
 				segment = segment.Transform(SegmentTransform(joint.start, joint.end - joint.start));
 			}
 			segment = segment.AsOriginal();
-			segments.push_back(segment);
+			segments.push_back(std::move(segment));
 		}
 
-		manifold::Manifold combined = manifold::Manifold::BatchBoolean(segments, manifold::OpType::Add);
+		manifold::Manifold combined = (segments.size() == 1u)
+			? std::move(segments[0])
+			: manifold::Manifold::BatchBoolean(segments, manifold::OpType::Add);
 		if (combined.Status() != manifold::Manifold::Error::NoError) {
 			spdlog::critical(
 				"BuildSkinnedManifoldAsset: boolean union failed with status {}", static_cast<int>(combined.Status())
@@ -287,22 +287,16 @@ namespace brassica {
 			return asset;
 		}
 
-		// Mesh-relation tracking, not interpolated properties -- exact, verified against
-		// external/manifold/test/manifold_test.cpp's own Decompose test, which unions several
-		// AsOriginal()-tagged shapes and recovers each one's triangles via runOriginalID
-		// afterward.
 		std::unordered_map<std::uint32_t, std::uint32_t> idToJoint;
 		for (std::uint32_t j = 0; j < jointCount; ++j) {
 			idToJoint[static_cast<std::uint32_t>(segments[j].OriginalID())] = j;
 		}
 
-		// CalculateNormals(0)/no-arg GetMeshGL() -- not CalculateNormals(3)/GetMeshGL(3) --
-		// verified empirically against the real vendored library, not assumed: normalIdx is an
-		// offset *past* the implicit 3 position channels, not an absolute property index. The
-		// library's own doc comment also flags the explicit-idx form as legacy, to be removed in
-		// a future release -- this is the recommended form, not just the one that happens to work
-		// (a real hardware-tested "pitch black" bug before this fix).
-		combined = combined.CalculateNormals(0);
+		// Use 180 deg crease angle when soft-blended organic canopies exist so sphere-sphere
+		// CSG intersections keep continuous smooth normals with zero split-normal seams.
+		bool hasBlendedCanopy =
+			std::any_of(joints.begin(), joints.end(), [](const ManifoldJointSpec& j) { return !j.blendJoints.empty(); });
+		combined = combined.CalculateNormals(0, hasBlendedCanopy ? 180.0 : 60.0);
 		manifold::MeshGL mesh = combined.GetMeshGL();
 
 		// Track every distinct joint that claims each vertex (not just the last-write-wins
@@ -350,52 +344,66 @@ for (std::size_t run = 0; run + 1 < mesh.runIndex.size(); ++run) {
 }
 
 // 2. Finalize primVertices with injected soft-skinning
-std::vector<GltfVertex> primVertices(mesh.NumVert());
-for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
-    std::size_t base = static_cast<std::size_t>(v) * mesh.numProp;
-    primVertices[v].position = glm::vec3(mesh.vertProperties[base], mesh.vertProperties[base + 1], mesh.vertProperties[base + 2]);
-    primVertices[v].normal = glm::vec3(mesh.vertProperties[base + 3], mesh.vertProperties[base + 4], mesh.vertProperties[base + 5]);
+// Compute characteristic branch spacing for smooth Gaussian skin falloff
+		float softSkinSigma = 0.75f;
+		for (const ManifoldJointSpec& j : joints) {
+			if (!j.blendJoints.empty() && j.blendJoints.size() >= 2) {
+				glm::vec3 bMin(1e30f), bMax(-1e30f);
+				for (std::uint32_t tj : j.blendJoints) {
+					bMin = glm::min(bMin, joints[tj].end);
+					bMax = glm::max(bMax, joints[tj].end);
+				}
+				float span = glm::length(bMax - bMin);
+				softSkinSigma = std::max(0.35f, span * 0.22f);
+				break;
+			}
+		}
+		const float invTwoSigmaSq = 1.0f / (2.0f * softSkinSigma * softSkinSigma);
 
-    // Override CSG tracking if this vertex belongs to a blended mesh
-    if (vertexBlendJoints[v] != nullptr) {
-        const auto& bJoints = *(vertexBlendJoints[v]);
+		std::vector<GltfVertex>                      primVertices(mesh.NumVert());
+		std::vector<std::pair<float, std::uint32_t>> dists;
 
-        // Calculate squared distance to all target branch tips
-        std::vector<std::pair<float, std::uint32_t>> dists;
-        dists.reserve(bJoints.size());
-        for (std::uint32_t tj : bJoints) {
-            float d2 = glm::dot(primVertices[v].position - joints[tj].end, primVertices[v].position - joints[tj].end);
-            dists.push_back({d2, tj});
-        }
+		for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
+			std::size_t base = static_cast<std::size_t>(v) * mesh.numProp;
+			primVertices[v].position =
+				glm::vec3(mesh.vertProperties[base], mesh.vertProperties[base + 1], mesh.vertProperties[base + 2]);
+			primVertices[v].normal =
+				glm::vec3(mesh.vertProperties[base + 3], mesh.vertProperties[base + 4], mesh.vertProperties[base + 5]);
 
-        // Sort to find the nearest joints
-        std::sort(dists.begin(), dists.end());
+			if (vertexBlendJoints[v] != nullptr) {
+				const auto& bJoints = *(vertexBlendJoints[v]);
+				dists.clear();
+				dists.reserve(bJoints.size());
+				for (std::uint32_t tj : bJoints) {
+					glm::vec3 anchor = glm::mix(joints[tj].start, joints[tj].end, 0.75f);
+					glm::vec3 diff = primVertices[v].position - anchor;
+					dists.emplace_back(glm::dot(diff, diff), tj);
+				}
 
-        float totalWeight = 0.0f;
-        glm::vec4 weights(0.0f);
-        glm::uvec4 jnts(0u);
+				int influenceCount = std::min(4, static_cast<int>(dists.size()));
+				std::partial_sort(dists.begin(), dists.begin() + influenceCount, dists.end());
 
-        // Take the top 4 closest joints for the vec4 envelope
-        int influenceCount = std::min(4, static_cast<int>(dists.size()));
-        for (int i = 0; i < influenceCount; ++i) {
-            float w = 1.0f / (dists[i].first + 1e-4f); // Inverse distance, epsilon to prevent div-by-zero
-            weights[i] = w;
-            jnts[i] = dists[i].second;
-            totalWeight += w;
-        }
+				float      totalWeight = 0.0f;
+				glm::vec4  weights(0.0f);
+				glm::uvec4 jnts(0u);
 
-        primVertices[v].joints = jnts;
-        primVertices[v].weights = weights / totalWeight; // Normalize to 1.0
-    }
-    // Otherwise, fall back to the flawless CSG rigid attribution for the trunk
-    else if (vertexJointCount[v] >= 2) {
-        primVertices[v].joints = glm::uvec4(vertexJoints[v][0], vertexJoints[v][1], 0u, 0u);
-        primVertices[v].weights = glm::vec4(0.5f, 0.5f, 0.0f, 0.0f);
-    } else {
-        primVertices[v].joints = glm::uvec4(vertexJoints[v][0], 0u, 0u, 0u);
-        primVertices[v].weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
-    }
-}
+				for (int i = 0; i < influenceCount; ++i) {
+					float w = std::exp(-dists[i].first * invTwoSigmaSq) + 1e-4f;
+					weights[i] = w;
+					jnts[i] = dists[i].second;
+					totalWeight += w;
+				}
+
+				primVertices[v].joints = jnts;
+				primVertices[v].weights = weights / totalWeight;
+			} else if (vertexJointCount[v] >= 2) {
+				primVertices[v].joints = glm::uvec4(vertexJoints[v][0], vertexJoints[v][1], 0u, 0u);
+				primVertices[v].weights = glm::vec4(0.5f, 0.5f, 0.0f, 0.0f);
+			} else {
+				primVertices[v].joints = glm::uvec4(vertexJoints[v][0], 0u, 0u, 0u);
+				primVertices[v].weights = glm::vec4(1.0f, 0.0f, 0.0f, 0.0f);
+			}
+		}
 
 
 
@@ -449,26 +457,31 @@ for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
 			}
 		}
 
-		// Upload welded vertices once per group; all LODs share this vertex slice.
-		// Base wood/stem/rock groups keep higher ratios & normal weight to preserve silhouettes;
-		// override groups (leaf/flower clusters) decimate more aggressively.
+for (MaterialGroup& g : groups) {
+			OptimizeMeshGeometry(g.lodVertices[0], g.lodIndices[0]);
+		}
+
 		constexpr std::array<LodLevelSpec, kModelMaxLods - 1> kBaseLodSpecs{{
-			{0.65f, 0.020f, 1.0f, 1.2f},
-			{0.40f, 0.050f, 0.8f, 1.0f},
-			{0.22f, 0.120f, 0.6f, 0.8f},
+			{0.65f, 0.020f, 1.0f, 1.2f, false, false},
+			{0.40f, 0.050f, 0.8f, 1.0f, false, false},
+			{0.22f, 0.120f, 0.6f, 0.8f, false, false},
 		}};
 		constexpr std::array<LodLevelSpec, kModelMaxLods - 1> kOverrideLodSpecs{{
-			{0.45f, 0.025f, 0.5f, 1.0f},
-			{0.22f, 0.065f, 0.4f, 0.8f},
-			{0.10f, 0.150f, 0.3f, 0.6f},
+			{0.45f, 0.025f, 0.5f, 1.0f, false, true},
+			{0.22f, 0.065f, 0.4f, 0.8f, false, true},
+			{0.10f, 0.150f, 0.3f, 0.6f, true,  true},
 		}};
 
 		std::uint32_t populatedLods = 1u;
 		for (std::uint32_t lod = 1; lod < kModelMaxLods; ++lod) {
 			bool anyReduced = false;
 			for (MaterialGroup& g : groups) {
-				const auto& specs = (g.materialIndex == materialIndex) ? kBaseLodSpecs : kOverrideLodSpecs;
-				SimplifiedLodMesh reduced = SimplifyMeshLod(g.lodVertices[0], g.lodIndices[0], specs[lod - 1]);
+				LodLevelSpec spec = (g.materialIndex == materialIndex)
+					? kBaseLodSpecs[lod - 1]
+					: kOverrideLodSpecs[lod - 1];
+				spec.smoothNormals = spec.smoothNormals && hasBlendedCanopy;
+
+				SimplifiedLodMesh reduced = SimplifyMeshLod(g.lodVertices[0], g.lodIndices[0], spec);
 				if (!reduced.indices.empty()) {
 					g.lodVertices[lod] = std::move(reduced.vertices);
 					g.lodIndices[lod] = std::move(reduced.indices);

@@ -8,13 +8,94 @@
 namespace brassica {
 
 	namespace {
-		constexpr std::size_t kMaxMeshletVerts = 128;
-		constexpr std::size_t kMaxMeshletTris = 128;
+		// 64v / 96p maps cleanly onto a 32-lane mesh shader workgroup (<= 2 verts & 3 tris per lane)
+		constexpr std::size_t kMaxMeshletVerts = 64;
+		constexpr std::size_t kMaxMeshletTris = 96;
+		constexpr float       kMeshletConeWeight = 0.35f;
 
 		struct SimplifyAttributes {
 			glm::vec3 normal;
 			glm::vec4 weights;
 		};
+
+		struct TopologyWeldKey {
+			glm::vec3  position;
+			glm::uvec4 joints;
+			glm::vec4  weights;
+		};
+
+		// Recomputes normals for simplified triangles, keeping smooth shading across angles
+		// <= ~56 deg (cylindrical trunks/branches) while splitting sharp creases (rocks/cones),
+		// or fully welding normals when smoothNormals is set (organic sphere canopies).
+		SimplifiedLodMesh RebuildLodNormals(
+			std::span<const GltfVertex>    topoVertices,
+			std::span<const std::uint32_t> indices,
+			bool                           smoothNormals
+		) {
+			const float       creaseCosThreshold = smoothNormals ? -1.0f : 0.55f;
+			const std::size_t triCount = indices.size() / 3u;
+
+			std::vector<glm::vec3>                  faceWeightedNormals(triCount, glm::vec3(0.0f));
+			std::vector<glm::vec3>                  faceUnitNormals(triCount, glm::vec3(0.0f, 1.0f, 0.0f));
+			std::vector<std::vector<std::uint32_t>> vertTris(topoVertices.size());
+
+			for (std::size_t t = 0; t < triCount; ++t) {
+				std::uint32_t i0 = indices[t * 3u + 0u];
+				std::uint32_t i1 = indices[t * 3u + 1u];
+				std::uint32_t i2 = indices[t * 3u + 2u];
+				glm::vec3     e1 = topoVertices[i1].position - topoVertices[i0].position;
+				glm::vec3     e2 = topoVertices[i2].position - topoVertices[i0].position;
+				glm::vec3     fn = glm::cross(e1, e2);
+				float         len = glm::length(fn);
+				if (len > 1e-8f) {
+					faceWeightedNormals[t] = fn;
+					faceUnitNormals[t] = fn / len;
+				}
+				vertTris[i0].push_back(static_cast<std::uint32_t>(t));
+				vertTris[i1].push_back(static_cast<std::uint32_t>(t));
+				vertTris[i2].push_back(static_cast<std::uint32_t>(t));
+			}
+
+			SimplifiedLodMesh out;
+			out.vertices.reserve(topoVertices.size());
+			out.indices.resize(indices.size());
+
+			std::vector<std::vector<std::pair<glm::vec3, std::uint32_t>>> emittedPerTopoVert(topoVertices.size());
+
+			for (std::size_t t = 0; t < triCount; ++t) {
+				const glm::vec3 refN = faceUnitNormals[t];
+				for (std::size_t c = 0; c < 3u; ++c) {
+					std::uint32_t tv = indices[t * 3u + c];
+					glm::vec3     accum(0.0f);
+					for (std::uint32_t adjT : vertTris[tv]) {
+						if (glm::dot(refN, faceUnitNormals[adjT]) >= creaseCosThreshold) {
+							accum += faceWeightedNormals[adjT];
+						}
+					}
+					float     nLen = glm::length(accum);
+					glm::vec3 finalN = (nLen > 1e-8f) ? (accum / nLen) : refN;
+
+					std::uint32_t outVertIdx = 0xFFFFFFFFu;
+					for (const auto& [existingN, existingIdx] : emittedPerTopoVert[tv]) {
+						if (glm::dot(existingN, finalN) > 0.9995f) {
+							outVertIdx = existingIdx;
+							break;
+						}
+					}
+					if (outVertIdx == 0xFFFFFFFFu) {
+						outVertIdx = static_cast<std::uint32_t>(out.vertices.size());
+						GltfVertex v = topoVertices[tv];
+						v.normal = finalN;
+						out.vertices.push_back(v);
+						emittedPerTopoVert[tv].emplace_back(finalN, outVertIdx);
+					}
+					out.indices[t * 3u + c] = outVertIdx;
+				}
+			}
+
+			OptimizeMeshGeometry(out.vertices, out.indices);
+			return out;
+		}
 	} // namespace
 
 	void WeldVertices(
@@ -48,88 +129,32 @@ namespace brassica {
 		);
 	}
 
-	namespace {
-		struct TopologyWeldKey {
-			glm::vec3  position;
-			glm::uvec4 joints;
-			glm::vec4  weights;
-		};
-
-		// Recomputes normals for simplified triangles, keeping smooth shading across angles
-		// <= ~56 deg (cylindrical trunks/branches) while splitting sharp creases (rocks/cones).
-		SimplifiedLodMesh RebuildLodNormals(
-			std::span<const GltfVertex>    topoVertices,
-			std::span<const std::uint32_t> indices
-		) {
-			constexpr float kCreaseCosThreshold = 0.55f; // ~56.6 degrees
-			const std::size_t triCount = indices.size() / 3u;
-
-			std::vector<glm::vec3> faceWeightedNormals(triCount, glm::vec3(0.0f));
-			std::vector<glm::vec3> faceUnitNormals(triCount, glm::vec3(0.0f, 1.0f, 0.0f));
-			std::vector<std::vector<std::uint32_t>> vertTris(topoVertices.size());
-
-			for (std::size_t t = 0; t < triCount; ++t) {
-				std::uint32_t i0 = indices[t * 3u + 0u];
-				std::uint32_t i1 = indices[t * 3u + 1u];
-				std::uint32_t i2 = indices[t * 3u + 2u];
-				glm::vec3 e1 = topoVertices[i1].position - topoVertices[i0].position;
-				glm::vec3 e2 = topoVertices[i2].position - topoVertices[i0].position;
-				glm::vec3 fn = glm::cross(e1, e2);
-				float     len = glm::length(fn);
-				if (len > 1e-8f) {
-					faceWeightedNormals[t] = fn; // area-weighted
-					faceUnitNormals[t] = fn / len;
-				}
-				vertTris[i0].push_back(static_cast<std::uint32_t>(t));
-				vertTris[i1].push_back(static_cast<std::uint32_t>(t));
-				vertTris[i2].push_back(static_cast<std::uint32_t>(t));
-			}
-
-			SimplifiedLodMesh out;
-			out.vertices.reserve(topoVertices.size());
-			out.indices.resize(indices.size());
-
-			// Deduplicate identical smoothed normals per topological vertex
-			std::vector<std::vector<std::pair<glm::vec3, std::uint32_t>>> emittedPerTopoVert(topoVertices.size());
-
-			for (std::size_t t = 0; t < triCount; ++t) {
-				const glm::vec3 refN = faceUnitNormals[t];
-				for (std::size_t c = 0; c < 3u; ++c) {
-					std::uint32_t tv = indices[t * 3u + c];
-					glm::vec3     accum(0.0f);
-					for (std::uint32_t adjT : vertTris[tv]) {
-						if (glm::dot(refN, faceUnitNormals[adjT]) >= kCreaseCosThreshold) {
-							accum += faceWeightedNormals[adjT];
-						}
-					}
-					float     nLen = glm::length(accum);
-					glm::vec3 finalN = (nLen > 1e-8f) ? (accum / nLen) : refN;
-
-					std::uint32_t outVertIdx = 0xFFFFFFFFu;
-					for (const auto& [existingN, existingIdx] : emittedPerTopoVert[tv]) {
-						if (glm::dot(existingN, finalN) > 0.9995f) {
-							outVertIdx = existingIdx;
-							break;
-						}
-					}
-					if (outVertIdx == 0xFFFFFFFFu) {
-						outVertIdx = static_cast<std::uint32_t>(out.vertices.size());
-						GltfVertex v = topoVertices[tv];
-						v.normal = finalN;
-						out.vertices.push_back(v);
-						emittedPerTopoVert[tv].emplace_back(finalN, outVertIdx);
-					}
-					out.indices[t * 3u + c] = outVertIdx;
-				}
-			}
-
-			meshopt_optimizeVertexCache(out.indices.data(), out.indices.data(), out.indices.size(), out.vertices.size());
-			out.vertices.resize(meshopt_optimizeVertexFetch(
-				out.vertices.data(), out.indices.data(), out.indices.size(), out.vertices.data(), out.vertices.size(), sizeof(GltfVertex)
-			));
-			return out;
+	void OptimizeMeshGeometry(
+		std::vector<GltfVertex>&    vertices,
+		std::vector<std::uint32_t>& indices
+	) {
+		if (vertices.empty() || indices.size() < 3) {
+			return;
 		}
-	} // namespace
+		meshopt_optimizeVertexCache(indices.data(), indices.data(), indices.size(), vertices.size());
+		meshopt_optimizeOverdraw(
+			indices.data(),
+			indices.data(),
+			indices.size(),
+			&vertices[0].position.x,
+			vertices.size(),
+			sizeof(GltfVertex),
+			1.05f
+		);
+		vertices.resize(meshopt_optimizeVertexFetch(
+			vertices.data(),
+			indices.data(),
+			indices.size(),
+			vertices.data(),
+			vertices.size(),
+			sizeof(GltfVertex)
+		));
+	}
 
 	SimplifiedLodMesh SimplifyMeshLod(
 		std::span<const GltfVertex>    weldedVertices,
@@ -147,7 +172,6 @@ namespace brassica {
 			return {};
 		}
 
-		// Weld across crease-split normals so simplification sees watertight manifold topology
 		std::vector<TopologyWeldKey> keys(weldedVertices.size());
 		for (std::size_t i = 0; i < weldedVertices.size(); ++i) {
 			keys[i].position = weldedVertices[i].position;
@@ -168,43 +192,60 @@ namespace brassica {
 			topoVertices.data(), weldedVertices.data(), weldedVertices.size(), sizeof(GltfVertex), topoRemap.data()
 		);
 
-		std::vector<SimplifyAttributes> attrs(topoVertCount);
-		for (std::size_t i = 0; i < topoVertCount; ++i) {
-			attrs[i].normal = topoVertices[i].normal;
-			attrs[i].weights = topoVertices[i].weights;
-		}
-
-		const std::array<float, 7> attrWeights{
-			spec.normalWeight, spec.normalWeight, spec.normalWeight,
-			spec.skinWeight,   spec.skinWeight,   spec.skinWeight,   spec.skinWeight
-		};
-
 		std::vector<std::uint32_t> simplified(topoIndices.size());
 		float                      resultError = 0.0f;
-		std::size_t                newIndexCount = meshopt_simplifyWithAttributes(
-			simplified.data(),
-			topoIndices.data(),
-			topoIndices.size(),
-			&topoVertices[0].position.x,
-			topoVertCount,
-			sizeof(GltfVertex),
-			&attrs[0].normal.x,
-			sizeof(SimplifyAttributes),
-			attrWeights.data(),
-			attrWeights.size(),
-			nullptr,
-			targetIndexCount,
-			spec.targetError,
-			meshopt_SimplifyLockBorder,
-			&resultError
-		);
+		std::size_t                newIndexCount = 0;
+
+		if (spec.sloppy) {
+			newIndexCount = meshopt_simplifySloppy(
+				simplified.data(),
+				topoIndices.data(),
+				topoIndices.size(),
+				&topoVertices[0].position.x,
+				topoVertCount,
+				sizeof(GltfVertex),
+				nullptr,
+				targetIndexCount,
+				spec.targetError,
+				&resultError
+			);
+		} else {
+			std::vector<SimplifyAttributes> attrs(topoVertCount);
+			for (std::size_t i = 0; i < topoVertCount; ++i) {
+				attrs[i].normal = topoVertices[i].normal;
+				attrs[i].weights = topoVertices[i].weights;
+			}
+
+			const std::array<float, 7> attrWeights{
+				spec.normalWeight, spec.normalWeight, spec.normalWeight,
+				spec.skinWeight,   spec.skinWeight,   spec.skinWeight,   spec.skinWeight
+			};
+
+			newIndexCount = meshopt_simplifyWithAttributes(
+				simplified.data(),
+				topoIndices.data(),
+				topoIndices.size(),
+				&topoVertices[0].position.x,
+				topoVertCount,
+				sizeof(GltfVertex),
+				&attrs[0].normal.x,
+				sizeof(SimplifyAttributes),
+				attrWeights.data(),
+				attrWeights.size(),
+				nullptr,
+				targetIndexCount,
+				spec.targetError,
+				meshopt_SimplifyLockBorder,
+				&resultError
+			);
+		}
 
 		if (newIndexCount == 0 || newIndexCount > (topoIndices.size() * 90u) / 100u) {
 			return {};
 		}
 
 		simplified.resize(newIndexCount);
-		return RebuildLodNormals(topoVertices, simplified);
+		return RebuildLodNormals(topoVertices, simplified, spec.smoothNormals);
 	}
 
 	void BuildMeshletsSharedVertices(
@@ -236,7 +277,7 @@ namespace brassica {
 			sizeof(GltfVertex),
 			kMaxMeshletVerts,
 			kMaxMeshletTris,
-			0.0f
+			kMeshletConeWeight
 		);
 		rawMeshlets.resize(meshletCount);
 		if (meshletCount > 0) {
@@ -301,10 +342,14 @@ namespace brassica {
 		if (primVertices.empty() || primIndices.empty()) {
 			return;
 		}
+		std::vector<GltfVertex>    optVerts(primVertices.begin(), primVertices.end());
+		std::vector<std::uint32_t> optIndices(primIndices.begin(), primIndices.end());
+		OptimizeMeshGeometry(optVerts, optIndices);
+
 		const auto vertexBase = static_cast<std::uint32_t>(outVertices.size());
-		outVertices.insert(outVertices.end(), primVertices.begin(), primVertices.end());
+		outVertices.insert(outVertices.end(), optVerts.begin(), optVerts.end());
 		BuildMeshletsSharedVertices(
-			primVertices, vertexBase, primIndices, materialIndex, outMeshletVertices, triangleBytes, outMeshlets
+			optVerts, vertexBase, optIndices, materialIndex, outMeshletVertices, triangleBytes, outMeshlets
 		);
 	}
 
