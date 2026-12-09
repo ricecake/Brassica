@@ -8,15 +8,18 @@
 
 namespace brassica {
 
-struct LodLevelSpec {
-		float indexRatio{1.0f};   // target fraction of LOD 0 indices
-		float targetError{0.02f}; // normalized quadric error ceiling
-		float normalWeight{0.8f}; // higher preserves round trunk/branch shading
-		float skinWeight{1.0f};   // higher preserves joint weight transitions
+	struct LodLevelSpec {
+		float indexRatio{1.0f};
+		float targetError{0.02f};
+		float normalWeight{0.8f};
+		float skinWeight{1.0f};
 	};
 
-	// Welds identical GltfVertex entries (matching position, normal, uv, joints, weights) so
-	// meshopt_simplify sees connected manifold topology rather than duplicate CSG run vertices.
+	struct SimplifiedLodMesh {
+		std::vector<GltfVertex>    vertices;
+		std::vector<std::uint32_t> indices;
+	};
+
 	void WeldVertices(
 		std::span<const GltfVertex>    vertices,
 		std::span<const std::uint32_t> indices,
@@ -24,16 +27,14 @@ struct LodLevelSpec {
 		std::vector<std::uint32_t>&    outWeldedIndices
 	);
 
-	// Produces a simplified index buffer referencing `weldedVertices` using normal- and
-	// skin-weight-aware quadric error metrics. Returns an empty vector if the mesh cannot be
-	// meaningfully reduced within `spec.targetError`.
-	std::vector<std::uint32_t> SimplifyMeshLod(
+	// Simplifies on watertight (position + skin) topology and recomputes crease-aware normals
+	// for the resulting triangles. Returns an empty mesh if reduction stalls.
+	SimplifiedLodMesh SimplifyMeshLod(
 		std::span<const GltfVertex>    weldedVertices,
 		std::span<const std::uint32_t> baseIndices,
 		const LodLevelSpec&            spec
 	);
 
-	// Builds meshlets referencing vertices already appended at `vertexBase` in `outVertices`.
 	void BuildMeshletsSharedVertices(
 		std::span<const GltfVertex>    primVertices,
 		std::uint32_t                  vertexBase,

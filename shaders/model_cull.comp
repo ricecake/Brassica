@@ -36,7 +36,7 @@ push;
 // Distance threshold and bounds-padding factor are genuinely unspecified by the plan (it names
 // "distance" and "conservative cull bounds, padded by max bend x branch extent" without pinning
 // down numbers) -- these are first-cut concrete values, not a cut feature; tune freely.
-const float kModelLiveDistanceThreshold = 50.0;
+const float kModelLiveDistanceThreshold = 30.0;
 // 2.5, up from an earlier 1.5: that value was never actually checked against this file's own
 // stated goal ("padded by max bend x branch extent") for any real registered preset. A CPU-side
 // replica of model_live_eval.comp's exact wind-bend math (kModelWindStrength=0.6, gustVal=1,
@@ -110,7 +110,8 @@ void main() {
 	// would suggest.
 	float rawBoundsRadius = boundsRadius;
 	if (liveEligible) {
-		boundsRadius *= kModelLiveBoundsPaddingFactor;
+		float padFactor = (rawBoundsRadius < 2.2) ? 2.1 : 1.3;
+		boundsRadius *= padFactor;
 	}
 
 	mat4 viewRel = mat4(mat3(uViewMatrix));

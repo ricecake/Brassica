@@ -30,7 +30,7 @@ struct ModelTaskPayload {
 	vec3  relPosition;
 	float scale;
 	vec4  rotation;
-	uint  paletteBufIdx; // Stage 4: already resolved to baked-or-live by model_render.task
+	uint  paletteBufIdx;
 	uint  paletteBaseA;
 	uint  paletteBaseB;
 	float blend;
@@ -38,6 +38,7 @@ struct ModelTaskPayload {
 	uint  meshletVertexBase;
 	uint  meshletTriangleWordBase;
 	uint  meshletBase;
+	uint  lod;
 };
 
 taskPayloadSharedEXT ModelTaskPayload payload;
@@ -92,23 +93,25 @@ void main() {
 		vec3  localPos = v.position;
 		vec3  localNormal = v.normal;
 		if (weightSum > 0.0001) {
-			mat4 skinA =
+			mat4 skin =
 				v.weights.x * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseA + v.joints.x] +
 				v.weights.y * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseA + v.joints.y] +
 				v.weights.z * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseA + v.joints.z] +
 				v.weights.w * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseA + v.joints.w];
-			mat4 skinB =
-				v.weights.x * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseB + v.joints.x] +
-				v.weights.y * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseB + v.joints.y] +
-				v.weights.z * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseB + v.joints.z] +
-				v.weights.w * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseB + v.joints.w];
-			mat4 skin = (1.0 - blend) * skinA + blend * skinB;
+			if (blend > 0.0001 && paletteBaseA != paletteBaseB) {
+				mat4 skinB =
+					v.weights.x * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseB + v.joints.x] +
+					v.weights.y * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseB + v.joints.y] +
+					v.weights.z * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseB + v.joints.z] +
+					v.weights.w * uModelClipPaletteBuffers[nonuniformEXT(paletteBufIdx)].matrices[paletteBaseB + v.joints.w];
+				skin = (1.0 - blend) * skin + blend * skinB;
+			}
 			localPos = (skin * vec4(v.position, 1.0)).xyz;
 			localNormal = normalize(mat3(skin) * v.normal);
 		}
 
 		MaterialData mat = uMaterialBuffers[nonuniformEXT(push.materialBufferIndex)].data[meshlet.materialIndex];
-		if (mat.material_role == MATERIAL_ROLE_PROCEDURAL_LEAF && length(wind) > 0.00) {
+		if (payload.lod <= 1u && mat.material_role == MATERIAL_ROLE_PROCEDURAL_LEAF && length(wind) > 0.00) {
 			// Convert world wind direction into unrotated model space
 			vec4 invRot       = vec4(-rotation.xyz, rotation.w);
 			vec3 localWindDir = RotateByQuat(invRot, normalize(wind));

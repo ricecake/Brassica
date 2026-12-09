@@ -34,7 +34,7 @@ struct ModelTaskPayload {
 	vec3  relPosition;
 	float scale;
 	vec4  rotation;
-	uint  paletteBufIdx; // Stage 4: push.paletteBufIdx or push.livePaletteBufIdx, by entry.mode
+	uint  paletteBufIdx;
 	uint  paletteBaseA;
 	uint  paletteBaseB;
 	float blend;
@@ -42,6 +42,7 @@ struct ModelTaskPayload {
 	uint  meshletVertexBase;
 	uint  meshletTriangleWordBase;
 	uint  meshletBase;
+	uint  lod;
 };
 
 taskPayloadSharedEXT ModelTaskPayload payload;
@@ -72,6 +73,7 @@ ModelVisibleEntry vis = uModelVisibleListBuffers[nonuniformEXT(push.visibleListB
 	payload.meshletVertexBase = desc.meshletVertexBase;
 	payload.meshletTriangleWordBase = desc.meshletTriangleWordBase;
 	payload.meshletBase = firstMeshlet;
+	payload.lod = lod;
 
 	EmitMeshTasksEXT(lodMeshletCount, 1, 1);
 }

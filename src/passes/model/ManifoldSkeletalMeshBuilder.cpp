@@ -404,8 +404,7 @@ for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
 
 		struct MaterialGroup {
 			std::uint32_t              materialIndex{0};
-			std::uint32_t              vertexBase{0};
-			std::vector<GltfVertex>    vertices;
+			std::vector<GltfVertex>    lodVertices[kModelMaxLods];
 			std::vector<std::uint32_t> lodIndices[kModelMaxLods];
 		};
 
@@ -416,7 +415,7 @@ for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
 		if (!anyMaterialOverride) {
 			MaterialGroup& g = groups.emplace_back();
 			g.materialIndex = materialIndex;
-			WeldVertices(primVertices, primIndices, g.vertices, g.lodIndices[0]);
+			WeldVertices(primVertices, primIndices, g.lodVertices[0], g.lodIndices[0]);
 		} else {
 			std::map<std::uint32_t, std::vector<std::uint32_t>> materialTriVerts;
 			for (std::size_t run = 0; run + 1 < mesh.runIndex.size(); ++run) {
@@ -446,7 +445,7 @@ for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
 
 				MaterialGroup& g = groups.emplace_back();
 				g.materialIndex = effMaterial;
-				WeldVertices(rawVerts, rawIndices, g.vertices, g.lodIndices[0]);
+				WeldVertices(rawVerts, rawIndices, g.lodVertices[0], g.lodIndices[0]);
 			}
 		}
 
@@ -454,39 +453,34 @@ for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
 		// Base wood/stem/rock groups keep higher ratios & normal weight to preserve silhouettes;
 		// override groups (leaf/flower clusters) decimate more aggressively.
 		constexpr std::array<LodLevelSpec, kModelMaxLods - 1> kBaseLodSpecs{{
-			{0.65f, 0.020f, 1.0f, 1.2f}, // LOD 1
-			{0.40f, 0.050f, 0.8f, 1.0f}, // LOD 2
-			{0.22f, 0.120f, 0.6f, 0.8f}, // LOD 3
+			{0.65f, 0.020f, 1.0f, 1.2f},
+			{0.40f, 0.050f, 0.8f, 1.0f},
+			{0.22f, 0.120f, 0.6f, 0.8f},
 		}};
 		constexpr std::array<LodLevelSpec, kModelMaxLods - 1> kOverrideLodSpecs{{
-			{0.45f, 0.025f, 0.5f, 1.0f}, // LOD 1
-			{0.22f, 0.065f, 0.4f, 0.8f}, // LOD 2
-			{0.10f, 0.150f, 0.3f, 0.6f}, // LOD 3
+			{0.45f, 0.025f, 0.5f, 1.0f},
+			{0.22f, 0.065f, 0.4f, 0.8f},
+			{0.10f, 0.150f, 0.3f, 0.6f},
 		}};
-
-		for (MaterialGroup& g : groups) {
-			g.vertexBase = static_cast<std::uint32_t>(asset.vertices.size());
-			asset.vertices.insert(asset.vertices.end(), g.vertices.begin(), g.vertices.end());
-		}
 
 		std::uint32_t populatedLods = 1u;
 		for (std::uint32_t lod = 1; lod < kModelMaxLods; ++lod) {
 			bool anyReduced = false;
 			for (MaterialGroup& g : groups) {
 				const auto& specs = (g.materialIndex == materialIndex) ? kBaseLodSpecs : kOverrideLodSpecs;
-				auto        reduced = SimplifyMeshLod(g.vertices, g.lodIndices[0], specs[lod - 1]);
-				if (!reduced.empty()) {
-					g.lodIndices[lod] = std::move(reduced);
+				SimplifiedLodMesh reduced = SimplifyMeshLod(g.lodVertices[0], g.lodIndices[0], specs[lod - 1]);
+				if (!reduced.indices.empty()) {
+					g.lodVertices[lod] = std::move(reduced.vertices);
+					g.lodIndices[lod] = std::move(reduced.indices);
 					anyReduced = true;
 				} else {
-					// Reuse prior LOD for this group so its geometry never disappears mid-range
+					g.lodVertices[lod] = g.lodVertices[lod - 1];
 					g.lodIndices[lod] = g.lodIndices[lod - 1];
 				}
 			}
 			if (!anyReduced) {
-				// Stop emitting further LODs once all groups have hit their error ceiling;
-				// ResolveModelLodRange will clamp higher LOD requests to populatedLods - 1.
 				for (MaterialGroup& g : groups) {
+					g.lodVertices[lod].clear();
 					g.lodIndices[lod].clear();
 				}
 				break;
@@ -501,9 +495,15 @@ for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
 				if (g.lodIndices[lod].empty()) {
 					continue;
 				}
+				// Drop tiny accent groups (e.g. flowers) at coarse distant LODs
+				if (lod >= 2u && g.materialIndex != materialIndex && g.lodIndices[lod].size() < 36u) {
+					continue;
+				}
+				const auto lodVertexBase = static_cast<std::uint32_t>(asset.vertices.size());
+				asset.vertices.insert(asset.vertices.end(), g.lodVertices[lod].begin(), g.lodVertices[lod].end());
 				BuildMeshletsSharedVertices(
-					g.vertices,
-					g.vertexBase,
+					g.lodVertices[lod],
+					lodVertexBase,
 					g.lodIndices[lod],
 					g.materialIndex,
 					asset.meshletVertices,
