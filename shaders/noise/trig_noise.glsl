@@ -758,7 +758,7 @@ vec3 trigNoiseFbmGrad(vec3 p, float time, out mat3 grad) {
 	float freq = 1.0;\
 	for (int i = 0; i < oct; i++) {\
 		res += func(p*freq, phase);\
-		p = p.yzx;\
+		p = p.zxy;\
 		amp *= gain;\
 		freq *= lac;\
 	}\

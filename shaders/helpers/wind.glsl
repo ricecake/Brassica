@@ -91,12 +91,12 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
     float timeSec = float(timeMs % 3600000u) * 0.001;
     vec3 base = getPrevailingWind3(worldPos);
 
-    mat3 warpGrad;
+    // mat3 warpGrad;
     // vec3 warp = cross_noise_fbm(worldPos / 500.0, 1, 0.1 * timeSec, warpGrad);
 	// vec4 warpBase = crossGyroid(worldPos / 500.0, 0.10 * timeSec);
-	mat4 warpBase = crossGyroidWithSpatialDeriv(worldPos / 250.0, 0.10 * timeSec);
-	vec3 warp = warpBase[0].xyz;
-	// vec3 warp = crossGyroidFBM(worldPos / 500.0, 2, 0.10 * timeSec).xyz;
+	// mat4 warpBase = crossGyroidWithSpatialDeriv(worldPos / 500.0, 0.1 * timeSec);
+	// vec3 warp = warpBase[0].xyz;
+	vec3 warp = crossGyroidFBM(worldPos / 500.0, 1, 0.10 * timeSec).xyz;
     vec3 warpPos = worldPos - 250.0 * warp;
 
     // 2D wind-aligned basis (+forward = downwind, +right = crosswind)
@@ -116,37 +116,9 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 
     float wave = quaImpulse(k, x) * trunc_fallof(x, 10*wavelength);
 
-    const float cellSize  = 500.0;
-    const float gustSpeed = 48.0;
-    const float gustProb  = 0.50;
-
-    // Project warped XZ into wind space so +Y is downwind and +X is crosswind
-    vec2 gustWarpedXZ = worldPos.xz - 35.0 * warp.xz;
-    vec2 gustWindUV   = vec2(dot(gustWarpedXZ, right), dot(gustWarpedXZ, forward));
-    vec2 gustDomain   = (gustWindUV - vec2(0.0, timeSec * gustSpeed)) / cellSize;
-
-    vec2 cellId = floor(gustDomain);
-    vec2 cellUV = fract(gustDomain) - 0.5;
-
-    // float gust = 0.0;
-    // if (fastVec2ToFloat(cellId) < gustProb) {
-    //     float lengthScale = mix(0.24, 0.34, warp.z);
-    //     float headWidth   = mix(0.11, 0.16, warp.z);
-    //     float tailWidth   = 0.015;
-
-    //     vec2 p = cellUV;
-
-    //     float taper    = mix(tailWidth, headWidth, smoothstep(-lengthScale, lengthScale, p.y));
-    //     vec2 q         = vec2(p.x / taper, p.y / lengthScale);
-    //     float shape    = 1.0 - smoothstep(0.55, 1.0, length(q));
-    //     float tailFade = smoothstep(-lengthScale, 0.15 * lengthScale, p.y);
-    //     gust = shape * tailFade;
-    // }
-	vec3 wCurl = getCrossGyroidCurl(warpBase);
-	float cx =((dot(warpBase[1].xyz, base))+
-	(dot(warpBase[2].xyz, base))+
-	(dot(warpBase[3].xyz, base)))/3.0;
-	return mix(base, wCurl, cx)*wave;
+	return mix(base, warp, 0.25+0.2*dot(base.xz, warp.xz))*wave;
+	// vec3 wCurl = getCrossGyroidCurl(warpBase);
+	// return mix(base, project(wCurl, base), dot(base, wCurl))*wave;
 	// return mix(base, wCurl, cx)*smaxCubic(wave, 3.0 * gust, 0.05);
 }
 
