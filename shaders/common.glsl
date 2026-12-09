@@ -803,20 +803,6 @@ float vnoise(vec2 p) {
                mix(hash12(i + vec2(0.0,1.0)), hash12(i + vec2(1.0,1.0)), u.x), u.y);
 }
 
-// Assumes a period of 1.0 instead of 2 * PI
-vec4 poly_wave(vec4 phase) {
-    vec4 x = fract(phase) * 2.0 - 1.0;
-    vec4 y = 1.0 - (x * x);
-    return (y * y) * 2.0 - 1.0;
-}
-
-// --- Differentiable Polynomial Oscillator ---
-float polyWave(float phase) {
-    phase = fract(phase);
-    float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
-    return t * t * (3.0 - 2.0 * t) * 2.0 - 1.0;
-}
-
 // --- Vector Fields ---
 // 1. Spatial frequency (Direction and tightness of the ridges)
 vec2 getVectorField(vec2 p) {
@@ -914,19 +900,6 @@ vec4 hash43(vec3 p) {
 //     float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
 //     return t * t * (3.0 - 2.0 * t) * 2.0 - 1.0;
 // }
-
-// Differentiable polynomial oscillator returning value and derivative d(polyWave)/d(phase)
-float polyWaveDeriv(float phase, out float dWave) {
-    phase = fract(phase);
-    float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
-    float s = (fract(phase + 0.5) < 0.5) ? -2.0 : 2.0; // derivative of |...| wrt phase
-    // t = |2 * fract(phase + 0.5) - 1|
-    // poly = (t^2 * (3 - 2t)) * 2 - 1 = 6*t^2 - 4*t^3 - 1
-    // d(poly)/dt = 12*t - 12*t^2 = 12 * t * (1 - t)
-    // d(poly)/d(phase) = 12 * t * (1 - t) * s
-    dWave = 12.0 * t * (1.0 - t) * s;
-    return (t * t * (3.0 - 2.0 * t)) * 2.0 - 1.0;
-}
 
 // Internal kernel evaluator
 vec2 evalPhasorKernel3D(vec3 cell, vec3 d, float mask, vec3 F, vec3 W, float phaseJitter, float time) {

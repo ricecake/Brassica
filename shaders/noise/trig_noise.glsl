@@ -7,12 +7,124 @@ float poly_wave(float phase) {
     float y = 1.0 - (x * x);
     return (y * y) * 2.0 - 1.0;
 }
-
+// Assumes a period of 1.0 instead of 2 * PI
 vec3 poly_wave(vec3 phase) {
     vec3 x = fract(phase) * 2.0 - 1.0;
     vec3 y = 1.0 - (x * x);
     return (y * y) * 2.0 - 1.0;
 }
+
+vec4 poly_wave(vec4 phase) {
+    vec4 x = fract(phase) * 2.0 - 1.0;
+    vec4 y = 1.0 - (x * x);
+    return (y * y) * 2.0 - 1.0;
+}
+
+// --- Differentiable Polynomial Oscillator ---
+float polyWave(float phase) {
+    phase = fract(phase);
+    float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
+    return t * t * (3.0 - 2.0 * t) * 2.0 - 1.0;
+}
+
+
+
+// Differentiable polynomial oscillator returning value and derivative d(polyWave)/d(phase)
+float polyWaveDeriv(float phase, out float dWave) {
+    phase = fract(phase);
+    float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
+    float s = (fract(phase + 0.5) < 0.5) ? -2.0 : 2.0; // derivative of |...| wrt phase
+    // t = |2 * fract(phase + 0.5) - 1|
+    // poly = (t^2 * (3 - 2t)) * 2 - 1 = 6*t^2 - 4*t^3 - 1
+    // d(poly)/dt = 12*t - 12*t^2 = 12 * t * (1 - t)
+    // d(poly)/d(phase) = 12 * t * (1 - t) * s
+    dWave = 12.0 * t * (1.0 - t) * s;
+    return (t * t * (3.0 - 2.0 * t)) * 2.0 - 1.0;
+}
+
+// float dotGyroid(vec3 p, float phase) {
+// 	float sx = sin(p.x);
+// 	float cx = cos(p.x);
+// 	float sy = sin(p.y);
+// 	float cy = cos(p.y);
+// 	float sz = sin(p.z);
+// 	float cz = cos(p.z);
+
+// 	vec3 sp = sin(p);
+// 	vec3 cp = cos(p);
+
+// 	vec3 prox = sp.xyz*cp.yzx;
+// 	return prox.x+prox.y+prox.z;
+
+// 	return sx*cy+sy*cz+sz*cx;
+// }
+
+float dotGyroid(vec3 p, float phase) {
+	vec3 sp = sin(p);
+	vec3 cp = cos(p);
+	vec3 prox = sp.xyz*cp.yzx;
+	return prox.x+prox.y+prox.z;
+}
+
+float gyroid(vec3 p, float phase) {
+	vec4 sp = sin(vec4(p, phase));
+	vec4 cp = cos(vec4(p, phase));
+    return dot(sp,cp.yzwx);
+}
+
+vec4 quatMul(vec4 q1, vec4 q2) {
+    return vec4(
+        cross(q1.xyz, q2.xyz) + q1.w * q2.xyz + q2.w * q1.xyz,
+        q1.w * q2.w - dot(q1.xyz, q2.xyz)
+    );
+}
+
+vec4 crossGyroidLite(vec3 p, float phase) {
+	vec4 sp = poly_wave(vec4(p, phase));
+	vec4 cp = poly_wave(vec4(p, phase)+vec4(0.25));
+	return vec4(
+        cross(sp.xyz, cp.xyz) + sp.w * cp.xyz + cp.w * sp.xyz,
+        sp.w * cp.w - dot(sp.xyz, cp.xyz)
+    );
+}
+
+
+vec4 crossGyroid(vec3 p, float phase) {
+	vec4 sp = sin(vec4(p, phase));
+	vec4 cp = cos(vec4(p, phase));
+	return vec4(
+        cross(sp.xyz, cp.xyz) + sp.w * cp.xyz + cp.w * sp.xyz,
+        sp.w * cp.w - dot(sp.xyz, cp.xyz)
+    );
+}
+
+// Returns a smooth, zero-mean vec3 mixing all 4 components of a and b
+vec3 gyroidVec3(vec4 p) {
+    vec4 a = sin(p);
+    vec4 b = cos(p.yzwx); // Or your chosen 4D gyroid swizzle
+
+    return cross(a.xyz, b.xyz) + a.w * b.xyz + b.w * a.xyz;
+}
+
+vec4 gyroidVec4(vec4 p) {
+    vec4 a = sin(p);
+    vec4 b = cos(p.yzwx);
+
+    return vec4(
+        cross(a.xyz, b.xyz) + a.w * b.xyz + b.w * a.xyz,
+        a.x * b.w - a.w * b.x // Keeps w zero-mean and antisymmetric like cross()
+    );
+}
+
+vec4 gyroidWedge4(vec4 p) {
+    vec4 a = sin(p);
+    vec4 b = cos(p.yzwx);
+
+    // Antisymmetric 4D pair products (all 4 components influence the result)
+    return a.yzwx * b.zwxy - a.zwxy * b.yzwx;
+}
+
+
 
 float dnoise(vec3 p, vec3 dir, float phase) {
 	vec3 axis = cross(p, dir);
@@ -564,4 +676,22 @@ vec3 trigNoiseFbmGrad(vec3 p, float time, out mat3 grad) {
 
     grad = 0.65 * g0 + 0.35 * (g1 * m1);
     return 0.65 * n0 + 0.35 * n1;
+}
+
+#define FBMY(func, p, gain, lac, oct, phase, res) \
+{\
+	float amp = 1.0;\
+	float freq = 1.0;\
+	for (int i = 0; i < oct; i++) {\
+		res += func(p*freq, phase);\
+		p = p.yzx;\
+		amp *= gain;\
+		freq *= lac;\
+	}\
+}
+
+vec4 crossGyroidFBM(vec3 p, int oct, float phase) {
+	vec4 value = vec4(0.0);
+	FBMY(crossGyroid, p, 0.5, 2.0, oct, phase, value);
+	return value;
 }
