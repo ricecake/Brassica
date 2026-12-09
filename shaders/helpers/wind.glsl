@@ -29,6 +29,11 @@ vec2 getPrevailingWind(float lat) {
 	vec2 ferrelVec = vec2(1.0, sign(lat) * 0.5);
 	vec2 polarVec = vec2(-1.0, 0.0);
 
+	// vec2 warpy = 0.125*crossGyroid(vec3(lat*PI, FAKE_PLANET_RADIUS, 0.0), 0.0).xz;
+	// return ((hadleyVec+warpy) * hadleyWeight) +
+	//        ((ferrelVec+warpy) * ferrelWeight) +
+	// 	   ((polarVec+warpy) * polarWeight);
+
 	return (hadleyVec * hadleyWeight) + (ferrelVec * ferrelWeight) + (polarVec * polarWeight);
 }
 
