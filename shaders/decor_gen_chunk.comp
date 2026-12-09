@@ -1,139 +1,310 @@
 #version 460
 
-layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 #include "bindless.glsl"
 #include "model_instance.glsl"
 #include "terrain.glsl"
 
-// Stage 5.2: one workgroup per chunk needing (re)generation this frame (DecorChunkAllocator's
-// own per-frame cap keeps this small), one thread per clump slot within the chunk
-// (local_size_x == kDecorInstancesPerChunk == 16, matching FoliageNode's own 4x4-clumps-per-tile
-// grid -- see shaders/foliage.mesh's own cellStep = tileSize*0.25). Writes real ModelInstance
-// records directly into the reserved decor slot range via the normal bindless storage-write
-// path -- no CPU round-trip, matching the plan's "GPU-side placement, not a CPU loop."
-//
-// Deliberately simpler than foliage.mesh's own biome-ratio-driven type selection (which reads
-// real biome/weather textures) -- this uses fixed tree/bush/rock ratios passed in via push
-// constants instead. A real, communicated simplification for this first version, not a silent
-// guess: revisit if decor placement should actually respect biome boundaries the way grass/
-// fern/flower still do.
 layout(push_constant) uniform DecorGenPushConstants {
-	vec2  worldOffsetXZ; // this tile's min XZ corner
-	uint  cellSeed;       // deterministic per-tile seed (DecorChunkAllocator's own hash)
-	uint  blockBaseSlot;  // first ModelInstanceBuffer slot this chunk owns
+	vec2  worldOffsetXZ;
+	uint  cellSeed;
+	uint  blockBaseSlot;
 	uint  instanceBufIdx;
-	uint  clipmapIndex; // bindless index for TerrainClipmapTexture
-	uint  weatherBiomeIndex; // bindless index for TerrainWeatherBiomeTexture
+	uint  clipmapIndex;
+	uint  weatherBiomeIndex;
 	uint  terrainTextureDim;
 	float tileSize;
-	uint  treeModelBase; // first of 6 consecutive tree archetype model indices
-	uint  bushModelBase; // first of 2 consecutive bush archetype model indices
-	uint  rockModelBase; // first of 3 consecutive rock archetype model indices
+	uint  treeModelBase; // 0: Small Decid, 1: Med Decid, 2: Large Decid, 3: Pine, 4: Palm, 5: Cactus
+	uint  bushModelBase; // 2 variants
+	uint  rockModelBase; // 3 variants
 	float treeRatio;
 	float bushRatio;
 	float rockRatio;
-	float density; // probability a clump has any decor at all
+	float density;
 }
 push;
 
+const float kTwoPi      = 6.28318530718;
+const float kGoldenAngle = 2.39996322973; // ~137.5 deg: prevents satellites in the same clump from overlapping
+
+const uint kAnchorNone = 0u;
+const uint kAnchorTree = 1u;
+const uint kAnchorBush = 2u;
+const uint kAnchorRock = 3u;
+
+// Smooth 2D value noise + 3-octave FBM in world XZ so groves and clearings cross chunk seams seamlessly.
+float Hash2D(ivec2 p) {
+	uint h = hashUint(uint(p.x) * 1973u ^ uint(p.y) * 9277u ^ 0x68bc21ebu);
+	return pcg_hash(h);
+}
+
+float ValueNoise2D(vec2 p) {
+	ivec2 i = ivec2(floor(p));
+	vec2  f = fract(p);
+	vec2  u = f * f * (3.0 - 2.0 * f);
+
+	float a = Hash2D(i + ivec2(0, 0));
+	float b = Hash2D(i + ivec2(1, 0));
+	float c = Hash2D(i + ivec2(0, 1));
+	float d = Hash2D(i + ivec2(1, 1));
+	return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}
+
+float FbmGrove2D(vec2 worldXZ) {
+	// ~65 m primary stand wavelength -> natural groves separated by open meadows
+	vec2  p   = worldXZ * 0.015;
+	float sum = 0.0;
+	float amp = 0.55;
+	for (int i = 0; i < 3; ++i) {
+		sum += amp * ValueNoise2D(p);
+		p    = p * 2.07 + vec2(17.3, -29.1);
+		amp *= 0.45;
+	}
+	return sum; // ~[0.0, 1.0]
+}
+
+// Central-difference height, slope (tan theta), and surface normal from the terrain clipmap.
+void SampleTerrainSurface(vec2 worldXZ, out float height, out float slope, out vec3 normal) {
+	const float eps = 1.0;
+	height    = sampleTerrainClipmap(push.clipmapIndex, worldXZ, 0u, push.terrainTextureDim).r;
+	float hL  = sampleTerrainClipmap(push.clipmapIndex, worldXZ - vec2(eps, 0.0), 0u, push.terrainTextureDim).r;
+	float hR  = sampleTerrainClipmap(push.clipmapIndex, worldXZ + vec2(eps, 0.0), 0u, push.terrainTextureDim).r;
+	float hD  = sampleTerrainClipmap(push.clipmapIndex, worldXZ - vec2(0.0, eps), 0u, push.terrainTextureDim).r;
+	float hU  = sampleTerrainClipmap(push.clipmapIndex, worldXZ + vec2(0.0, eps), 0u, push.terrainTextureDim).r;
+
+	vec2 grad = vec2(hR - hL, hU - hD) / (2.0 * eps);
+	slope     = length(grad);
+	normal    = normalize(vec3(-grad.x, 1.0, -grad.y));
+}
+
+// Shortest-arc quaternion rotating +Y onto `targetUp` (assumed normalized, y > -0.999).
+vec4 TiltFromUpQuat(vec3 targetUp) {
+	vec3  axis = cross(vec3(0.0, 1.0, 0.0), targetUp);
+	float w    = 1.0 + targetUp.y;
+	return normalize(vec4(axis, w));
+}
+
+uint PickTreeModel(uint biomeIdx, float temp, float moisture, uint seed, bool preferSmall) {
+	uint treeType = getWhittakerTreeType(biomeIdx, temp, moisture);
+	uint variant  = 0u;
+	if (treeType == 0u) {
+		variant = 3u; // Pine
+	} else if (treeType == 2u) {
+		variant = 4u; // Palm
+	} else if (treeType == 3u) {
+		variant = 5u; // Cactus
+	} else if (preferSmall) {
+		// Satellites around a deciduous tree favor small/medium saplings (0 or 1)
+		variant = (pcg_hash(seed ^ 0x85ebca6bu) < 0.75) ? 0u : 1u;
+	} else {
+		// Anchors favor medium/large canopy trees (1 or 2)
+		float r = pcg_hash(seed ^ 0x85ebca6bu);
+		variant = (r < 0.25) ? 0u : ((r < 0.70) ? 1u : 2u);
+	}
+	return push.treeModelBase + variant;
+}
+
+void ClearSlot(uint slot) {
+	uModelInstanceBuffers[nonuniformEXT(push.instanceBufIdx)].instances[slot].flags = 0u;
+}
+
 void main() {
-	uint clumpIndex = gl_LocalInvocationID.x;
-	uint slot = push.blockBaseSlot + clumpIndex;
+	uint localIdx   = gl_LocalInvocationID.x;
+	uint clumpIndex = localIdx / 4u; // 0..15 (4x4 macro grid per tile)
+	uint subIndex   = localIdx % 4u; // 0 = clump anchor, 1..3 = clump satellites
+	uint slot       = push.blockBaseSlot + localIdx;
 
-	uint  cx = clumpIndex % 4u;
-	uint  cz = clumpIndex / 4u;
+	uint  cx       = clumpIndex % 4u;
+	uint  cz       = clumpIndex / 4u;
 	float cellStep = push.tileSize * 0.25;
-	vec2  clumpWorldXZ = push.worldOffsetXZ + vec2((float(cx) + 0.5) * cellStep, (float(cz) + 0.5) * cellStep);
-	float height = sampleTerrainClipmap(push.clipmapIndex, clumpWorldXZ, 0u, push.terrainTextureDim).r;
 
-	// Sample biome / climate at this clump position
-	float temp = 0.5;
+	// --- Shared clump anchor evaluation (identical across subIndex 0..3) ---
+	uint clumpSeed = hashUint(push.cellSeed + clumpIndex * 17u + 1000u);
+	vec2 jitter    = vec2(
+		0.15 + 0.70 * pcg_hash(clumpSeed ^ 0x3c6ef372u),
+		0.15 + 0.70 * pcg_hash(clumpSeed ^ 0xbb67ae85u)
+	);
+	vec2 anchorXZ = push.worldOffsetXZ + (vec2(float(cx), float(cz)) + jitter) * cellStep;
+
+	float anchorHeight, anchorSlope;
+	vec3  anchorNormal;
+	SampleTerrainSurface(anchorXZ, anchorHeight, anchorSlope, anchorNormal);
+
+	float temp     = 0.5;
 	float moisture = 0.5;
 	float severity = 0.0;
 	if (push.weatherBiomeIndex > 0u && push.weatherBiomeIndex != 0xFFFFFFFFu) {
-		vec4 weatherSample = sampleTerrainWeatherBiome(push.weatherBiomeIndex, vec3(clumpWorldXZ.x, height, clumpWorldXZ.y));
-		temp = weatherSample.g;
-		moisture = weatherSample.b;
-		severity = weatherSample.a;
+		vec4 weatherSample = sampleTerrainWeatherBiome(push.weatherBiomeIndex, vec3(anchorXZ.x, anchorHeight, anchorXZ.y));
+		temp               = weatherSample.g;
+		moisture           = weatherSample.b;
+		severity           = weatherSample.a;
 	}
 
 	float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
-	WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
-	uint biomeIdx = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+	WhittakerBiome wb       = evaluateWhittakerBiome(temp, moisture, severity, precipType);
+	uint           biomeIdx = uint(clamp(wb.biomeIndex, 0.0, 9.0));
 
-	// Biome-aware density modulation:
-	// Hot & dry (cacti/scrub) has lower foliage cover than lush temperate/tropical forests,
-	// but still scaled up by the increased base density.
-	float effectiveDensity = push.density;
+	// Macro grove modulation: smoothstep carves clearings where FBM < 0.36 and dense stands > 0.62
+	float groveNoise  = FbmGrove2D(anchorXZ);
+	float groveFactor = smoothstep(0.32, 0.68, groveNoise);
+
+	float effectiveDensity = push.density * mix(0.15, 1.35, groveFactor);
 	if (biomeIdx == 7u || moisture < 0.25) {
-		// Arid / Desert
 		effectiveDensity *= clamp(0.35 + moisture * 0.8, 0.2, 0.7);
 	} else if (biomeIdx == 0u) {
-		// Glacier / Ice
 		effectiveDensity *= 0.1;
 	} else {
-		// Temperate, Taiga, Tropical
 		effectiveDensity *= clamp(0.5 + moisture * 0.6, 0.4, 1.0);
 	}
 
-	uint  itemSeed = hashUint(push.cellSeed + clumpIndex * 17u + 1000u);
-	float existsRoll = pcg_hash(itemSeed);
-	if (existsRoll > effectiveDensity) {
-		// No decor here -- idempotent across regenerations of the same chunk (a chunk is only
-		// ever generated once while resident, but this keeps a stale slot from reading alive if
-		// density/ratios ever change between engine runs).
-		uModelInstanceBuffers[nonuniformEXT(push.instanceBufIdx)].instances[slot].flags = 0u;
-		return;
+	// Steep cliffs (> ~48 deg) suppress vegetation; moderate slopes favor rocks over trees
+	if (anchorSlope > 1.1) {
+		effectiveDensity *= 0.25;
 	}
 
-	float typeRoll = pcg_hash(itemSeed ^ 0x9e3779b9u);
-	uint  modelIndex;
-	if (typeRoll < push.treeRatio) {
-		// Tree archetype variants:
-		// 0: Small Deciduous, 1: Medium Deciduous, 2: Large Deciduous,
-		// 3: Pine, 4: Palm, 5: Cactus
-		uint treeType = getWhittakerTreeType(biomeIdx, temp, moisture);
-		uint variant = 0u;
-		if (treeType == 0u) {
-			// Cold areas with moisture: Pine
-			variant = 3u;
-		} else if (treeType == 2u) {
-			// Hot and moist: Palm
-			variant = 4u;
-		} else if (treeType == 3u) {
-			// Hot and dry: Cactus
-			variant = 5u;
-		} else {
-			// Temperate: Deciduous trees (variants 0, 1, 2)
-			variant = uint(pcg_hash(itemSeed ^ 0x85ebca6bu) * 3.0) % 3u;
+	uint  anchorType  = kAnchorNone;
+	float anchorScale = 1.0;
+	if (pcg_hash(clumpSeed) <= effectiveDensity) {
+		float wTree = push.treeRatio * (1.0 - smoothstep(0.45, 0.95, anchorSlope));
+		float wBush = push.bushRatio * (1.0 - smoothstep(0.65, 1.10, anchorSlope));
+		float wRock = push.rockRatio * (1.0 + smoothstep(0.35, 0.90, anchorSlope) * 2.5);
+		float wSum  = wTree + wBush + wRock;
+
+		if (wSum > 1e-4) {
+			float r = pcg_hash(clumpSeed ^ 0x9e3779b9u) * wSum;
+			if (r < wTree) {
+				anchorType  = kAnchorTree;
+				// Trees in the heart of a grove grow slightly taller than isolated edge trees
+				anchorScale = mix(0.85, 1.25, groveFactor) * (0.85 + 0.30 * pcg_hash(clumpSeed ^ 0x8da6b343u));
+			} else if (r < wTree + wBush) {
+				anchorType  = kAnchorBush;
+				anchorScale = 0.85 + 0.40 * pcg_hash(clumpSeed ^ 0x8da6b343u);
+			} else {
+				anchorType  = kAnchorRock;
+				anchorScale = 0.95 + 0.55 * pcg_hash(clumpSeed ^ 0x8da6b343u);
+			}
 		}
-		modelIndex = push.treeModelBase + variant;
-	} else if (typeRoll < push.treeRatio + push.bushRatio) {
-		uint variant = uint(pcg_hash(itemSeed ^ 0xc2b2ae35u) * 2.0) % 2u;
-		modelIndex = push.bushModelBase + variant;
-	} else if (typeRoll < push.treeRatio + push.bushRatio + push.rockRatio) {
-		uint variant = uint(pcg_hash(itemSeed ^ 0x27d4eb2fu) * 3.0) % 3u;
-		modelIndex = push.rockModelBase + variant;
-	} else {
-		uModelInstanceBuffers[nonuniformEXT(push.instanceBufIdx)].instances[slot].flags = 0u;
+	}
+
+	if (anchorType == kAnchorNone) {
+		ClearSlot(slot);
 		return;
 	}
 
-	float yaw = pcg_hash(itemSeed ^ 0x165667b1u) * 6.28318530718;
+	// --- Per-thread placement (anchor vs. polar satellite) ---
+	uint  itemSeed   = hashUint(clumpSeed ^ (subIndex * 0x27d4eb2fu + 0x165667b1u));
+	vec2  instXZ     = anchorXZ;
+	float instHeight = anchorHeight;
+	float instSlope  = anchorSlope;
+	vec3  instNormal = anchorNormal;
+	uint  modelIndex = 0u;
+	float instScale  = anchorScale;
+	float normalAlign = 0.15; // trees stay mostly vertical; rocks/bushes hug terrain slope
+
+	if (subIndex == 0u) {
+		if (anchorType == kAnchorTree) {
+			modelIndex  = PickTreeModel(biomeIdx, temp, moisture, itemSeed, false);
+			normalAlign = 0.08;
+		} else if (anchorType == kAnchorBush) {
+			uint variant = uint(pcg_hash(itemSeed ^ 0xc2b2ae35u) * 2.0) % 2u;
+			modelIndex   = push.bushModelBase + variant;
+			normalAlign  = 0.35;
+		} else {
+			uint variant = uint(pcg_hash(itemSeed ^ 0x27d4eb2fu) * 3.0) % 3u;
+			modelIndex   = push.rockModelBase + variant;
+			normalAlign  = 0.65;
+		}
+	} else {
+		// Satellite spawn probability scales with grove density & moisture
+		float satChance = (anchorType == kAnchorRock)
+			? 0.55
+			: clamp(0.25 + 0.45 * groveFactor + 0.25 * moisture, 0.20, 0.85);
+		if (pcg_hash(itemSeed) > satChance) {
+			ClearSlot(slot);
+			return;
+		}
+
+		// Golden-angle polar scatter around anchor with inner clearance radius
+		float baseTheta = pcg_hash(clumpSeed ^ 0x517cc1b7u) * kTwoPi;
+		float theta     = baseTheta + float(subIndex) * kGoldenAngle + (pcg_hash(itemSeed ^ 0x94d049bbu) - 0.5) * 0.6;
+		float maxRadius = (anchorType == kAnchorRock) ? (cellStep * 0.42) : (cellStep * 0.65);
+		float minRadius = (anchorType == kAnchorRock) ? 0.65 : 1.15;
+		float radialU   = sqrt(pcg_hash(itemSeed ^ 0xbf58476du));
+		float radius    = mix(minRadius, max(minRadius + 0.25, maxRadius), radialU);
+
+		instXZ = anchorXZ + vec2(cos(theta), sin(theta)) * radius;
+		SampleTerrainSurface(instXZ, instHeight, instSlope, instNormal);
+
+		// Radial falloff: perimeter instances are smaller than the clump center
+		float radialFalloff = mix(0.80, 0.45, radialU) * (0.85 + 0.30 * pcg_hash(itemSeed ^ 0x8da6b343u));
+		instScale           = anchorScale * radialFalloff;
+
+		float speciesRoll = pcg_hash(itemSeed ^ 0x9e3779b9u);
+		if (anchorType == kAnchorTree) {
+			if (instSlope > 0.95) {
+				// Rocky outcrop on steep edge of a grove
+				uint variant = uint(pcg_hash(itemSeed ^ 0x27d4eb2fu) * 3.0) % 3u;
+				modelIndex   = push.rockModelBase + variant;
+				normalAlign  = 0.65;
+			} else if (speciesRoll < 0.28) {
+				// Companion sapling
+				modelIndex  = PickTreeModel(biomeIdx, temp, moisture, itemSeed, true);
+				normalAlign = 0.10;
+			} else if (speciesRoll < 0.88) {
+				// Understory shrub
+				uint variant = uint(pcg_hash(itemSeed ^ 0xc2b2ae35u) * 2.0) % 2u;
+				modelIndex   = push.bushModelBase + variant;
+				instScale    = 0.65 + 0.45 * radialFalloff;
+				normalAlign  = 0.35;
+			} else {
+				// Base boulder
+				uint variant = uint(pcg_hash(itemSeed ^ 0x27d4eb2fu) * 3.0) % 3u;
+				modelIndex   = push.rockModelBase + variant;
+				instScale    = 0.55 + 0.40 * radialFalloff;
+				normalAlign  = 0.65;
+			}
+		} else if (anchorType == kAnchorBush) {
+			if (speciesRoll < 0.80 && instSlope <= 1.05) {
+				uint variant = uint(pcg_hash(itemSeed ^ 0xc2b2ae35u) * 2.0) % 2u;
+				modelIndex   = push.bushModelBase + variant;
+				normalAlign  = 0.35;
+			} else {
+				uint variant = uint(pcg_hash(itemSeed ^ 0x27d4eb2fu) * 3.0) % 3u;
+				modelIndex   = push.rockModelBase + variant;
+				normalAlign  = 0.65;
+			}
+		} else {
+			// Rock talus cluster: mostly smaller rocks + occasional scrub bush
+			if (speciesRoll < 0.78 || instSlope > 0.90) {
+				uint variant = uint(pcg_hash(itemSeed ^ 0x27d4eb2fu) * 3.0) % 3u;
+				modelIndex   = push.rockModelBase + variant;
+				normalAlign  = 0.65;
+			} else {
+				uint variant = uint(pcg_hash(itemSeed ^ 0xc2b2ae35u) * 2.0) % 2u;
+				modelIndex   = push.bushModelBase + variant;
+				normalAlign  = 0.35;
+			}
+		}
+	}
+
+	// Sink base slightly into terrain so roots/boulders never float on sloped ground
+	float sinkOffset = (normalAlign > 0.5) ? (0.12 * instScale) : (0.04 * instScale);
+
+	float yaw      = pcg_hash(itemSeed ^ 0x165667b1u) * kTwoPi;
+	vec4  yawQuat  = vec4(0.0, sin(yaw * 0.5), 0.0, cos(yaw * 0.5));
+	vec3  tiltedUp = normalize(mix(vec3(0.0, 1.0, 0.0), instNormal, normalAlign));
+	vec4  tiltQuat = TiltFromUpQuat(tiltedUp);
 
 	ModelInstance inst;
-	inst.position = vec3(clumpWorldXZ.x, height, clumpWorldXZ.y);
-	inst.scale = 0.8 + 0.4 * pcg_hash(itemSeed ^ 0x8da6b343u);
-	inst.rotation = vec4(0.0, sin(yaw * 0.5), 0.0, cos(yaw * 0.5)); // yaw-only rotation around +Y
-	inst.modelIndex = modelIndex;
-	inst.clipIndex = kModelClipRestPose;
+	inst.position    = vec3(instXZ.x, instHeight - sinkOffset, instXZ.y);
+	inst.scale       = instScale;
+	inst.rotation    = QuatMul(tiltQuat, yawQuat);
+	inst.modelIndex  = modelIndex;
+	inst.clipIndex   = kModelClipRestPose;
 	inst.startTimeMs = 0u;
-	// Live-capable unconditionally -- rocks' own desc.skeletonBase sentinel (ModelCullNode's
-	// eligibility check) safely falls back to baked/rest for them regardless, same convention
-	// Spawn()'s own liveCapable parameter already relies on.
-	inst.flags = kModelInstanceAliveBit | kModelInstanceLiveCapableBit;
-	inst.seed = itemSeed;
+	inst.flags       = kModelInstanceAliveBit | kModelInstanceLiveCapableBit;
+	inst.seed        = itemSeed;
 
 	uModelInstanceBuffers[nonuniformEXT(push.instanceBufIdx)].instances[slot] = inst;
 }

@@ -400,23 +400,24 @@ for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
 
 
 		std::vector<std::uint32_t> primIndices(mesh.triVerts.begin(), mesh.triVerts.end());
+		std::vector<std::uint8_t>  triangleBytes;
 
-		std::vector<std::uint8_t> triangleBytes;
+		struct MaterialGroup {
+			std::uint32_t              materialIndex{0};
+			std::uint32_t              vertexBase{0};
+			std::vector<GltfVertex>    vertices;
+			std::vector<std::uint32_t> lodIndices[kModelMaxLods];
+		};
 
+		std::vector<MaterialGroup> groups;
 		bool anyMaterialOverride =
 			std::any_of(joints.begin(), joints.end(), [](const ManifoldJointSpec& j) { return j.materialIndex.has_value(); });
+
 		if (!anyMaterialOverride) {
-			// Unchanged from before per-joint material overrides existed -- byte-identical output.
-			BuildMeshlets(primVertices, primIndices, materialIndex, asset.vertices, asset.meshletVertices, triangleBytes, asset.meshlets);
+			MaterialGroup& g = groups.emplace_back();
+			g.materialIndex = materialIndex;
+			WeldVertices(primVertices, primIndices, g.vertices, g.lodIndices[0]);
 		} else {
-			// At least one joint (e.g. a leaf-cluster customShape on an otherwise bark-colored
-			// tree) wants a different material than the asset-level default -- split triangles by
-			// their owning run's effective material and call BuildMeshlets once per group, same
-			// per-primitive shape GltfModel.cpp's own loader already uses for real glTF materials.
-			// A seam vertex shared between two differently-materialed joints gets legitimately
-			// duplicated once per group here (each group remaps global->local independently) --
-			// there's no such thing as a smooth material blend in this pipeline, so a hard seam at
-			// that boundary is correct, not a bug.
 			std::map<std::uint32_t, std::vector<std::uint32_t>> materialTriVerts;
 			for (std::size_t run = 0; run + 1 < mesh.runIndex.size(); ++run) {
 				auto          it = idToJoint.find(mesh.runOriginalID[run]);
@@ -428,21 +429,89 @@ for (std::uint32_t v = 0; v < mesh.NumVert(); ++v) {
 				}
 			}
 
+			groups.reserve(materialTriVerts.size());
 			for (const auto& [effMaterial, triVerts] : materialTriVerts) {
 				std::unordered_map<std::uint32_t, std::uint32_t> globalToLocal;
-				std::vector<GltfVertex>                           groupVerts;
-				std::vector<std::uint32_t>                        groupIndices;
-				groupVerts.reserve(triVerts.size());
-				groupIndices.reserve(triVerts.size());
+				std::vector<GltfVertex>                           rawVerts;
+				std::vector<std::uint32_t>                        rawIndices;
+				rawVerts.reserve(triVerts.size());
+				rawIndices.reserve(triVerts.size());
 				for (std::uint32_t gv : triVerts) {
-					auto [vit, inserted] = globalToLocal.try_emplace(gv, static_cast<std::uint32_t>(groupVerts.size()));
+					auto [vit, inserted] = globalToLocal.try_emplace(gv, static_cast<std::uint32_t>(rawVerts.size()));
 					if (inserted) {
-						groupVerts.push_back(primVertices[gv]);
+						rawVerts.push_back(primVertices[gv]);
 					}
-					groupIndices.push_back(vit->second);
+					rawIndices.push_back(vit->second);
 				}
-				BuildMeshlets(groupVerts, groupIndices, effMaterial, asset.vertices, asset.meshletVertices, triangleBytes, asset.meshlets);
+
+				MaterialGroup& g = groups.emplace_back();
+				g.materialIndex = effMaterial;
+				WeldVertices(rawVerts, rawIndices, g.vertices, g.lodIndices[0]);
 			}
+		}
+
+		// Upload welded vertices once per group; all LODs share this vertex slice.
+		// Base wood/stem/rock groups keep higher ratios & normal weight to preserve silhouettes;
+		// override groups (leaf/flower clusters) decimate more aggressively.
+		constexpr std::array<LodLevelSpec, kModelMaxLods - 1> kBaseLodSpecs{{
+			{0.65f, 0.020f, 1.0f, 1.2f}, // LOD 1
+			{0.40f, 0.050f, 0.8f, 1.0f}, // LOD 2
+			{0.22f, 0.120f, 0.6f, 0.8f}, // LOD 3
+		}};
+		constexpr std::array<LodLevelSpec, kModelMaxLods - 1> kOverrideLodSpecs{{
+			{0.45f, 0.025f, 0.5f, 1.0f}, // LOD 1
+			{0.22f, 0.065f, 0.4f, 0.8f}, // LOD 2
+			{0.10f, 0.150f, 0.3f, 0.6f}, // LOD 3
+		}};
+
+		for (MaterialGroup& g : groups) {
+			g.vertexBase = static_cast<std::uint32_t>(asset.vertices.size());
+			asset.vertices.insert(asset.vertices.end(), g.vertices.begin(), g.vertices.end());
+		}
+
+		std::uint32_t populatedLods = 1u;
+		for (std::uint32_t lod = 1; lod < kModelMaxLods; ++lod) {
+			bool anyReduced = false;
+			for (MaterialGroup& g : groups) {
+				const auto& specs = (g.materialIndex == materialIndex) ? kBaseLodSpecs : kOverrideLodSpecs;
+				auto        reduced = SimplifyMeshLod(g.vertices, g.lodIndices[0], specs[lod - 1]);
+				if (!reduced.empty()) {
+					g.lodIndices[lod] = std::move(reduced);
+					anyReduced = true;
+				} else {
+					// Reuse prior LOD for this group so its geometry never disappears mid-range
+					g.lodIndices[lod] = g.lodIndices[lod - 1];
+				}
+			}
+			if (!anyReduced) {
+				// Stop emitting further LODs once all groups have hit their error ceiling;
+				// ResolveModelLodRange will clamp higher LOD requests to populatedLods - 1.
+				for (MaterialGroup& g : groups) {
+					g.lodIndices[lod].clear();
+				}
+				break;
+			}
+			++populatedLods;
+		}
+
+		asset.lodMeshletCounts.fill(0u);
+		for (std::uint32_t lod = 0; lod < populatedLods; ++lod) {
+			const auto lodMeshletStart = static_cast<std::uint32_t>(asset.meshlets.size());
+			for (const MaterialGroup& g : groups) {
+				if (g.lodIndices[lod].empty()) {
+					continue;
+				}
+				BuildMeshletsSharedVertices(
+					g.vertices,
+					g.vertexBase,
+					g.lodIndices[lod],
+					g.materialIndex,
+					asset.meshletVertices,
+					triangleBytes,
+					asset.meshlets
+				);
+			}
+			asset.lodMeshletCounts[lod] = static_cast<std::uint32_t>(asset.meshlets.size()) - lodMeshletStart;
 		}
 
 		std::size_t wordCount = (triangleBytes.size() + 3) / 4;

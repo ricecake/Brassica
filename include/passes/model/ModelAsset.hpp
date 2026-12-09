@@ -2,6 +2,9 @@
 
 #include <cstdint>
 #include <vector>
+#include <array>
+#include <cstdint>
+#include <vector>
 
 #include <glm/glm.hpp>
 
@@ -27,8 +30,8 @@ namespace brassica {
 		std::vector<GltfVertex>    vertices;
 		std::vector<std::uint32_t> meshletVertices;
 		std::vector<std::uint32_t> meshletTrianglesPacked;
-		std::vector<GltfMeshlet>   meshlets;
-
+		std::vector<GltfMeshlet>                 meshlets;
+		std::array<std::uint32_t, kModelMaxLods> lodMeshletCounts{};
 		// palette[0 .. jointCount) is the rest pose; each clipTable entry's paletteBase points
 		// past that, same layout GltfModel::BakeClips already produces. A jointCount == 0 asset
 		// (no skin) should still supply a single identity-matrix "rest" entry here, matching

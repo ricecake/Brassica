@@ -52,6 +52,29 @@ const float kModelLiveDistanceThreshold = 50.0;
 // test for everything else.
 const float kModelLiveBoundsPaddingFactor = 2.5; // live-eligible instances get a bigger cull volume to cover wind bend
 
+// Set to 0..3 to inspect a single LOD level across all distances; 0xFFFFFFFFu = automatic.
+const uint kModelForceLod = 0xFFFFFFFFu;
+
+// Projected vertical radius fraction: (R_world * |P[1][1]|) / distance
+const vec3 kModelLodScreenThresholds = vec3(0.5, 0.25, 0.125);
+
+uint SelectModelLod(float rawBoundsRadius, float dist) {
+	if (kModelForceLod <= 3u) {
+		return kModelForceLod;
+	}
+	float screenCoverage = (rawBoundsRadius * abs(uProjMatrix[1][1])) / max(dist, 1e-3);
+	if (screenCoverage >= kModelLodScreenThresholds.x) {
+		return 0u;
+	}
+	if (screenCoverage >= kModelLodScreenThresholds.y) {
+		return 1u;
+	}
+	if (screenCoverage >= kModelLodScreenThresholds.z) {
+		return 2u;
+	}
+	return 3u;
+}
+
 void main() {
 	uint slot = gl_GlobalInvocationID.x;
 	if (slot >= kModelInstanceCapacity) {
@@ -85,6 +108,7 @@ void main() {
 	// Conservative cull bounds for a live-eligible instance (whether or not its claim below
 	// actually succeeds): a wind-bent branch can swing further than its rest/clip bounds alone
 	// would suggest.
+	float rawBoundsRadius = boundsRadius;
 	if (liveEligible) {
 		boundsRadius *= kModelLiveBoundsPaddingFactor;
 	}
@@ -98,6 +122,8 @@ void main() {
 	if (!isAABBVisible(relMinB, relMaxB, viewProjRel, margin, -boundsRadius)) {
 		return;
 	}
+
+	uint lod = SelectModelLod(rawBoundsRadius, length(relPosition));
 
 	uint  paletteBaseA, paletteBaseB;
 	float blend;
@@ -129,6 +155,6 @@ void main() {
 	entry.paletteBaseA = paletteBaseA;
 	entry.paletteBaseB = paletteBaseB;
 	entry.blend = blend;
-	entry.mode = mode;
+	entry.mode = PackModelVisibleMode(mode, lod);
 	uModelVisibleListBuffers[nonuniformEXT(push.visibleListBufIdx)].entries[idx] = entry;
 }

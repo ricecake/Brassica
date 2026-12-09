@@ -1,5 +1,8 @@
 #include "passes/model/MeshletBuilder.hpp"
 
+#include <algorithm>
+#include <array>
+
 #include "meshoptimizer.h"
 
 namespace brassica {
@@ -7,13 +10,106 @@ namespace brassica {
 	namespace {
 		constexpr std::size_t kMaxMeshletVerts = 128;
 		constexpr std::size_t kMaxMeshletTris = 128;
+
+		struct SimplifyAttributes {
+			glm::vec3 normal;
+			glm::vec4 weights;
+		};
 	} // namespace
 
-	void BuildMeshlets(
+	void WeldVertices(
+		std::span<const GltfVertex>    vertices,
+		std::span<const std::uint32_t> indices,
+		std::vector<GltfVertex>&       outWeldedVertices,
+		std::vector<std::uint32_t>&    outWeldedIndices
+	) {
+		if (vertices.empty() || indices.empty()) {
+			outWeldedVertices.clear();
+			outWeldedIndices.clear();
+			return;
+		}
+
+		std::vector<unsigned int> remap(vertices.size());
+		std::size_t               uniqueCount = meshopt_generateVertexRemap(
+			remap.data(),
+			indices.data(),
+			indices.size(),
+			vertices.data(),
+			vertices.size(),
+			sizeof(GltfVertex)
+		);
+
+		outWeldedIndices.resize(indices.size());
+		meshopt_remapIndexBuffer(outWeldedIndices.data(), indices.data(), indices.size(), remap.data());
+
+		outWeldedVertices.resize(uniqueCount);
+		meshopt_remapVertexBuffer(
+			outWeldedVertices.data(), vertices.data(), vertices.size(), sizeof(GltfVertex), remap.data()
+		);
+	}
+
+	std::vector<std::uint32_t> SimplifyMeshLod(
+		std::span<const GltfVertex>    weldedVertices,
+		std::span<const std::uint32_t> baseIndices,
+		const LodLevelSpec&            spec
+	) {
+		if (weldedVertices.empty() || baseIndices.size() < 12) {
+			return {};
+		}
+
+		std::size_t targetIndexCount =
+			static_cast<std::size_t>(static_cast<float>(baseIndices.size()) * spec.indexRatio);
+		targetIndexCount = (targetIndexCount / 3u) * 3u;
+		if (targetIndexCount < 12 || targetIndexCount >= baseIndices.size()) {
+			return {};
+		}
+
+		std::vector<SimplifyAttributes> attrs(weldedVertices.size());
+		for (std::size_t i = 0; i < weldedVertices.size(); ++i) {
+			attrs[i].normal = weldedVertices[i].normal;
+			attrs[i].weights = weldedVertices[i].weights;
+		}
+
+		const std::array<float, 7> attrWeights{
+			spec.normalWeight, spec.normalWeight, spec.normalWeight,
+			spec.skinWeight,   spec.skinWeight,   spec.skinWeight,   spec.skinWeight
+		};
+
+		std::vector<std::uint32_t> simplified(baseIndices.size());
+		float                      resultError = 0.0f;
+		std::size_t                newIndexCount = meshopt_simplifyWithAttributes(
+			simplified.data(),
+			baseIndices.data(),
+			baseIndices.size(),
+			&weldedVertices[0].position.x,
+			weldedVertices.size(),
+			sizeof(GltfVertex),
+			&attrs[0].normal.x,
+			sizeof(SimplifyAttributes),
+			attrWeights.data(),
+			attrWeights.size(),
+			nullptr,
+			targetIndexCount,
+			spec.targetError,
+			0u,
+			&resultError
+		);
+
+		// Require at least 10% triangle reduction to count as a distinct LOD step
+		if (newIndexCount == 0 || newIndexCount > (baseIndices.size() * 90u) / 100u) {
+			return {};
+		}
+
+		simplified.resize(newIndexCount);
+		meshopt_optimizeVertexCache(simplified.data(), simplified.data(), simplified.size(), weldedVertices.size());
+		return simplified;
+	}
+
+	void BuildMeshletsSharedVertices(
 		std::span<const GltfVertex>    primVertices,
+		std::uint32_t                  vertexBase,
 		std::span<const std::uint32_t> primIndices,
 		std::uint32_t                  materialIndex,
-		std::vector<GltfVertex>&       outVertices,
 		std::vector<std::uint32_t>&    outMeshletVertices,
 		std::vector<std::uint8_t>&     triangleBytes,
 		std::vector<GltfMeshlet>&      outMeshlets
@@ -50,18 +146,14 @@ namespace brassica {
 			rawMeshletTriangles.clear();
 		}
 
-		// Recommended by meshoptimizer's own meshopt_buildMeshlets doc comment: reorders each
-		// meshlet's own vertex/triangle ranges in place for better locality, same arrays/offsets,
-		// no rebasing implications for the code below.
 		for (const meshopt_Meshlet& m : rawMeshlets) {
-			meshopt_optimizeMeshlet(&rawMeshletVertices[m.vertex_offset], &rawMeshletTriangles[m.triangle_offset], m.triangle_count, m.vertex_count);
+			meshopt_optimizeMeshlet(
+				&rawMeshletVertices[m.vertex_offset], &rawMeshletTriangles[m.triangle_offset], m.triangle_count, m.vertex_count
+			);
 		}
 
-		const auto vertexBase = static_cast<std::uint32_t>(outVertices.size());
 		const auto meshletVertexBase = static_cast<std::uint32_t>(outMeshletVertices.size());
 		const auto triangleByteBase = static_cast<std::uint32_t>(triangleBytes.size());
-
-		outVertices.insert(outVertices.end(), primVertices.begin(), primVertices.end());
 
 		outMeshletVertices.reserve(outMeshletVertices.size() + rawMeshletVertices.size());
 		for (unsigned int localVertexIndex : rawMeshletVertices) {
@@ -83,11 +175,6 @@ namespace brassica {
 
 			GltfMeshlet gpuMeshlet{};
 			gpuMeshlet.vertexOffset = meshletVertexBase + m.vertex_offset;
-			// meshopt's own triangle_offset addresses its flat uint8 micro-index buffer directly
-			// (a byte/corner offset); GltfMeshlet stores triangleOffset in *triangle* units
-			// instead (see shaders/gltf_mesh.glsl's GltfMeshletTriangleRef comment: byteIndex =
-			// meshlet.triangleOffset*3 + ...), so divide by 3 here. Always exact: meshopt lays
-			// out each meshlet's byte range as count*3, a whole multiple of 3.
 			gpuMeshlet.triangleOffset = (triangleByteBase + m.triangle_offset) / 3u;
 			gpuMeshlet.vertexCount = m.vertex_count;
 			gpuMeshlet.triangleCount = m.triangle_count;
@@ -98,6 +185,25 @@ namespace brassica {
 			gpuMeshlet.materialIndex = materialIndex;
 			outMeshlets.push_back(gpuMeshlet);
 		}
+	}
+
+	void BuildMeshlets(
+		std::span<const GltfVertex>    primVertices,
+		std::span<const std::uint32_t> primIndices,
+		std::uint32_t                  materialIndex,
+		std::vector<GltfVertex>&       outVertices,
+		std::vector<std::uint32_t>&    outMeshletVertices,
+		std::vector<std::uint8_t>&     triangleBytes,
+		std::vector<GltfMeshlet>&      outMeshlets
+	) {
+		if (primVertices.empty() || primIndices.empty()) {
+			return;
+		}
+		const auto vertexBase = static_cast<std::uint32_t>(outVertices.size());
+		outVertices.insert(outVertices.end(), primVertices.begin(), primVertices.end());
+		BuildMeshletsSharedVertices(
+			primVertices, vertexBase, primIndices, materialIndex, outMeshletVertices, triangleBytes, outMeshlets
+		);
 	}
 
 } // namespace brassica
