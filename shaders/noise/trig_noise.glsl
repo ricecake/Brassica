@@ -88,6 +88,80 @@ vec4 crossGyroidLite(vec3 p, float phase) {
     );
 }
 
+void crossGyroidWithDeriv(
+    vec3 p, float phase,
+    out vec4 val,
+    out vec4 dFdx,
+    out vec4 dFdy,
+    out vec4 dFdz,
+    out vec4 dFdw
+) {
+    vec4 sp = sin(vec4(p, phase));
+    vec4 cp = cos(vec4(p, phase));
+
+    // Original value
+    val = vec4(
+        cross(sp.xyz, cp.xyz) + sp.w * cp.xyz + cp.w * sp.xyz,
+        sp.w * cp.w - dot(sp.xyz, cp.xyz)
+    );
+
+    // Precompute trig identities using existing sp & cp:
+    // cos(a + b) = ca*cb - sa*sb
+    // sin(a + b) = sa*cb + ca*sb
+    // cos(2a)    = ca*ca - sa*sa
+    vec3 cos_pw = cp.xyz * cp.w - sp.xyz * sp.w; // cos(x+w), cos(y+w), cos(z+w)
+    vec3 cos_pp = cp.xyz * cp.yzx - sp.xyz * sp.yzx; // cos(x+y), cos(y+z), cos(z+x)
+    vec3 sin_pp = sp.xyz * cp.yzx + cp.xyz * sp.yzx; // sin(x+y), sin(y+z), sin(z+x)
+    vec4 cos_2  = cp * cp - sp * sp; // cos(2x), cos(2y), cos(2z), cos(2w)
+
+    // Spatial Jacobian columns
+    dFdx = vec4( cos_pw.x, -sin_pp.z,  cos_pp.x, -cos_2.x);
+    dFdy = vec4(-sin_pp.x,  cos_pw.y, -sin_pp.y, -cos_2.y);
+    dFdz = vec4( cos_pp.z, -sin_pp.y,  cos_pw.z, -cos_2.z);
+
+    // Phase derivative
+    dFdw = vec4(cos_pw, -2.0 * sp.w * cp.w);
+}
+
+// Returns a mat4 packing the value and spatial Jacobian:
+// result[0]    = crossGyroid(p, phase)  (vec4 value)
+// result[1..3] = dF/dx, dF/dy, dF/dz    (spatial Jacobian columns)
+mat4 crossGyroidWithSpatialDeriv(vec3 p, float phase) {
+    vec4 sp = sin(vec4(p, phase));
+    vec4 cp = cos(vec4(p, phase));
+
+    vec4 val = vec4(
+        cross(sp.xyz, cp.xyz) + sp.w * cp.xyz + cp.w * sp.xyz,
+        sp.w * cp.w - dot(sp.xyz, cp.xyz)
+    );
+
+    // diff = vec3(cos(y - z), cos(z - x), cos(x - y))
+    vec3 diff = cp.yzx * cp.zxy + sp.yzx * sp.zxy;
+    // diag = vec3(cos(w + x), cos(w + y), cos(w + z))
+    vec3 diag = cp.w * cp.xyz - sp.w * sp.xyz;
+    // c2   = vec3(cos(2x), cos(2y), cos(2z))
+    vec3 c2 = cp.xyz * cp.xyz - sp.xyz * sp.xyz;
+
+    return mat4(
+        val,
+        vec4( diag.x, -diff.y,  diff.z, -c2.x), // dF/dx
+        vec4( diff.x,  diag.y, -diff.z, -c2.y), // dF/dy
+        vec4(-diff.x,  diff.y,  diag.z, -c2.z)  // dF/dz
+    );
+}
+
+// Extracts the curl (∇ × F.xyz) from the packed Jacobian matrix
+vec3 getCrossGyroidCurl(mat4 m) {
+    // General formula for column-major Jacobian in m[1..3]:
+    // curl = vec3(dFz/dy - dFy/dz, dFx/dz - dFz/dx, dFy/dx - dFx/dy)
+    return vec3(
+        m[2].z - m[3].y,
+        m[3].x - m[1].z,
+        m[1].y - m[2].x
+    );
+}
+
+
 
 vec4 crossGyroid(vec3 p, float phase) {
 	vec4 sp = sin(vec4(p, phase));
