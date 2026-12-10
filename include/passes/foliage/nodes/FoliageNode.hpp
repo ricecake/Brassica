@@ -17,6 +17,7 @@
 #include "Shader.hpp"
 #include "ShaderWatcher.hpp"
 #include "VulkanCompat.hpp"
+#include "passes/terrain/nodes/TerrainNode.hpp"
 
 namespace brassica {
 
@@ -164,6 +165,7 @@ namespace brassica {
 		// compiler (S3) treats as a hard ambiguity error unless both sides opt in.
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Graphics).Active(enabled);
+			r.Before<TerrainNode>();
 			r.Modify<GBufferPosition>().AnyOrder();
 			r.Modify<GBufferNormal>().AnyOrder();
 			r.Modify<GBufferAlbedo>().AnyOrder();

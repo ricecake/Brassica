@@ -64,8 +64,7 @@ void main() {
 		if (centerDistXZ - tileHalfDiag <= push.outerFadeEnd) {
 			uint  numLevels = max(push.terrainNumLods, 1u);
 			uint  mip       = min(terrainClipmapLevelFor(tileCenterXZ, push.terrainTextureDim, numLevels), numLevels - 1u);
-			float groundY   = sampleTerrainClipmap(push.clipmapIndex, tileCenterXZ, mip, push.terrainTextureDim).r;
-
+			float groundY = sampleTerrainClipmap(push.clipmapIndex, tileCenterXZ, mip, push.terrainTextureDim).r - terrainDropOff(tileCenterXZ);
 			vec3 relCenter = vec3(tileCenterXZ.x, groundY + 6.0, tileCenterXZ.y) - uCameraPosition.xyz;
 			vec3 halfExt   = vec3(push.tileSize * 0.5 + 8.0, 28.0, push.tileSize * 0.5 + 8.0);
 

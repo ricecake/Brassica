@@ -58,12 +58,14 @@ struct CanopyProxyPushConstants {
 		TaskShader                              taskShader;
 		MeshShader                              meshShader;
 		FragmentShader                          fragShader;
-		std::uint32_t             terrainTextureDim{2048u};
+		std::uint32_t terrainTextureDim{2048u};
+		std::uint32_t terrainNumLods{1u};
 
 		const brassica::DispatchLoaderDynamic* dls = nullptr;
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			terrainTextureDim = p.terrainGridParams.w;
+			terrainNumLods = p.terrainGridParams.x;
 		}
 
 		void Init(const render::NodeServices& services) {
@@ -115,9 +117,11 @@ struct CanopyProxyPushConstants {
 			CanopyProxyPushConstants push{};
 			push.materialBufferIndex = ctx.BufferIndex<MaterialBuffer>();
 			push.leafMaterialIndex = archetypeIndices->leafMaterialIndex;
+			push.needleMaterialIndex = archetypeIndices->needleMaterialIndex;
 			push.clipmapIndex = clipmapIdx;
 			push.weatherBiomeIndex = weatherBiomeIdx;
 			push.terrainTextureDim = terrainTextureDim;
+			push.terrainNumLods = terrainNumLods;
 			push.tileSize = kTileSize;
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};
