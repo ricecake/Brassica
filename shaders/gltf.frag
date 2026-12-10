@@ -590,7 +590,9 @@ void main() {
 			vec3 leafColor = evaluateCosinePalette(mat, distFade * ls.cellId.x) * mix(1.0, 0.68, ls.midrib);
 			baseColor.rgb  = leafColor;
 		} else {
-			baseColor.rgb = evaluateCosinePalette(mat, 0.0);
+			float modulator = mix(0.75, 1.1, (length(sin(vWorldPos*5.0))));
+			shadingNormal = mix(shadingNormal, vec3(0.0, 1.0, 0.0), 1.0+0.5*dot(shadingNormal, vec3(0.0, 1.0, 0.0)) );
+			baseColor.rgb = 0.75*modulator * evaluateCosinePalette(mat, 0.0);
 		}
 
 	} else if (mat.material_role == MATERIAL_ROLE_PROCEDURAL_BARK) {

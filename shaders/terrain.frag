@@ -550,7 +550,7 @@ void applyDistantGrassCover(
 
 	float distToCam = length(worldPos.xz - uCameraPosition.xz);
 	// Align humus->canopy crossfade with actual 3D grass blade fadeout ([0.72, 1.00] * grassMaxExtent)
-	float bladePresence = 1.0 - smoothstep(grassMaxExtent * 0.72, grassMaxExtent, distToCam);
+	float bladePresence = (1.0 - smoothstep(grassMaxExtent * 0.72, grassMaxExtent, distToCam));
 	outGrassFade        = bladePresence * coverage;
 
 	// 1. Dark humus/thatch base underneath 3D grass blades
@@ -569,7 +569,7 @@ void applyDistantGrassCover(
 	float detailMod      = mix(1.0, terrainRelief * (0.88 + 0.24 * (macroVal * 0.5 + 0.5)), 0.40);
 	vec3  distantGrassCol = canopyBase * detailMod;
 
-	vec3  groundGrass = mix(distantGrassCol, underGrassCol, bladePresence);
+	vec3  groundGrass = mix(distantGrassCol, underGrassCol, (bladePresence * dot(macroNormal, normalize(uCameraPosition.xyz-worldPos))));
 	float targetRough = mix(0.86, underRough, bladePresence);
 	float blendWeight = smoothstep(0.05, 0.85, coverage) * mix(0.84, 0.78, bladePresence);
 
