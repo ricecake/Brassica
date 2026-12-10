@@ -54,10 +54,14 @@ float evaluateDirectionalShadow(
 
 	float shadowMask = softNdotL;
 
+	#if defined(dFdx)
+	N = normalize(cross(dFdx(fragPos), dFdy(fragPos)));
+	#endif
+
 	float cosTheta = clamp(dot(N, L), 0.0, 1.0);
 	float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
 	const float minBias = 0.01;
-	const float maxBias = 0.05;
+	const float maxBias = 0.1;
 	vec3 rayOrigin = fragPos + (L * cosTheta * minBias) + (N * sinTheta * maxBias);
 
 	// Terrain shadow map and cloud Beer shadow map are authored for the primary directional light (index 0).
@@ -71,7 +75,7 @@ float evaluateDirectionalShadow(
 		if (shadowMask > 0.0) {
 			float decorShadow = evaluateDecorShadow(rayOrigin, L, decorTlasIndex);
 			// shadowMask = min(shadowMask, decorShadow);
-			shadowMask = decorShadow;
+			shadowMask *= decorShadow;
 		}
 
 		if (shadowMask > 0.0 && cloudShadowIndex > 0u && cloudShadowIndex != 0xFFFFFFFFu && L.y > 0.001) {
