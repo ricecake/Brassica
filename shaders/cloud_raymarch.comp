@@ -46,8 +46,7 @@ vec4 sampleCloudShadow(vec3 p) {
 }
 
 vec3 getTransmittance(float r, float mu) {
-	vec2 uv = transmittanceToUV(r, mu);
-	return SAMPLE_LINEAR(push.transmittanceLUTIndex, uv).rgb;
+	return sampleAtmosphereTransmittance(push.transmittanceLUTIndex, r, mu);
 }
 
 // Bifurcated step sizing, ported from boidish's atmosphere_lowres.comp
@@ -211,14 +210,12 @@ CloudMarchResult marchClouds(
 		vec3 p_cloud = uCameraPosition.xyz + worldRay * t;
 		float distFromCam = t;
 
-		vec3 planetCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
-		vec3 toPlanetCenter = p_cloud - planetCenter;
+		vec3 toPlanetCenter = p_cloud - getPlanetCenter();
 		float r_world = length(toPlanetCenter);
 		vec3 surfaceDir = normalize(toPlanetCenter);
 
 		if (abs(t - lastWeatherT) >= kWeatherUpdateInterval) {
-			vec2 weatherUV = fract((p_cloud.xz / worldExtent) + 0.5);
-			weatherSample = SAMPLE_LINEAR(push.weatherBiomeIndex, weatherUV);
+			weatherSample = SAMPLE_LINEAR(push.weatherBiomeIndex, worldToWeatherUV(p_cloud.xz));
 			weatherCoverage = weatherSample.r;
 			weatherType = weatherSample.g;
 			weatherMoisture = weatherSample.b;
@@ -352,7 +349,7 @@ CloudMarchResult marchClouds(
 					currentScatChaos *= 0.5;
 				}
 
-				vec3 averageTerrainAlbedo = vec3(0.18, 0.16, 0.12);
+				vec3 averageTerrainAlbedo = evaluateTerrainBounceAlbedo(0.0);
 				vec3 upwellingBase = sunRadiance * atmosphereTransmittance * max(0.0, sunDir.y) * averageTerrainAlbedo * (1.0 / 3.14159265);
 				vec3 upwellingOpticalDepth = stepDensity * clamp(cloudHeightFrac, 0.0, 1.0) * 15000.0;
 				vec3 groundUpwelling = upwellingBase * exp(-upwellingOpticalDepth * 0.1);

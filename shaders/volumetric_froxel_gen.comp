@@ -28,7 +28,6 @@ const int   NUM_FOG_PAIRS = 3;
 const float kInvKmToM     = 0.001;
 const float kInvFourPi    = 1.0 / (4.0 * PI);
 const float kInvPi        = 1.0 / PI;
-const float kExpAlpha     = 3.5;
 
 // Orthogonal wave pairs rotated by golden-angle azimuth increments (137.5 deg)
 // so no two normals align mod 180 deg and each basis element forms 3D puffs rather than lines.
@@ -258,7 +257,7 @@ float evalFogSelfShadowTransmittance(
 	float upSunSigmaBase = localFog.sigmaBase;
 	if (isValidBindlessIndex(weatherBiomeIndex)) {
 		vec3 upSunPos   = worldPos + sDir * sTap;
-		vec2 upSunUV    = fract((upSunPos.xz / worldExtent) + 0.5);
+		vec2 upSunUV    = worldToWeatherUV(upSunPos.xz);
 		outUpSunWeather = SAMPLE_LINEAR(weatherBiomeIndex, upSunUV);
 		upSunSigmaBase  = evalWeatherFogState(outUpSunWeather, upSunPos.y).sigmaBase;
 	}
@@ -293,16 +292,6 @@ float evalFogSelfShadowTransmittance(
 }
 
 // --- Frustum & Terrain Occlusion Helpers ---
-
-float froxelNormToDist(float zNorm, float maxDist, float alpha) {
-	return maxDist * (exp(alpha * zNorm) - 1.0) / (exp(alpha) - 1.0);
-}
-
-float froxelDistToNorm(float dist, float maxDist, float alpha) {
-	float normDist = clamp(dist / maxDist, 0.0, 1.0);
-	return log(1.0 + normDist * (exp(alpha) - 1.0)) / alpha;
-}
-
 vec3 froxelCornerRayDir(uint cornerX, uint cornerY, vec3 camRight, vec3 camUp, float tanHalfFov, float aspect, vec3 camForward) {
 	float ndcX = (float(cornerX) / 128.0) * 2.0 - 1.0;
 	float ndcY = 1.0 - (float(cornerY) / 96.0) * 2.0;
@@ -504,11 +493,7 @@ float evaluateSunShadowTerm(
 }
 
 vec3 sampleMultiScatteringLUT(uint index, float r_km, float mu_s) {
-	vec2 uv = vec2(
-		clamp(mu_s * 0.5 + 0.5, 0.0, 1.0),
-		clamp((r_km - kEarthRadius) / max(kAtmosphereHeight, 1e-4), 0.0, 1.0)
-	);
-	return SAMPLE_LINEAR(index, uv).rgb;
+	return sampleMultiScattering(index, r_km, mu_s);
 }
 
 // Dimensionless planetary multi-scattering transfer factor Psi_ms(r, mu_s), matching
@@ -586,7 +571,7 @@ vec3 evaluateGroundBounce(
 	float effectiveTemp = clamp(fog.sampleRaw.g - altitudeLapse, 0.0, 1.0);
 	float groundSnowFactor = clamp(fog.snowFactor * 1.2 + (1.0 - smoothstep(0.15, 0.35, effectiveTemp)), 0.0, 1.0);
 
-	vec3  terrainAlbedo     = mix(vec3(0.18, 0.16, 0.12), vec3(0.85, 0.88, 0.92), groundSnowFactor);
+	vec3  terrainAlbedo     = evaluateTerrainBounceAlbedo(groundSnowFactor);
 	vec3  groundAttenuation = exp(-medium.extinction * heightM);
 	vec3  upwellingEnergy   = sunRadiance * atmTransmittance * max(0.0, sunDir.y) * shadowTerm *
 	                          terrainAlbedo * groundAttenuation * kInvPi;
@@ -677,10 +662,10 @@ void main() {
 	float sunAnisotropyG               = mix(push.sunColor.w, 0.82, lowSunFactor * 0.7);
 	float cosTheta                     = dot(viewRayDir, sDir);
 
-	float cascadeRanges[3] = float[3](300.0, 3000.0, 100000.0);
+
 	float opaqueDist = computeColumnOpaqueDistance(
 		xy, camRight, push.camUp.xyz, tanHalfFov, aspect, push.camForward.xyz,
-		idx.minMax, idx.gridTextureDim, idx.numTerrainLevels, cascadeRanges[2]
+		idx.minMax, idx.gridTextureDim, idx.numTerrainLevels, kFroxelCascadeRanges[2]
 	);
 
 	FogWaveProjections fogProj = initFogWaveProjections(push.cameraPos.xyz, viewRayDir, sDir);
@@ -690,7 +675,7 @@ void main() {
 		uint extIdx  = idx.ext[c];
 		if (scatIdx == 0xFFFFu || extIdx == 0xFFFFu) continue;
 
-		float maxDist                  = cascadeRanges[c];
+		float maxDist                  = kFroxelCascadeRanges[c];
 		vec3  accumulatedScattering    = vec3(0.0);
 		vec3  accumulatedTransmittance = vec3(1.0);
 		bool  columnOpaque             = false;
@@ -703,9 +688,9 @@ void main() {
 			float zFarNorm    = float(z + 1) / 64.0;
 			float zCenterNorm = clamp((float(z) + 0.5 + jitter) / 64.0, zNearNorm, zFarNorm);
 
-			float distNear   = froxelNormToDist(zNearNorm, maxDist, kExpAlpha);
-			float distFar    = froxelNormToDist(zFarNorm, maxDist, kExpAlpha);
-			float dist       = froxelNormToDist(zCenterNorm, maxDist, kExpAlpha);
+			float distNear   = froxelNormToDist(zNearNorm, maxDist, kFroxelExpAlpha);
+			float distFar    = froxelNormToDist(zFarNorm, maxDist, kFroxelExpAlpha);
+			float dist       = froxelNormToDist(zCenterNorm, maxDist, kFroxelExpAlpha);
 			float voxelSizeZ = max(0.001, distFar - distNear);
 
 			vec3 rawWorldPos = push.cameraPos.xyz + viewRayDir * dist;
@@ -792,7 +777,7 @@ void main() {
 			accumulatedScattering    += integratedScattering * accumulatedTransmittance;
 			accumulatedTransmittance *= sliceTransmittance;
 
-			ivec3 prevVox = reprojectFroxelTexCoord(rawWorldPos, texDims, maxDist, kExpAlpha, tanHalfFov, aspect);
+			ivec3 prevVox = reprojectFroxelTexCoord(rawWorldPos, texDims, maxDist, kFroxelExpAlpha, tanHalfFov, aspect);
 			if (all(greaterThanEqual(prevVox, vec3(0.0))) && all(lessThanEqual(prevVox, texDims))) {
 				vec4 lastScat  = imageLoad(uImages3DRGBA16FRead[scatIdx], prevVox);
 				vec4 lastTrans = imageLoad(uImages3DRGBA16FRead[extIdx],  prevVox);
