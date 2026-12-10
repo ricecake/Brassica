@@ -92,7 +92,71 @@ struct WindSample {
 	float phase;     // Advecting ripple phase in radians [0, TAU)
 };
 
+
 vec3 getLocalWind(vec3 worldPos, uint timeMs) {
+    float timeSec = float(timeMs % 3600000u) * 0.001;
+    vec3 base = getPrevailingWind3(worldPos);
+
+    vec3 worldWarp = crossGyroidFBM(worldPos / 50.0, 1, 0.10 * timeSec).xyz;
+
+    mat4 warpBase = crossGyroidWithSpatialDeriv((worldPos + 100.0 * worldWarp) / 500.0, 0.1 * timeSec);
+    vec3 warp  = warpBase[0].xyz;
+    vec3 wCurl = getCrossGyroidCurl(warpBase);
+
+    vec3 warpPos = worldPos - 250.0 * warp;
+
+    // 2D prevailing wind basis (+forward = downwind, +right = crosswind)
+    float baseSpeed = length(base.xz);
+    vec2 forward = (baseSpeed > 1e-4) ? (base.xz / baseSpeed) : vec2(0.0, 1.0);
+    vec2 right   = vec2(-forward.y, forward.x);
+
+    float windAlong = dot(warpPos.xz, forward);
+
+    const float wavelength = 320.0;
+    const float waveSpeed  = 28.0;
+    const float peakPos    = 0.10; // 0.10 = peak sits 10% behind the leading edge
+
+    float x        = mod(timeSec * waveSpeed - windAlong, wavelength);
+    float peakDist = peakPos * wavelength;
+    float k        = 1.0 / (peakDist * peakDist);
+
+    // Hold peak unattenuated for the first 25% of wavelength, then taper cleanly to 0 at the seam
+    float tailT = max(0.0, x - 0.25 * wavelength);
+    float wave  = quaImpulse(k, x) * trunc_fallof(tailT, 0.75 * wavelength);
+
+    // 1. Align wind heading with the warped wave-front normal so curved fronts blow where they advance
+    mat3 warpJ    = mat3(warpBase[1].xyz, warpBase[2].xyz, warpBase[3].xyz);
+    vec3 forward3 = vec3(forward.x, 0.0, forward.y);
+    vec3 right3   = vec3(right.x, 0.0, right.y);
+    float dWarpFwd_dRight = dot(warpJ * right3, forward3);
+
+    // Chain-rule scale: 250.0 (warpPos offset) / 500.0 (warpBase domain scale) = 0.5
+    vec2 frontDir   = normalize(forward - clamp(0.5 * dWarpFwd_dRight, -0.75, 0.75) * right);
+    vec2 frontRight = vec2(-frontDir.y, frontDir.x);
+
+    // 2. Pressure-front steepness (spatial Jacobian magnitude + leading-edge surge)
+    float warpGradMag = sqrt(
+        dot(warpBase[1].xyz, warpBase[1].xyz) +
+        dot(warpBase[2].xyz, warpBase[2].xyz) +
+        dot(warpBase[3].xyz, warpBase[3].xyz)
+    );
+    float frontSteepness = smoothstep(0.6, 1.8, warpGradMag);
+    float leadingSurge   = smoothstep(0.25 * wavelength, 0.0, x) * wave;
+    float turbIntensity  = clamp(0.15 + 0.85 * frontSteepness + 0.35 * leadingSurge, 0.0, 1.35);
+
+    // 3. Project curl into the front frame so swirls deflect crosswind without reversing downwind flow
+    float curlAlong = dot(wCurl.xz, frontDir);
+    float curlCross = dot(wCurl.xz, frontRight);
+
+    float forwardScale = max(0.35, 1.0 + 0.35 * turbIntensity * curlAlong);
+    vec2  horizontal   = baseSpeed * (forwardScale * frontDir + (0.60 * turbIntensity * curlCross) * frontRight);
+    float vertical     = base.y + baseSpeed * (0.25 * turbIntensity * wCurl.y);
+
+    return vec3(horizontal.x, vertical, horizontal.y) * wave;
+}
+
+
+vec3 XXXgetLocalWind(vec3 worldPos, uint timeMs) {
     float timeSec = float(timeMs % 3600000u) * 0.001;
     vec3 base = getPrevailingWind3(worldPos);
 
@@ -101,7 +165,13 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
 	// vec4 warpBase = crossGyroid(worldPos / 500.0, 0.10 * timeSec);
 	// mat4 warpBase = crossGyroidWithSpatialDeriv(worldPos / 500.0, 0.1 * timeSec);
 	// vec3 warp = warpBase[0].xyz;
-	vec3 warp = crossGyroidFBM(worldPos / 500.0, 1, 0.10 * timeSec).xyz;
+	vec3 worldWarp = crossGyroidFBM(worldPos / 50.0, 1, 0.10 * timeSec).xyz;
+
+	mat4 warpBase = crossGyroidWithSpatialDeriv((worldPos+100*worldWarp) / 500.0, 0.1 * timeSec);
+	vec3 warp = warpBase[0].xyz;
+	vec3 wCurl = getCrossGyroidCurl(warpBase);
+
+
     vec3 warpPos = worldPos - 250.0 * warp;
 
     // 2D wind-aligned basis (+forward = downwind, +right = crosswind)
@@ -119,10 +189,9 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
     float peakDist = peakPos * wavelength;
     float k        = 1.0 / (peakDist * peakDist);
 
-    float wave = quaImpulse(k, x) * trunc_fallof(x, 10*wavelength);
+    float wave = quaImpulse(k, x) * trunc_fallof(x-0.25*wavelength, wavelength);
 
-	return mix(base, warp, 0.25+0.2*dot(base.xz, warp.xz))*wave;
-	// vec3 wCurl = getCrossGyroidCurl(warpBase);
+	return mix(base, wCurl, 0.25+0.2*dot(base.xz, warp.xz))*wave;
 	// return mix(base, project(wCurl, base), dot(base, wCurl))*wave;
 	// return mix(base, wCurl, cx)*smaxCubic(wave, 3.0 * gust, 0.05);
 }
