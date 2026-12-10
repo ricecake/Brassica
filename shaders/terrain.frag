@@ -7,15 +7,19 @@
 #include "lygia/color/space.glsl"
 #include "lygia/color/hueShift.glsl"
 
-layout(location = 0) in vec3 inPosition;
-layout(location = 1) in vec3 inNormal;
+layout(location = 0) in vec4 inPosAndWater;
+layout(location = 1) in vec4 inNormalAndTree;
 layout(location = 2) in vec4 inAlbedo;
 layout(location = 3) in vec4 inMaterial;
 layout(location = 4) in vec4 inMaterialWeights; // x=grass, y=rock, z=sand, w=snow
-layout(location = 5) in float inWaterLevel;
+layout(location = 5) in vec4 inWeather;         // x=cloudCoverage, y=temp, z=moisture, w=severity
+layout(location = 6) in vec4 inShoreWeights;    // x=shoreSand, y=shoreMud, z=shoreRock, w=shoreBand
+layout(location = 7) in vec4 inGrassTopAndDensity;
+layout(location = 8) in vec4 inGrassBotAndVar;
+layout(location = 9) in vec2 inPrevailingWind;
 
 layout(push_constant) uniform TerrainPushConstants {
-	uvec4 gridParams; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
+	uvec4 gridParams;
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	uint  biomeIndex;
@@ -30,14 +34,6 @@ layout(location = 0) out vec4 outPosition;
 layout(location = 1) out vec4 outNormal;
 layout(location = 2) out vec4 outAlbedo;
 layout(location = 3) out vec4 outMaterial;
-
-vec4 fetchFoliageBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
-	return texelFetch(
-		sampler2D(uTextures2D[nonuniformEXT(biomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
-		ivec2(int(texelX), int(biomeIdx)),
-		0
-	);
-}
 
 // Integer hash immune to large planetary worldXZ precision loss
 vec4 pebbleHash24(ivec2 p) {
@@ -513,12 +509,13 @@ MudCrackSample sampleMudCrackField(
 
 void applyDistantGrassCover(
 	vec3        worldPos,
-	vec3        worldNormal,
+	vec3        macroNormal,
 	float       waterLevel,
-	uint        weatherBiomeIndex,
-	uint        biomeTableIndex,
+	vec3        grassTopCol,
+	vec3        grassBotCol,
+	float       grassBaseDensity,
+	float       colorVariability,
 	float       grassMaxExtent,
-	float       grassDensityMult,
 	float       macroVal,
 	float       mediumVal,
 	float       microVal,
@@ -531,72 +528,50 @@ void applyDistantGrassCover(
 	out float   outGrassFade
 ) {
 	outGrassFade = 0.0;
-	if (grassDensityMult <= 0.001 || biomeTableIndex == 0u) {
+	if (grassBaseDensity <= 0.001) {
 		return;
 	}
 
-	// Feather slope and shoreline cutoffs with terrain noise so grass edges blend organically
+	// Use macroNormal so close-range micro-normals don't punch holes in grass coverage
 	float edgeJitter = macroVal * 0.55 + mediumVal * 0.45;
-	float slopeMask  = smoothstep(0.48, 0.64, worldNormal.y + edgeJitter * 0.04);
+	float slopeMask  = smoothstep(0.48, 0.64, macroNormal.y + edgeJitter * 0.04);
 	float waterMask  = smoothstep(waterLevel - 0.15, waterLevel + 0.45, worldPos.y + edgeJitter * 0.15);
 	float heightMask = smoothstep(-55.0, -45.0, worldPos.y);
-	// float envMask    = slopeMask * waterMask * heightMask;
-	float envMask = slopeMask * waterMask * heightMask * (1.0-grassCoverCutout) * (1.0 - shoreSuppress);
+	float envMask    = slopeMask * waterMask * heightMask * (1.0 - grassCoverCutout) * (1.0 - shoreSuppress);
 	if (envMask <= 0.001) {
 		return;
 	}
 
-	vec4 weatherSample = sampleTerrainWeatherBiome(weatherBiomeIndex, worldPos);
-	float temp         = weatherSample.g;
-	float moisture     = weatherSample.b;
-	float severity     = weatherSample.a;
-	float precipType   = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
-	WhittakerBiome wb  = evaluateWhittakerBiome(temp, moisture, severity, precipType);
-	uint biomeIdx      = uint(clamp(wb.biomeIndex, 0.0, 9.0));
-
-	vec4 bColorTop    = fetchFoliageBiomeTexel(biomeTableIndex, biomeIdx, 0u);
-	vec4 bColorBottom = fetchFoliageBiomeTexel(biomeTableIndex, biomeIdx, 1u);
-	vec4 bHWDF        = fetchFoliageBiomeTexel(biomeTableIndex, biomeIdx, 2u); // height, width, density, flowerRatio
-	vec4 bCVE         = fetchFoliageBiomeTexel(biomeTableIndex, biomeIdx, 4u); // colorVariability, enabled, _, _
-
-	if (bCVE.y < 0.5) {
-		return;
-	}
-
 	float noiseDensityMod = clamp(0.85 + 0.30 * (macroVal * 0.6 + mediumVal * 0.4), 0.35, 1.25);
-	float coverage        = clamp(bHWDF.z * grassDensityMult * noiseDensityMod, 0.0, 1.0) * envMask;
+	float coverage        = clamp(grassBaseDensity * noiseDensityMod, 0.0, 1.0) * envMask;
 	if (coverage <= 0.001) {
 		return;
 	}
 
-	float distToCam      = length(worldPos.xz - uCameraPosition.xz);
-	// Tracks 3D blade density falloff across mid/far LOD rings, vanishing at grassMaxExtent
-	float near3DPresence = 1.0 - smoothstep(grassMaxExtent * 0.18, grassMaxExtent * 0.96, distToCam);
-	float outerRingFade  = 1.0 - smoothstep(grassMaxExtent * 0.78, grassMaxExtent, distToCam);
-	outGrassFade         = outerRingFade * coverage;
+	float distToCam = length(worldPos.xz - uCameraPosition.xz);
+	// Align humus->canopy crossfade with actual 3D grass blade fadeout ([0.72, 1.00] * grassMaxExtent)
+	float bladePresence = 1.0 - smoothstep(grassMaxExtent * 0.72, grassMaxExtent, distToCam);
+	outGrassFade        = bladePresence * coverage;
 
-	// 1. Under-grass root/humus base: dark soil + tuft/cavity micro-AO + matte roughness
-	vec3 humusBase     = mix(vec3(0.045, 0.038, 0.026), bColorBottom.rgb * 0.34, 0.55);
-	float tuftAO       = clamp(0.42 + 0.32 * (mediumVal * 0.5 + 0.5) + 0.26 * (microVal * 0.5 + 0.5), 0.30, 1.0);
-	float rootAO       = mix(1.0, tuftAO, coverage * 0.85);
-	vec3 underGrassCol = humusBase * rootAO;
-	float underRough   = mix(0.92, 0.98, coverage);
+	// 1. Dark humus/thatch base underneath 3D grass blades
+	vec3  humusBase     = mix(vec3(0.045, 0.038, 0.026), grassBotCol * 0.34, 0.55);
+	float tuftAO        = clamp(0.42 + 0.32 * (mediumVal * 0.5 + 0.5) + 0.26 * (microVal * 0.5 + 0.5), 0.30, 1.0);
+	vec3  underGrassCol = humusBase * mix(1.0, tuftAO, coverage * 0.85);
+	float underRough    = mix(0.92, 0.98, coverage);
 
-	// 2. Distant grass canopy: pronounced biome coloration modulated by terrain relief & meadow mottling
+	// 2. Balanced distant canopy color (avoids over-brightened ring at grassMaxExtent)
 	float meadowMottle   = clamp(macroVal * 0.65 + mediumVal * 0.35, -1.0, 1.0);
-	vec3 vibrantTop      = clamp(bColorTop.rgb * vec3(1.05, 1.12, 0.95) + meadowMottle * (bCVE.x * 0.55), 0.0, 1.0);
-	vec3 canopyBase      = mix(bColorBottom.rgb * 0.85, vibrantTop, 0.78);
+	vec3  canopyTop      = clamp(grassTopCol * 0.92 + meadowMottle * (colorVariability * 0.45), 0.0, 1.0);
+	vec3  canopyBase     = mix(grassBotCol * 0.78, canopyTop, 0.65);
 
 	float baseLuma       = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-	float terrainRelief  = clamp(baseLuma / 0.18, 0.65, 1.35);
-	float detailMod      = mix(1.0, terrainRelief * (0.85 + 0.30 * (macroVal * 0.5 + 0.5)), 0.45);
-	vec3 distantGrassCol = canopyBase * detailMod;
+	float terrainRelief  = clamp(baseLuma / 0.18, 0.70, 1.30);
+	float detailMod      = mix(1.0, terrainRelief * (0.88 + 0.24 * (macroVal * 0.5 + 0.5)), 0.40);
+	vec3  distantGrassCol = canopyBase * detailMod;
 
-	vec3 groundGrass   = mix(distantGrassCol, underGrassCol, near3DPresence);
-	float targetRough  = mix(0.84, underRough, near3DPresence);
-
-	float smoothCov    = smoothstep(0.05, 0.85, coverage);
-	float blendWeight  = smoothCov * mix(0.84, 0.78, near3DPresence);
+	vec3  groundGrass = mix(distantGrassCol, underGrassCol, bladePresence);
+	float targetRough = mix(0.86, underRough, bladePresence);
+	float blendWeight = smoothstep(0.05, 0.85, coverage) * mix(0.84, 0.78, bladePresence);
 
 	albedo    = mix(albedo, groundGrass, blendWeight);
 	roughness = mix(roughness, targetRough, blendWeight);
@@ -605,441 +580,219 @@ void applyDistantGrassCover(
 }
 
 void main() {
-	vec3 worldPos = inPosition + uCameraPosition.xyz;
-	vec2 worldXZ = worldPos.xz;
-	float camDist = length(inPosition);
+	vec3  inPosition   = inPosAndWater.xyz;
+	float inWaterLevel = inPosAndWater.w;
+	vec3  worldPos     = inPosition + uCameraPosition.xyz;
+	vec2  worldXZ      = worldPos.xz;
+	float camDist      = length(inPosition);
 
-	// OrganicMacroCell mCell = generateOrganicMacroCell(worldXZ, 0.5, 3);
-	// OrganicPlateData mCell = getOrganicPlate(worldXZ*(0.5+0.5*cross_noise_fbm(worldPos*0.00005, 2, sin(uTime*0.001+0.5*dot_noise(worldPos*0.0005, 0.01*uTime))*0.1).xz), 0.00025, 3.0);
-	// OrganicPlateData mCell = getOrganicPlate(worldXZ+abs(100*cross_noise_fbm(0.05*worldPos, 2, 0.0).xz), 0.005, 3.0);
+	vec3  macroN      = normalize(inNormalAndTree.xyz);
+	vec3  N           = macroN;
+	uint  treeType    = uint(inNormalAndTree.w + 0.5);
+	vec3  finalAlbedo = inAlbedo.rgb;
+	float metallic    = inMaterial.r;
+	float roughness   = inMaterial.g;
+	float glint       = inMaterial.b;
 
+	float grassW = inMaterialWeights.x;
+	float rockW  = inMaterialWeights.y;
+	float sandW  = inMaterialWeights.z;
+	float snowW  = inMaterialWeights.w;
 
-	vec3 N = normalize(inNormal);
-	vec3 finalAlbedo = inAlbedo.rgb;
-	float metallic = inMaterial.r;
-	float roughness = inMaterial.g;
-	float glint = inMaterial.b;
+	float cloudCoverage = inWeather.x;
+	float temp          = inWeather.y;
+	float moisture      = inWeather.z;
+	float severity      = inWeather.w;
+	bool  hasWeather    = (params.weatherBiomeIndex > 0u);
 
-	vec4 weights = inMaterialWeights;
-	float grassW = weights.x;
-	float rockW  = weights.y;
-	float sandW  = weights.z;
-	float snowW  = weights.w;
+	float shoreSandWeight = inShoreWeights.x;
+	float shoreMudWeight  = inShoreWeights.y;
+	float shoreRockWeight = inShoreWeights.z;
+	float shoreBand       = inShoreWeights.w;
+	float bareShore       = clamp(shoreSandWeight + shoreMudWeight + shoreRockWeight, 0.0, 1.0);
 
-	// Sample climate weather biome parameters if available
-	float cloudCoverage = 0.0;
-	float temp = 0.5;
-	float moisture = 0.5;
-	float severity = 0.0;
-	bool hasWeather = false;
-
-	if (params.weatherBiomeIndex > 0u) {
-		vec4 weatherSample = sampleTerrainWeatherBiome(params.weatherBiomeIndex, worldPos);
-		cloudCoverage = weatherSample.r;
-		temp = weatherSample.g;
-		moisture = weatherSample.b;
-		severity = weatherSample.a;
-		hasWeather = true;
-	}
-
-	WhittakerBiome wb;
-	vec3 palA, palB, palC, palD;
-	if (hasWeather) {
-		float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
-		wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
-		palA = wb.palA;
-		palB = wb.palB;
-		palC = wb.palC;
-		palD = wb.palD;
-	} else {
-		uint bIdx = params.biomeIndex;
-		wb.biomeIndex = float(bIdx);
-		wb.roughness = 0.75;
-		wb.snowCover = 0.0;
-		getWhittakerBiomePalette(bIdx, palA, palB, palC, palD);
-		wb.palA = palA;
-		wb.palB = palB;
-		wb.palC = palC;
-		wb.palD = palD;
-		wb.color = evalCosinePalette(palA, palB, palC, palD, 0.65);
-	}
-
-
-	// View vector and grazing angle for screen-space footprint:
-	vec3 viewDir = -normalize(inPosition);
-	float NdotV = clamp(abs(dot(N, viewDir)), 0.20, 1.0);
+	vec3  viewDir = -normalize(inPosition);
+	float NdotV   = clamp(abs(dot(N, viewDir)), 0.20, 1.0);
 	float effDist = camDist / NdotV;
 
-	// 1. Construct the TBN frame & shared stationary wave orientation
-	vec3 referenceUp = abs(N.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-	vec3 T = normalize(cross(referenceUp, N));
-
-	mat3 warpNoiseGrad;
-	vec3 warpNoise = cross_noise_fbm(worldPos * 0.00125, 3, 12.0, warpNoiseGrad);
-	vec3 warpCurl = get_curl(warpNoiseGrad);
-
-	float lat = clamp(worldPos.z / (FAKE_PLANET_RADIUS * 1.5707963), -1.0, 1.0);
-	vec2 pWind = getPrevailingWind(lat);
-	vec3 windDir3D = vec3(pWind.x, 0.0, pWind.y);
-	float windLen = length(windDir3D);
-	windDir3D = (windLen > 1e-4) ? (windDir3D / windLen) : vec3(1.0, 0.0, 0.0);
-	// windDir3D = getLocalWind(worldPos, uTimeMs);
-
-
-	vec3 windTangent = windDir3D - N * dot(windDir3D, N);
-	windTangent = (length(windTangent) > 1e-4) ? normalize(windTangent) : T;
-
-	vec3 waveF = normalize(windTangent + warpCurl);
+	// Domain warp without unused Jacobian derivatives
+	vec3 warpNoise = cross_noise_fbm(worldPos * 0.00125, 3, 12.0);
 	vec3 warpedPos = warpNoise + worldPos;
 
-	// -------------------------------------------------------------------------
-	// Stationary 3-Tier Dynamic LOD Base Noises (aligned with generation.glsl)
-	// -------------------------------------------------------------------------
-	float lodDistanceScale = 0.001;
-	float baseFrequency = 0.25;
-	float growthFactor = 1.550;
+	NoiseCascade cascade = calculateDynamicLOD(effDist * 0.001, 0.25, 1.550);
 
-	NoiseCascade cascade = calculateDynamicLOD(
-		effDist * lodDistanceScale,
-		baseFrequency,
-		growthFactor
-	);
+	vec3 macroGrad3D, mediumGrad3D, microGrad3D;
+	float macroVal  = psrdnoise(warpedPos * cascade.frequencies.x, vec3(0.0), 0.0, macroGrad3D);
+	float mediumVal = psrdnoise(warpedPos * cascade.frequencies.y, vec3(0.0), 0.0, mediumGrad3D);
+	float microVal  = psrdnoise(warpedPos * cascade.frequencies.z, vec3(0.0), 0.0, microGrad3D);
 
-	vec3 noisePosL = warpedPos * cascade.frequencies.x; // Macro (20m close up)
-	vec3 noisePosM = warpedPos * cascade.frequencies.y; // Medium (10m close up)
-	vec3 noisePosS = warpedPos * cascade.frequencies.z; // Micro (5m close up)
-
-	vec3 macroGrad3D;
-	float macroVal = psrdnoise(noisePosL, vec3(0.0), 0.0, macroGrad3D);
-	// vec2 macroValPhase = phasorNoise3DGrad(noisePosL, 1.0, waveF, windTangent, 0.68, 0.0, macroGrad3D);
-	// float macroVal = macroValPhase.x / max(length(macroValPhase), 0.0001);
-
-	vec3 mediumGrad3D;
-	float mediumVal = psrdnoise(noisePosM, vec3(0.0), 0.0, mediumGrad3D);
-	// vec2 mediumValPhase = phasorNoise3DGrad(noisePosM, 1.0, waveF, windTangent, 0.68, 0.0, mediumGrad3D);
-	// float mediumVal = mediumValPhase.x / max(length(mediumValPhase), 0.0001);
-
-	vec3 microGrad3D;
-	float microVal = psrdnoise(noisePosS, vec3(0.0), 0.0, microGrad3D);
-	// vec2 microValPhase = phasorNoise3DGrad(noisePosS, 1.0, waveF, windTangent, 0.68, 0.0, microGrad3D);
-	// float microVal = microValPhase.x / max(length(microValPhase), 0.0001);
-
-	vec2 macroGrad  = macroGrad3D.xz * cascade.frequencies.x;
+	vec2 macroGrad  = macroGrad3D.xz  * cascade.frequencies.x;
 	vec2 mediumGrad = mediumGrad3D.xz * cascade.frequencies.y;
-	vec2 microGrad  = microGrad3D.xz * cascade.frequencies.z;
+	vec2 microGrad  = microGrad3D.xz  * cascade.frequencies.z;
 
-	// macroGrad  /= (1.0 + length(macroGrad));
-	// mediumGrad /= (1.0 + length(mediumGrad));
-	// microGrad  /= (1.0 + length(microGrad));
-
-	float wMacroColor  = cascade.weights.x;
-	float wMediumColor = cascade.weights.y;
-	float wMicroColor  = cascade.weights.z;
-
-	float wMacroNorm  = cascade.weights.x;
-	float wMediumNorm = cascade.weights.y;
-	float wMicroNorm  = cascade.weights.z;
+	float wMacro  = cascade.weights.x;
+	float wMedium = cascade.weights.y;
+	float wMicro  = cascade.weights.z;
 
 	vec2 perturbedGradSum = vec2(0.0);
 
-	float palNoise = (macroVal * wMacroColor) + (mediumVal * wMediumColor) + (microVal * wMicroColor);
-	float palT = clamp(0.60 + 0.25 * palNoise + 0.15 * (moisture - 0.5) + 0.10 * (N.y - 0.7), 0.0, 1.0);
-	vec3 paletteColor = evalCosinePalette(palA, palB, palC, palD, palT);
+	// 1. High-frequency tonal & normal detail across tiers
+	if (grassW > 0.01) {
+		vec3 lushTint = mix(finalAlbedo, vec3(0.12, 0.48, 0.10), smoothstep(0.35, 0.75, moisture) * 0.35);
+		finalAlbedo = mix(finalAlbedo, lushTint, grassW * 0.55);
+		roughness   = mix(roughness, clamp(roughness + 0.08 * (mediumVal * wMedium + microVal * wMicro), 0.25, 0.95), grassW * 0.5);
+		perturbedGradSum += (macroGrad * wMacro + mediumGrad * wMedium + microGrad * wMicro) * (0.18 * grassW);
+	}
 
-// -------------------------------------------------------------------------
-	// 0.5. Ocean Coast vs. Inland River/Lake Shoreline Substrate Classification
-	// -------------------------------------------------------------------------
-	float seaLevel       = params.waterLevel;
-	bool  isOceanWater   = (inWaterLevel <= seaLevel + 0.35);
-	float heightAboveH2O = worldPos.y - inWaterLevel;
-	float slopeFlat      = smoothstep(0.45, 0.88, N.y);
+	if (rockW > 0.01 && moisture > 0.20 && (wMedium > 0.001 || wMacro > 0.001)) {
+		float ledgeFactor = smoothstep(0.25, 0.75, N.y);
+		float mossAmount  = rockW * ledgeFactor * smoothstep(0.25, 0.65, moisture) * smoothstep(-0.3, 0.4, mediumVal) * (wMedium * 0.7 + wMacro * 0.3);
+		vec3  mossColor   = mix(finalAlbedo * 0.85, vec3(0.10, 0.52, 0.12), moisture * 0.7);
+		finalAlbedo = mix(finalAlbedo, mossColor, mossAmount * 0.75);
+		roughness   = mix(roughness, 0.85, mossAmount * 0.5);
+		perturbedGradSum += mediumGrad * (0.15 * mossAmount * wMedium);
+	}
 
-	// Shore band narrows on steep cliffs and widens across gentle beaches/bars
-	float maxShoreHeight = mix(0.45, 3.1, slopeFlat) + 0.45 * macroVal;
-	float shoreBand = smoothstep(-1.6, -0.15, heightAboveH2O)
-	                * (1.0 - smoothstep(0.15, max(0.35, maxShoreHeight), heightAboveH2O));
+	// Distant forest canopy proxy
+	if (hasWeather && grassW > 0.02 && macroN.y > 0.50 && worldPos.y > inWaterLevel - 0.5) {
+		float forestDensity = smoothstep(0.25, 0.75, moisture) * smoothstep(0.50, 0.88, macroN.y);
+		vec3  leafColor     = vec3(0.18, 0.48, 0.14);
 
-	float shoreSandWeight = 0.0;
-	float shoreMudWeight  = 0.0;
-	float shoreRockWeight = 0.0;
-	float shoreWetness    = 0.0;
+		if (treeType == 3u) {
+			forestDensity = smoothstep(0.10, 0.35, moisture) * 0.4 * smoothstep(0.50, 0.88, macroN.y);
+			leafColor     = vec3(0.22, 0.45, 0.24);
+		} else if (treeType == 2u) {
+			forestDensity = smoothstep(0.30, 0.80, moisture) * smoothstep(0.50, 0.88, macroN.y);
+			leafColor     = vec3(0.15, 0.55, 0.20);
+		} else if (treeType == 0u) {
+			forestDensity = smoothstep(0.20, 0.65, moisture) * smoothstep(0.50, 0.88, macroN.y);
+			leafColor     = vec3(0.08, 0.30, 0.12);
+		}
+
+		if (forestDensity > 0.01) {
+			float proxyAmount  = grassW * forestDensity * smoothstep(100.0, 1800.0, camDist);
+			float macroScale   = (treeType == 0u) ? 0.65 : ((treeType == 3u) ? 0.0 : 0.48);
+			vec2  forestGrad   = macroGrad * (macroScale * wMacro) + mediumGrad * (0.35 * wMedium) + microGrad * (0.20 * wMicro);
+			float crownCrevice = smoothstep(-0.4, 0.4, macroVal * 0.65 + mediumVal * 0.35);
+			vec3  canopyColor  = mix(leafColor * 0.55, leafColor * 1.15, crownCrevice);
+
+			perturbedGradSum += forestGrad * proxyAmount;
+			finalAlbedo       = mix(finalAlbedo, canopyColor, proxyAmount * 0.70);
+			roughness         = mix(roughness, clamp(roughness + 0.22, 0.75, 0.95), proxyAmount);
+		}
+	}
+
+	if (wMacro > 0.001) {
+		if (rockW > 0.001) {
+			finalAlbedo = mix(finalAlbedo, finalAlbedo * (0.8 + 0.35 * smoothstep(-0.5, 0.5, macroVal)), rockW * wMacro * 0.35);
+			perturbedGradSum += macroGrad * 0.35 * rockW * wMacro;
+		}
+		if (grassW > 0.001) {
+			finalAlbedo = mix(finalAlbedo, finalAlbedo * (0.9 + 0.2 * macroVal), grassW * wMacro * 0.35);
+		}
+	}
+	if (wMedium > 0.001) {
+		if (grassW > 0.001) {
+			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.15 * mediumVal), grassW * wMedium * 0.45);
+			perturbedGradSum += mediumGrad * 0.22 * grassW * wMedium;
+		}
+		if (rockW > 0.001) {
+			finalAlbedo = mix(finalAlbedo, finalAlbedo * (0.75 + 0.25 * smoothstep(-0.5, 0.5, mediumVal)), rockW * wMedium * 0.45);
+			perturbedGradSum += mediumGrad * 0.35 * rockW * wMedium;
+		}
+		if (sandW > 0.001) {
+			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.08 * mediumVal), sandW * wMedium * 0.45);
+			perturbedGradSum += mediumGrad * 0.15 * sandW * wMedium;
+		}
+	}
+	if (wMicro > 0.001) {
+		if (grassW > 0.001) {
+			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.1 * microVal), grassW * wMicro);
+			roughness   = mix(roughness, clamp(roughness + 0.1 * microVal, 0.4, 0.95), grassW * wMicro);
+			perturbedGradSum += microGrad * 0.25 * grassW * wMicro;
+		}
+		if (rockW > 0.001) {
+			perturbedGradSum += microGrad * 0.25 * rockW * wMicro;
+		}
+		if (sandW > 0.001) {
+			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.05 * microVal), sandW * wMicro);
+		}
+		if (snowW > 0.001) {
+			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.05 * microVal), snowW * wMicro);
+			glint       = mix(glint, clamp(glint + 0.3 * step(0.7, microVal), 0.0, 1.0), snowW * wMicro);
+		}
+	}
+
+	// 2. Rain wetness
+	if (hasWeather) {
+		float rainFactor = clamp(cloudCoverage * 1.2 * smoothstep(0.15, 0.55, moisture) + severity * 0.5, 0.0, 1.0);
+		if (rainFactor > 0.01) {
+			finalAlbedo *= mix(1.0, 0.65, rainFactor * (1.0 - snowW));
+			roughness    = mix(roughness, 0.08, rainFactor * 0.80);
+			glint        = mix(glint, 0.95, rainFactor * 0.85);
+		}
+	}
+
+	// 3. Close-range procedural substrate micro-detail (< 22m)
+	float microDetailFade  = 1.0 - smoothstep(10.0, 22.0, camDist);
+	float grassCoverCutout = bareShore;
+	float heightAboveH2O   = worldPos.y - inWaterLevel;
+	float shoreWetness     = 0.0;
 
 	if (shoreBand > 0.001) {
-		float coastSelector = clamp(0.5 + 0.35 * warpNoise.x + 0.25 * macroVal, 0.0, 1.0);
-
-		if (isOceanWater) {
-			// Ocean coasts: strictly sandy beaches or rocky headlands (never mud)
-			float rockyCoast = clamp((1.0 - smoothstep(0.58, 0.82, N.y)) * 0.85
-			                       + rockW * 0.65
-			                       + smoothstep(0.58, 0.82, coastSelector) * 0.70, 0.0, 1.0);
-			shoreRockWeight = shoreBand * rockyCoast;
-			shoreSandWeight = shoreBand * (1.0 - rockyCoast);
-		} else {
-			// Rivers & lakes: vary along banks between rocky, sandy, muddy, or vegetated
-			float bankSelector = clamp(0.5 + 0.38 * warpNoise.y + 0.22 * macroVal, 0.0, 1.0);
-			float steepBank    = 1.0 - smoothstep(0.60, 0.82, N.y);
-
-			// Keep some lush banks grassy so not every river/lake edge is bare
-			float vegetatedBank = smoothstep(0.45, 0.80, moisture)
-			                    * smoothstep(0.66, 0.88, bankSelector)
-			                    * (1.0 - steepBank);
-			float exposedBank   = shoreBand * (1.0 - vegetatedBank * 0.85);
-
-			float rockShare = clamp(steepBank * 0.90 + rockW * 0.65 + (1.0 - smoothstep(0.14, 0.32, bankSelector)) * 0.75, 0.0, 1.0);
-			float remShare  = 1.0 - rockShare;
-
-			// Wetter/silty reaches favor mud; drier/higher-energy reaches favor sandbars
-			float mudBias   = clamp(smoothstep(0.22, 0.62, moisture) * 0.65 + smoothstep(0.30, 0.62, bankSelector) * 0.55, 0.0, 1.0);
-			shoreRockWeight = exposedBank * rockShare;
-			shoreMudWeight  = exposedBank * remShare * mudBias;
-			shoreSandWeight = exposedBank * remShare * (1.0 - mudBias);
-		}
-
-		// Suppress grass over bare beaches, mudbanks, and rocky shores
-		float bareShore = clamp(shoreSandWeight + shoreMudWeight + shoreRockWeight, 0.0, 1.0);
-		grassW *= (1.0 - bareShore * 0.92);
-		sandW   = max(sandW, shoreSandWeight);
-		rockW   = max(rockW, shoreRockWeight);
-
-		// Macro beach sand tint
-		if (shoreSandWeight > 0.001) {
-			vec3 warmBeachSand = mix(vec3(0.56, 0.49, 0.37), paletteColor * vec3(1.25, 1.15, 0.95), 0.30);
-			finalAlbedo = mix(finalAlbedo, warmBeachSand, shoreSandWeight * 0.85);
-			roughness   = mix(roughness, 0.82, shoreSandWeight * 0.70);
-		}
-
-		// Macro river/lake alluvial mud tint
-		if (shoreMudWeight > 0.001) {
-			vec3 bankMudCol = mix(vec3(0.17, 0.14, 0.11), paletteColor * 0.45, 0.35);
-			finalAlbedo = mix(finalAlbedo, bankMudCol, shoreMudWeight * 0.88);
-			roughness   = mix(roughness, 0.68, shoreMudWeight * 0.70);
-		}
-
-		// Macro coastal/riverbed rock tint
-		if (shoreRockWeight > 0.001) {
-			vec3 shoreStoneCol = mix(vec3(0.22, 0.22, 0.23), paletteColor * 0.65, 0.35);
-			finalAlbedo = mix(finalAlbedo, shoreStoneCol, shoreRockWeight * 0.80);
-			roughness   = mix(roughness, 0.76, shoreRockWeight * 0.60);
-		}
-
-		// Wet swash zone right at the waterline (-0.35m to +0.48m)
 		float swashJitter = mediumVal * 0.12 + microVal * 0.05;
 		shoreWetness = bareShore
 		             * smoothstep(-0.65, -0.05, heightAboveH2O + swashJitter)
 		             * (1.0 - smoothstep(0.12, 0.52, heightAboveH2O + swashJitter));
 	}
 
-	// 1. Climate biome color blending: enhance greenness in moist regions
-	if (grassW > 0.01) {
-		vec3 lushGreen = mix(paletteColor, vec3(0.12, 0.48, 0.10), smoothstep(0.35, 0.75, moisture) * 0.5);
-		finalAlbedo = mix(finalAlbedo, lushGreen, grassW * 0.70);
-		roughness = mix(roughness, clamp(wb.roughness + 0.08 * (mediumVal * wMediumColor + microVal * wMicroColor), 0.25, 0.95), grassW * 0.5);
-		perturbedGradSum += (macroGrad * wMacroNorm + mediumGrad * wMediumNorm + microGrad * wMicroNorm) * (0.18 * grassW);
-	}
-
-	// 2. Patches of green moss / damp vegetation on wet cliff ledges and crevices
-	if (rockW > 0.01 && moisture > 0.20 && (wMediumColor > 0.001 || wMacroColor > 0.001)) {
-		float ledgeFactor = smoothstep(0.25, 0.75, N.y);
-		float mossAmount = rockW * ledgeFactor * smoothstep(0.25, 0.65, moisture) * smoothstep(-0.3, 0.4, mediumVal) * (wMediumColor * 0.7 + wMacroColor * 0.3);
-		vec3 mossBase = evalCosinePalette(palA, palB, palC, palD, 0.35 + 0.20 * mediumVal);
-		vec3 mossColor = mix(mossBase, vec3(0.10, 0.52, 0.12), moisture * 0.7);
-		finalAlbedo = mix(finalAlbedo, mossColor, mossAmount * 0.75);
-		roughness = mix(roughness, 0.85, mossAmount * 0.5);
-		perturbedGradSum += mediumGrad * (0.15 * mossAmount * wMediumNorm);
-	}
-
-	// 3. Procedural Tree Forest Canopy Proxy & Feature-Size Normal Perturbation
-	if (hasWeather && grassW > 0.02 && N.y > 0.50 && worldPos.y > params.waterLevel - 0.5) {
-		uint biomeIdx = uint(clamp(wb.biomeIndex, 0.0, 9.0));
-		uint treeType = getWhittakerTreeType(biomeIdx, temp, moisture);
-		float forestDensity = smoothstep(0.25, 0.75, moisture) * smoothstep(0.50, 0.88, N.y);
-		vec3 leafColor = vec3(0.18, 0.48, 0.14);
-
-		if (treeType == 3u) {
-			forestDensity = smoothstep(0.10, 0.35, moisture) * 0.4 * smoothstep(0.50, 0.88, N.y);
-			leafColor = vec3(0.22, 0.45, 0.24);
-		} else if (treeType == 2u) {
-			forestDensity = smoothstep(0.30, 0.80, moisture) * smoothstep(0.50, 0.88, N.y);
-			leafColor = vec3(0.15, 0.55, 0.20);
-		} else if (treeType == 0u) {
-			forestDensity = smoothstep(0.20, 0.65, moisture) * smoothstep(0.50, 0.88, N.y);
-			leafColor = vec3(0.08, 0.30, 0.12);
-		}
-
-		if (forestDensity > 0.01) {
-			float proxyDistFade = smoothstep(100.0, 1800.0, camDist);
-			float proxyAmount = grassW * forestDensity * proxyDistFade;
-
-			vec2 forestGrad = vec2(0.0);
-			if (treeType == 0u) {
-				forestGrad = macroGrad * (1.3 * 0.50 * wMacroNorm) +
-				             mediumGrad * (0.35 * wMediumNorm) +
-				             microGrad * (0.15 * wMicroNorm);
-			} else if (treeType == 2u) {
-				forestGrad = macroGrad * (0.50 * wMacroNorm) +
-				             mediumGrad * (0.35 * wMediumNorm) +
-				             microGrad * (0.20 * wMicroNorm);
-			} else if (treeType == 3u) {
-				forestGrad = mediumGrad * (0.60 * wMediumNorm) +
-				             microGrad * (0.40 * wMicroNorm);
-			} else {
-				forestGrad = macroGrad * (0.45 * wMacroNorm) +
-				             mediumGrad * (0.35 * wMediumNorm) +
-				             microGrad * (0.20 * wMicroNorm);
-			}
-
-			perturbedGradSum += forestGrad * proxyAmount;
-
-			vec3 canopyHighlight = evalCosinePalette(palA, palB, palC, palD, 0.80 + 0.20 * mediumVal);
-			leafColor = mix(leafColor, canopyHighlight, 0.40);
-			float crownCrevice = smoothstep(-0.4, 0.4, macroVal * 0.65 + mediumVal * 0.35);
-			vec3 canopyColor = mix(leafColor * 0.55, leafColor * 1.15, crownCrevice);
-
-			finalAlbedo = mix(finalAlbedo, canopyColor, proxyAmount * 0.70);
-			roughness = mix(roughness, clamp(roughness + 0.22, 0.75, 0.95), proxyAmount);
-		}
-	}
-
-	// 4. Macro Tier
-	if (wMacroColor > 0.001 || wMacroNorm > 0.001) {
-		if (rockW > 0.001) {
-			finalAlbedo = mix(finalAlbedo, finalAlbedo * (0.8 + 0.35 * smoothstep(-0.5, 0.5, macroVal)), rockW * wMacroColor * 0.35);
-			perturbedGradSum += macroGrad * 0.35 * rockW * wMacroNorm;
-		}
-		if (grassW > 0.001) {
-			finalAlbedo = mix(finalAlbedo, finalAlbedo * (0.9 + 0.2 * macroVal), grassW * wMacroColor * 0.35);
-		}
-	}
-
-	// 5. Medium Tier
-	if (wMediumColor > 0.001 || wMediumNorm > 0.001) {
-		if (grassW > 0.001) {
-			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.15 * mediumVal), grassW * wMediumColor * 0.45);
-			perturbedGradSum += mediumGrad * 0.22 * grassW * wMediumNorm;
-		}
-		if (rockW > 0.001) {
-			perturbedGradSum += mediumGrad * 0.35 * rockW * wMediumNorm;
-			float crevice = smoothstep(-0.5, 0.5, mediumVal);
-			finalAlbedo = mix(finalAlbedo, finalAlbedo * (0.75 + 0.25 * crevice), rockW * wMediumColor * 0.45);
-		}
-		if (sandW > 0.001) {
-			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.08 * mediumVal), sandW * wMediumColor * 0.45);
-			perturbedGradSum += mediumGrad * 0.15 * sandW * wMediumNorm;
-		}
-	}
-
-	// 6. Micro Tier
-	if (wMicroColor > 0.001 || wMicroNorm > 0.001) {
-		if (grassW > 0.001) {
-			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.1 * microVal), grassW * wMicroColor);
-			roughness = mix(roughness, clamp(roughness + 0.1 * microVal, 0.4, 0.95), grassW * wMicroColor);
-			perturbedGradSum += microGrad * 0.25 * grassW * wMicroNorm;
-		}
-		if (rockW > 0.001) {
-			perturbedGradSum += microGrad * 0.25 * rockW * wMicroNorm;
-		}
-		if (sandW > 0.001) {
-			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.05 * microVal), sandW * wMicroColor);
-		}
-		if (snowW > 0.001) {
-			finalAlbedo = mix(finalAlbedo, finalAlbedo * (1.0 + 0.05 * microVal), snowW * wMicroColor);
-			glint = mix(glint, clamp(glint + 0.3 * step(0.7, microVal), 0.0, 1.0), snowW * wMicroColor);
-		}
-	}
-
-	// -------------------------------------------------------------------------
-	// 5. Dynamic Rain Wetness, Darkening, Glossiness & Glint
-	// -------------------------------------------------------------------------
-	if (hasWeather) {
-		float rainFactor = clamp(cloudCoverage * 1.2 * smoothstep(0.15, 0.55, moisture) + severity * 0.5, 0.0, 1.0);
-		if (rainFactor > 0.01) {
-			// Porous wet surfaces darken when rained on
-			float wetDarkening = mix(1.0, 0.65, rainFactor * (1.0 - snowW));
-			finalAlbedo *= wetDarkening;
-
-			// Wet surfaces become glossy and glisten in the rain
-			roughness = mix(roughness, 0.08, rainFactor * 0.80);
-			glint = mix(glint, 0.95, rainFactor * 0.85);
-		}
-	}
-
-
-	// -------------------------------------------------------------------------
-	// 5.5. Close-Range Biome Substrate: Sand Ripples, Mud & Multi-Mineral Pebbles
-	// -------------------------------------------------------------------------
-	float microDetailFade  = 1.0 - smoothstep(10.0, 22.0, camDist);
-	float grassCoverCutout = clamp(shoreSandWeight + shoreMudWeight + shoreRockWeight, 0.0, 1.0);
-
 	if (microDetailFade > 0.001) {
-		float flatMask     = smoothstep(0.60, 0.86, N.y);
-		float snowSuppress = 1.0 - smoothstep(0.15, 0.55, snowW);
-		float turfSuppress = 1.0 - smoothstep(0.35, 0.80, grassW * smoothstep(0.28, 0.68, moisture));
-		float baseSurface  = flatMask * snowSuppress * microDetailFade;
-		float openSurface  = baseSurface * turfSuppress;
+		float flatMask    = smoothstep(0.60, 0.86, macroN.y);
+		float baseSurface = flatMask * (1.0 - smoothstep(0.15, 0.55, snowW)) * microDetailFade;
+		float fineFade    = 1.0 - smoothstep(3.5, 8.5, camDist);
+		float paraFade    = 1.0 - smoothstep(6.0, 13.0, camDist);
+		vec2  offsetDir   = viewDir.xz / (max(viewDir.y, 0.0) + 0.45);
 
-		float fineFade  = 1.0 - smoothstep(3.5, 8.5, camDist);
-		float paraFade  = 1.0 - smoothstep(6.0, 13.0, camDist);
-		vec2  offsetDir = viewDir.xz / (max(viewDir.y, 0.0) + 0.45);
-
-		// A. Wind & Wave-Rippled Sand (dry dunes + ocean/river/lake beaches)
+		// A. Sand ripples
 		float sandCoverage = clamp(max(sandW, shoreSandWeight) * baseSurface, 0.0, 1.0);
 		if (sandCoverage > 0.005) {
-			// Waves refract parallel to shoreline (along N.xz); wind drives inland ripples
-			vec2 shoreNormalXZ = (length(N.xz) > 1e-3) ? normalize(N.xz) : windTangent.xz;
-			vec2 windDirXZ     = (length(windTangent.xz) > 1e-3) ? normalize(windTangent.xz) : vec2(1.0, 0.0);
-			vec2 rippleDir     = normalize(mix(windDirXZ, shoreNormalXZ, shoreSandWeight));
+			vec2 shoreNormalXZ = (length(macroN.xz) > 1e-3) ? normalize(macroN.xz) : inPrevailingWind;
+			vec2 rippleDir     = normalize(mix(inPrevailingWind, shoreNormalXZ, shoreSandWeight));
 
-			SandSample sand = sampleSandField(
-				worldXZ, rippleDir, fineFade, mediumVal, microVal, mediumGrad, microGrad
-			);
-
+			SandSample sand = sampleSandField(worldXZ, rippleDir, fineFade, mediumVal, microVal, mediumGrad, microGrad);
 			if (paraFade > 0.001) {
-				float sandDepth   = 0.018 * paraFade * sandCoverage * (1.0 - shoreWetness * 0.7);
-				vec2  shiftedSand = worldXZ - offsetDir * (1.0 - sand.height) * sandDepth;
-				sand = sampleSandField(
-					shiftedSand, rippleDir, fineFade, mediumVal, microVal, mediumGrad, microGrad
-				);
+				vec2 shiftedSand = worldXZ - offsetDir * (1.0 - sand.height) * (0.018 * paraFade * sandCoverage * (1.0 - shoreWetness * 0.7));
+				sand = sampleSandField(shiftedSand, rippleDir, fineFade, mediumVal, microVal, mediumGrad, microGrad);
 			}
 
-			// Wave swash washes ripples flatter near the waterline
 			float rippleRelief = mix(1.0, 0.25, shoreWetness);
 			vec3  sandBase     = mix(finalAlbedo, vec3(0.60, 0.52, 0.39), 0.30);
 			vec3  sandAlbedo   = sandBase * mix(0.90, 1.10, sand.grain) * mix(1.0, sand.troughAO, rippleRelief);
 
 			finalAlbedo = mix(finalAlbedo, sandAlbedo, sandCoverage);
 			roughness   = mix(roughness, 0.84, sandCoverage * (1.0 - shoreWetness));
-			// Dry sand gets sparse quartz crystal glints
 			glint       = mix(glint, max(glint, sand.sparkle * 0.65), sandCoverage * (1.0 - shoreWetness));
-
 			perturbedGradSum += sand.gradXZ * (0.48 * sandCoverage * rippleRelief);
 		}
 
-		// B. Cracked & Wet Bank Mud (dry clay flats + inland river/lake mudbanks)
+		// B. Cracked mud
 		float dryClayBand  = smoothstep(0.04, 0.16, moisture) * (1.0 - smoothstep(0.32, 0.52, moisture));
 		float siltSoilMask = (1.0 - smoothstep(0.45, 0.85, rockW)) * (1.0 - smoothstep(0.55, 0.90, sandW));
-		float mudPatch     = smoothstep(-0.30, 0.40, macroVal * 0.65 + mediumVal * 0.35);
-		float inlandMud    = dryClayBand * siltSoilMask * (0.45 + 0.55 * mudPatch);
+		float inlandMud    = dryClayBand * siltSoilMask * (0.45 + 0.55 * smoothstep(-0.30, 0.40, macroVal * 0.65 + mediumVal * 0.35));
 		float mudCoverage  = clamp(max(inlandMud, shoreMudWeight) * baseSurface, 0.0, 1.0);
-		if (isOceanWater && shoreBand > 0.25) {
+		if (inWaterLevel <= params.waterLevel + 0.35 && shoreBand > 0.25) {
 			mudCoverage = 0.0;
 		}
 
 		float mudCrackMask = 0.0;
 		if (mudCoverage > 0.005) {
-			// Wet bank mud near the waterline stays cohesive; higher banks & dry flats crack open
 			float bankDryness = mix(1.0, smoothstep(0.25, 1.6, heightAboveH2O), shoreMudWeight);
 			float desiccation = clamp((1.0 - smoothstep(0.10, 0.42, moisture)) * bankDryness, 0.12, 1.0);
 
-			MudCrackSample mud = sampleMudCrackField(
-				worldXZ, desiccation, fineFade, mediumVal, microVal, mediumGrad, microGrad
-			);
-
+			MudCrackSample mud = sampleMudCrackField(worldXZ, desiccation, fineFade, mediumVal, microVal, mediumGrad, microGrad);
 			if (paraFade > 0.001) {
-				float mudDepth    = 0.038 * paraFade * mudCoverage * bankDryness;
-				vec2  shiftedMudXZ = worldXZ - offsetDir * (1.0 - mud.height) * mudDepth;
-				mud = sampleMudCrackField(
-					shiftedMudXZ, desiccation, fineFade, mediumVal, microVal, mediumGrad, microGrad
-				);
+				vec2 shiftedMudXZ = worldXZ - offsetDir * (1.0 - mud.height) * (0.038 * paraFade * mudCoverage * bankDryness);
+				mud = sampleMudCrackField(shiftedMudXZ, desiccation, fineFade, mediumVal, microVal, mediumGrad, microGrad);
 			}
 
 			float crackStrength = mud.crackMask * bankDryness;
@@ -1047,13 +800,10 @@ void main() {
 
 			vec3 clayBase  = mix(finalAlbedo, vec3(0.32, 0.26, 0.20), 0.35);
 			vec3 driedCap  = clayBase * mix(0.94, 1.16, mud.plateTint) + vec3(0.035, 0.030, 0.022) * mud.rimMask * bankDryness;
-			vec3 crackFill = clayBase * 0.30;
+			vec3 mudAlbedo = mix(driedCap, clayBase * 0.30, crackStrength) * mix(1.0, mud.cavityAO, bankDryness);
 
-			vec3 mudAlbedo = mix(driedCap, crackFill, crackStrength) * mix(1.0, mud.cavityAO, bankDryness);
-			finalAlbedo    = mix(finalAlbedo, mudAlbedo, mudCoverage);
-
-			float mudRough = mix(0.92, 0.68, crackStrength * smoothstep(0.12, 0.38, moisture));
-			roughness      = mix(roughness, mudRough, mudCoverage);
+			finalAlbedo = mix(finalAlbedo, mudAlbedo, mudCoverage);
+			roughness   = mix(roughness, mix(0.92, 0.68, crackStrength * smoothstep(0.12, 0.38, moisture)), mudCoverage);
 
 			if (hasWeather && cloudCoverage > 0.25) {
 				float puddlePool = mudCrackMask * smoothstep(0.25, 0.75, cloudCoverage);
@@ -1061,176 +811,119 @@ void main() {
 				roughness    = mix(roughness, 0.06, puddlePool * 0.90);
 				glint        = mix(glint, 0.95, puddlePool * 0.90);
 			}
-
 			perturbedGradSum += mud.gradXZ * (0.55 * mudCoverage * bankDryness);
 		}
 
-		// D. Grassland & Forest Floor (Tussocks, Root Mounds, Trails, Duff & Moss)
+		// C. Grassland & forest floor
 		float vegCoverage = clamp(grassW * (1.0 - grassCoverCutout) * baseSurface, 0.0, 1.0);
 		float vegBareMask = 0.0;
 		float vegMossMask = 0.0;
 
 		if (vegCoverage > 0.005) {
-			uint biomeIdx      = uint(clamp(wb.biomeIndex, 0.0, 9.0));
-			uint treeType      = getWhittakerTreeType(biomeIdx, temp, moisture);
 			float coniferW     = (treeType == 0u) ? 1.0 : 0.0;
 			float savannaW     = (treeType == 3u) ? 1.0 : 0.0;
 			float forestWeight = clamp(smoothstep(0.22, 0.68, moisture) * (1.0 - savannaW * 0.75), 0.0, 1.0);
 
-			VegGroundSample veg = evalVegetatedGroundField(
-				worldXZ, moisture, forestWeight, coniferW, fineFade
-			);
-
+			VegGroundSample veg = evalVegetatedGroundField(worldXZ, moisture, forestWeight, coniferW, fineFade);
 			if (paraFade > 0.001) {
-				float vegDepth   = 0.026 * paraFade * vegCoverage;
-				vec2  shiftedVeg = worldXZ - offsetDir * (1.0 - veg.height) * vegDepth;
-				veg = evalVegetatedGroundField(
-					shiftedVeg, moisture, forestWeight, coniferW, fineFade
-				);
+				vec2 shiftedVeg = worldXZ - offsetDir * (1.0 - veg.height) * (0.026 * paraFade * vegCoverage);
+				veg = evalVegetatedGroundField(shiftedVeg, moisture, forestWeight, coniferW, fineFade);
 			}
 
 			vegBareMask = veg.bareSoilMask * vegCoverage;
 			vegMossMask = veg.mossMask * vegCoverage;
 
-			// Soil/duff palette: warm russet needle-duff in conifer forests, dark loam in broadleaf/meadows
-			vec3 meadowLoam   = mix(vec3(0.16, 0.12, 0.08), paletteColor * 0.42, 0.35);
-			vec3 coniferDuff  = mix(vec3(0.21, 0.13, 0.07), paletteColor * 0.48, 0.25);
-			vec3 soilSubstrate = mix(meadowLoam, coniferDuff, forestWeight * coniferW);
-			soilSubstrate     *= mix(0.84, 1.18, veg.microGrain);
+			vec3  soilSubstrate = mix(vec3(0.16, 0.12, 0.08), vec3(0.21, 0.13, 0.07), forestWeight * coniferW) * mix(0.84, 1.18, veg.microGrain);
+			vec3  mossCol       = mix(vec3(0.08, 0.24, 0.06), vec3(0.14, 0.34, 0.09), veg.microGrain);
+			float soilBlend     = clamp(vegBareMask * 0.90 + forestWeight * 0.35 * vegCoverage, 0.0, 1.0);
 
-			// Damp velvet moss on raised forest humps and moist meadow tussocks
-			vec3 mossCol = mix(vec3(0.08, 0.24, 0.06), vec3(0.14, 0.34, 0.09), veg.microGrain);
-
-			// Blend bare trail/pocket loam and moss onto ground, plus inter-tussock cavity AO
-			float soilBlend = clamp(vegBareMask * 0.90 + forestWeight * 0.35 * vegCoverage, 0.0, 1.0);
 			finalAlbedo = mix(finalAlbedo, soilSubstrate, soilBlend);
 			finalAlbedo = mix(finalAlbedo, mossCol, vegMossMask * 0.65);
 			finalAlbedo *= mix(1.0, veg.cavityAO, vegCoverage);
+			roughness   = mix(roughness, 0.94, soilBlend * 0.75);
+			roughness   = mix(roughness, 0.88, vegMossMask * 0.50);
 
-			roughness = mix(roughness, 0.94, soilBlend * 0.75);
-			roughness = mix(roughness, 0.88, vegMossMask * 0.50);
-
-			// Feed tussock & root-heave gradients into Toksvig normal pipeline
 			perturbedGradSum += veg.gradXZ * (0.45 * vegCoverage);
-
-			// Carve winding trails & bare dirt pockets through applyDistantGrassCover
-			grassCoverCutout = max(grassCoverCutout, vegBareMask * 0.88);
+			grassCoverCutout  = max(grassCoverCutout, vegBareMask * 0.88);
 		}
 
-		// C. Multi-Mineral Pebbles (shorelines, scree, arid flats + woodland/meadow pockets)
+		// D. Multi-mineral pebbles
 		float shorePebbleMask = max(shoreRockWeight, shoreSandWeight * 0.28);
 		float dryAridMask     = smoothstep(0.55, 0.08, moisture) * (0.35 + 0.65 * max(rockW, sandW));
-		float screeMask       = rockW * smoothstep(0.55, 0.85, N.y);
+		float screeMask       = rockW * smoothstep(0.55, 0.85, macroN.y);
 		float patchClump      = smoothstep(-0.35, 0.45, macroVal * 0.6 + mediumVal * 0.4);
-
-		// Sparse pebbles in grasslands/forests, concentrated in bare soil trails/pockets
 		float vegPebbleMask   = vegCoverage * mix(0.14, 0.58, vegBareMask) * smoothstep(-0.15, 0.55, patchClump);
 
-		float pebbleCoverage  = clamp(
+		float pebbleCoverage = clamp(
 			max(max(max(shorePebbleMask, dryAridMask), screeMask) * (0.35 + 0.65 * patchClump), vegPebbleMask),
 			0.0, 1.0
-		);
-		pebbleCoverage       *= baseSurface;
-		pebbleCoverage       *= mix(1.0 - mudCoverage * 0.85, 0.55, mudCrackMask);
+		) * baseSurface * mix(1.0 - mudCoverage * 0.85, 0.55, mudCrackMask);
 
 		if (pebbleCoverage > 0.005) {
 			float angularity = clamp(mix(0.85, 0.14, shoreBand) * (0.5 + 0.5 * rockW), 0.1, 1.0);
 			PebbleSample peb = samplePebbleField(worldXZ, pebbleCoverage, angularity, fineFade);
-
 			if (paraFade > 0.001) {
-				float depthScale = 0.032 * paraFade * pebbleCoverage;
-				vec2  shiftedXZ  = worldXZ - offsetDir * (1.0 - clamp(peb.height, 0.0, 1.0)) * depthScale;
+				vec2 shiftedXZ = worldXZ - offsetDir * (1.0 - clamp(peb.height, 0.0, 1.0)) * (0.032 * paraFade * pebbleCoverage);
 				peb = samplePebbleField(shiftedXZ, pebbleCoverage, angularity, fineFade);
 			}
 
-			float stoneBlend = peb.mask * pebbleCoverage;
-			vec3 stoneAlbedo = evalPebbleMineralAlbedo(
-				peb.mineralSeed, finalAlbedo, paletteColor, shoreBand, microVal
-			);
+			float stoneBlend  = peb.mask * pebbleCoverage;
+			vec3  stoneAlbedo = evalPebbleMineralAlbedo(peb.mineralSeed, finalAlbedo, inAlbedo.rgb, shoreBand, microVal);
 
-			// In forests & meadows, sink stone edges into dark soil and cap damp stone tops with moss
 			if (vegCoverage > 0.01) {
-				float soilRim = 1.0 - smoothstep(0.15, 0.55, peb.height);
-				stoneAlbedo   = mix(stoneAlbedo, finalAlbedo * 0.72, soilRim * vegCoverage * 0.55);
-
+				float soilRim   = 1.0 - smoothstep(0.15, 0.55, peb.height);
 				float stoneMoss = vegMossMask * smoothstep(0.30, 0.75, peb.height) * step(0.35, peb.mineralSeed.z);
+				stoneAlbedo     = mix(stoneAlbedo, finalAlbedo * 0.72, soilRim * vegCoverage * 0.55);
 				stoneAlbedo     = mix(stoneAlbedo, vec3(0.09, 0.25, 0.06), stoneMoss * 0.70);
 			}
 
 			float gapAO = mix(0.72, 1.0, peb.mask) * peb.cavityAO;
 			finalAlbedo = mix(finalAlbedo, stoneAlbedo, stoneBlend) * mix(1.0, gapAO, pebbleCoverage);
-
-			float stoneRough = mix(0.84, 0.40, shoreBand * (1.0 - angularity * 0.5));
-			roughness = mix(roughness, stoneRough, stoneBlend);
-			glint     = mix(glint, 0.24 * (1.0 - angularity), stoneBlend * step(0.76, peb.mineralSeed.y) * (1.0 - vegCoverage * 0.7));
+			roughness   = mix(roughness, mix(0.84, 0.40, shoreBand * (1.0 - angularity * 0.5)), stoneBlend);
+			glint       = mix(glint, 0.24 * (1.0 - angularity), stoneBlend * step(0.76, peb.mineralSeed.y) * (1.0 - vegCoverage * 0.7));
 
 			perturbedGradSum += peb.gradXZ * (0.42 * pebbleCoverage);
-
-			// Let exposed pebble tops punch cleanly through the under-grass humus mat
-			grassCoverCutout = max(grassCoverCutout, stoneBlend * 0.85);
+			grassCoverCutout  = max(grassCoverCutout, stoneBlend * 0.85);
 		}
 	}
 
-	// Apply wet waterline darkening & specular sheen after all close-up substrates
 	if (shoreWetness > 0.001) {
 		finalAlbedo *= mix(1.0, 0.56, shoreWetness);
 		roughness    = mix(roughness, 0.10, shoreWetness * 0.88);
 		glint        = mix(glint, 0.88, shoreWetness * 0.85);
 	}
 
-	// -------------------------------------------------------------------------
-	// 6. Toksvig Roughness Filtering & Normal Perturbation Derivation
-	// -------------------------------------------------------------------------
+	// 4. Toksvig roughness filtering & normal perturbation
 	float maxGradLen = mix(0.45, 0.85, 1.0 - smoothstep(6.0, 16.0, camDist));
-	float gradLen = length(perturbedGradSum);
+	float gradLen    = length(perturbedGradSum);
 	if (gradLen > maxGradLen) {
 		perturbedGradSum *= maxGradLen / gradLen;
 	}
 	if (length(perturbedGradSum) > 0.0001) {
-		vec3 grad3D = vec3(perturbedGradSum.x, 0.0, perturbedGradSum.y);
+		vec3  grad3D        = vec3(perturbedGradSum.x, 0.0, perturbedGradSum.y);
+		vec3  unnormalizedN = N - (grad3D - N * dot(grad3D, N));
+		float lenN          = length(unnormalizedN);
+		N                   = unnormalizedN / max(lenN, 0.001);
 
-		// Subtract the gradient and project out the component parallel to the original normal
-		vec3 unnormalizedN = N - (grad3D - N * dot(grad3D, N));
-
-		float lenN = length(unnormalizedN);
-		N = unnormalizedN / max(lenN, 0.001);
-
-		// Toksvig roughness filtering for perturbed normals:
-		// Converts micro-facet normal variance into specular roughness increase
 		float toksvigVariance = (1.0 - clamp(1.0 / max(lenN, 0.001), 0.0, 1.0)) / max(lenN, 0.001);
 		roughness = sqrt(clamp(roughness * roughness + toksvigVariance, 0.0, 1.0));
 	}
 
-	// float wiggleMask = smoothstep(-0.05, 1.5, roughness);
-	// float wiggle = wiggleMask*dot_noise_fbm(worldPos*cascade.frequencies.y, 3, mediumVal);
-	// // float wiggle = wiggleMask*dot_noise_fbm(worldPos*(0.5+mCell.regionID)*cascade.frequencies.y, 3, mediumVal);
-	// // finalAlbedo = wiggleMask*hueShift(vec4(finalAlbedo, 1.0), wiggle).rgb;
-	// finalAlbedo = wiggleMask*hueShift(finalAlbedo, wiggle);
-
-	// finalAlbedo *= 5*mCell.regionID;
-	// finalAlbedo.r = mCell.regionID;
-	// finalAlbedo *= smoothstep(0, 0.1, mCell.edgeDist);
-	// finalAlbedo = vec3(0.5+0.5*(dot_noise_dir(worldPos*0.25, uTime, normalize(cross(vec3(sin(uTime*0.1),1,0), normalize(N))))*0.25), 0, 0);
-	// finalAlbedo = vec3(0.5+0.5*(dot_noise(worldPos*0.25, uTime)*0.25), 0, 0);
-	// finalAlbedo = worldPos;
-	// finalAlbedo = mCellS.barycentric;
-	// finalAlbedo = getLocalWind(worldPos, uTimeMs);
-	// roughness *= 1.0+dot(N, getLocalWind(worldPos, uTimeMs));
-
-
+	// 5. Ring-free distant grass cover & wind-sheen proxy
 	float grassCoverFade = 0.0;
 	applyDistantGrassCover(
 		worldPos,
-		N,
+		macroN,
 		inWaterLevel,
-		params.weatherBiomeIndex,
-		params.biomeTableIndex,
+		inGrassTopAndDensity.rgb,
+		inGrassBotAndVar.rgb,
+		inGrassTopAndDensity.a,
+		inGrassBotAndVar.a,
 		params.grassMaxExtent,
-		params.grassDensityMultiplier,
 		macroVal,
 		mediumVal,
 		microVal,
-		clamp(shoreSandWeight + shoreMudWeight + shoreRockWeight, 0.0, 1.0),
+		bareShore,
 		grassCoverCutout,
 		finalAlbedo,
 		metallic,
@@ -1239,27 +932,30 @@ void main() {
 		grassCoverFade
 	);
 
-	// Only apply the wind-sheen proxy where 3D grass blades have faded out
-	float windProxyMask = (1.0 - grassCoverFade) * (1.0 - smoothstep(5000.0, 10000.0, effDist));
+	float windProxyMask = (1.0 - grassCoverFade) * (1.0 - smoothstep(5000.0, 10000.0, camDist));
 	if (windProxyMask > 0.001) {
-		vec3 wind     = getLocalWind(worldPos, uTimeMs);
+		vec3  wind    = getLocalWind(worldPos, uTimeMs);
 		float windVal = length(wind);
 		if (windVal > 1e-4) {
-			vec3 windDir     = wind / windVal;
-			vec3 windTangent = windDir - N * dot(windDir, N);
-			float gustLean   = clamp(windVal, 0.0, 1.5) * grassW * windProxyMask;
+			vec3  windDir     = wind / windVal;
+			vec3  windTangent = windDir - N * dot(windDir, N);
+			float gustLean    = clamp(windVal, 0.0, 1.5) * grassW * windProxyMask;
 
 			if (length(windTangent) > 0.01) {
 				N = normalize(N + normalize(windTangent) * (0.22 * gustLean));
 			}
-			finalAlbedo *= 1.0 + (0.15 * clamp(windVal, 0.0, 1.0)) * windProxyMask;
+			finalAlbedo *= 1.0 + (0.08 * clamp(windVal, 0.0, 1.0)) * windProxyMask;
 			roughness    = clamp(roughness - 0.12 * gustLean, 0.25, 0.98);
 		}
 	}
 
+	// 6. Shallow underwater caustics
 	float waterDepth = max(0.0, inWaterLevel - worldPos.y);
-	if (waterDepth > 0 && (uCameraPosition.y - inWaterLevel) <= 50.0) {
-		vec3 caustic = band(-0.1, 0.1, 0.1*waterDepth/4.0, pow(dot_noise_fbm(worldPos+normalize(N*vec3(sin(uTime), 1.0, -cos(uTime))), 3, uTime*0.125),2)) * vec3(10.0) * exp(-waterDepth * 0.135);
+	if (waterDepth > 0.0 && (uCameraPosition.y - inWaterLevel) <= 50.0) {
+		vec3 caustic = band(
+			-0.1, 0.1, 0.1 * waterDepth / 4.0,
+			pow(dot_noise_fbm(worldPos + normalize(N * vec3(sin(uTime), 1.0, -cos(uTime))), 3, uTime * 0.125), 2.0)
+		) * vec3(10.0) * exp(-waterDepth * 0.135);
 		finalAlbedo *= max(vec3(1.0), caustic);
 	}
 

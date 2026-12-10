@@ -778,5 +778,166 @@ vec3 getGeologicalRockColor(float geoBiome) {
 	}
 }
 
+// Fetch a texel from the 2D foliage/grass biome lookup table
+vec4 fetchFoliageBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
+	return texelFetch(
+		sampler2D(uTextures2D[nonuniformEXT(biomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
+		ivec2(int(texelX), int(biomeIdx)),
+		0
+	);
+}
+
+struct TerrainBaseSurface {
+	vec3  albedo;
+	float metallic;
+	float roughness;
+	float glint;
+	vec4  matWeights;   // x=grass, y=rock, z=sand, w=snow
+	vec4  shoreWeights; // x=shoreSand, y=shoreMud, z=shoreRock, w=shoreBand
+	vec4  weather;      // x=cloudCoverage, y=temp, z=moisture, w=severity
+	uint  biomeIdx;
+	uint  treeType;
+};
+
+// Unified macro terrain, geological, erosion, shoreline, and Whittaker weather styling
+TerrainBaseSurface evaluateTerrainBaseSurface(
+	vec3  absWorldPos,
+	float height,
+	vec3  normal,
+	float geoBiome,
+	float localWaterLevel,
+	float seaLevel,
+	float ridgeMap,
+	uint  weatherBiomeIndex
+) {
+	TerrainBaseSurface s;
+	s.metallic  = 0.0;
+	s.roughness = 0.75;
+	s.glint     = 0.0;
+	s.weather   = vec4(0.0, 0.5, 0.5, 0.0);
+	s.biomeIdx  = 2u; // Temperate grassland fallback when weather texture is unbound
+	s.treeType  = 1u;
+
+	WhittakerBiome wb;
+	if (weatherBiomeIndex > 0u) {
+		s.weather = sampleTerrainWeatherBiome(weatherBiomeIndex, absWorldPos);
+		float temp       = s.weather.y;
+		float moisture   = s.weather.z;
+		float severity   = s.weather.w;
+		float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
+
+		wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
+		s.biomeIdx = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+		s.treeType = getWhittakerTreeType(s.biomeIdx, temp, moisture);
+	} else {
+		wb.biomeIndex = float(s.biomeIdx);
+		wb.roughness  = 0.75;
+		wb.snowCover  = 0.0;
+		getWhittakerBiomePalette(s.biomeIdx, wb.palA, wb.palB, wb.palC, wb.palD);
+		wb.color = evalCosinePalette(wb.palA, wb.palB, wb.palC, wb.palD, 0.60);
+	}
+
+	// Unlit biome-driven base albedo (no baked hillshade in G-buffer albedo)
+	float palT = clamp(0.55 + 0.15 * (s.weather.z - 0.5) + 0.10 * (normal.y - 0.7), 0.0, 1.0);
+	vec3 baseColor = evalCosinePalette(wb.palA, wb.palB, wb.palC, wb.palD, palT);
+	s.roughness = wb.roughness;
+
+	// Geological rock & erosion ridge/crease tinting
+	vec3 regionalRockColor = getGeologicalRockColor(geoBiome);
+	baseColor = applyErosionColorMapping(
+		baseColor,
+		ridgeMap,
+		0.0,
+		mix(vec3(0.12, 0.10, 0.07), baseColor * 0.55, 0.4),
+		regionalRockColor
+	);
+
+	float slopeFactor = smoothstep(0.80, 0.30, normal.y);
+	float rockWeight  = max(slopeFactor * 0.85, smoothstep(0.2, 0.8, ridgeMap * 0.5));
+	if (rockWeight > 0.0) {
+		baseColor   = mix(baseColor, regionalRockColor, rockWeight);
+		s.roughness = mix(s.roughness, 0.85, rockWeight);
+		s.metallic  = mix(s.metallic, 0.02, rockWeight);
+	}
+
+	// Macro shoreline classification (ocean beaches/headlands vs. inland river/lake banks)
+	bool  isOceanWater   = (localWaterLevel <= seaLevel + 0.35);
+	float heightAboveH2O = height - localWaterLevel;
+	float slopeFlat      = smoothstep(0.45, 0.88, normal.y);
+	float maxShoreHeight = mix(0.45, 3.1, slopeFlat);
+	float shoreBand      = smoothstep(-1.6, -0.15, heightAboveH2O)
+	                     * (1.0 - smoothstep(0.15, max(0.35, maxShoreHeight), heightAboveH2O));
+
+	float shoreSand = 0.0;
+	float shoreMud  = 0.0;
+	float shoreRock = 0.0;
+
+	if (shoreBand > 0.001) {
+		if (isOceanWater) {
+			float rockyCoast = clamp((1.0 - smoothstep(0.58, 0.82, normal.y)) * 0.85 + rockWeight * 0.65, 0.0, 1.0);
+			shoreRock = shoreBand * rockyCoast;
+			shoreSand = shoreBand * (1.0 - rockyCoast);
+		} else {
+			float steepBank     = 1.0 - smoothstep(0.60, 0.82, normal.y);
+			float vegetatedBank = smoothstep(0.55, 0.85, s.weather.z) * (1.0 - steepBank) * 0.5;
+			float exposedBank   = shoreBand * (1.0 - vegetatedBank * 0.85);
+
+			float rockShare = clamp(steepBank * 0.90 + rockWeight * 0.65, 0.0, 1.0);
+			float remShare  = 1.0 - rockShare;
+			float mudBias   = smoothstep(0.22, 0.62, s.weather.z) * 0.65;
+
+			shoreRock = exposedBank * rockShare;
+			shoreMud  = exposedBank * remShare * mudBias;
+			shoreSand = exposedBank * remShare * (1.0 - mudBias);
+		}
+
+		if (shoreSand > 0.001) {
+			vec3 warmBeachSand = mix(vec3(0.56, 0.49, 0.37), regionalRockColor * 1.15, 0.25);
+			baseColor   = mix(baseColor, warmBeachSand, shoreSand * 0.85);
+			s.roughness = mix(s.roughness, 0.82, shoreSand * 0.70);
+		}
+		if (shoreMud > 0.001) {
+			vec3 bankMudCol = mix(vec3(0.17, 0.14, 0.11), baseColor * 0.45, 0.35);
+			baseColor   = mix(baseColor, bankMudCol, shoreMud * 0.88);
+			s.roughness = mix(s.roughness, 0.68, shoreMud * 0.70);
+		}
+		if (shoreRock > 0.001) {
+			vec3 shoreStoneCol = mix(vec3(0.22, 0.22, 0.23), regionalRockColor * 0.85, 0.45);
+			baseColor   = mix(baseColor, shoreStoneCol, shoreRock * 0.80);
+			s.roughness = mix(s.roughness, 0.76, shoreRock * 0.60);
+		}
+	}
+
+	float sandWeight = shoreSand;
+	if (height < localWaterLevel) {
+		float depth         = localWaterLevel - height;
+		vec3  wetSand       = vec3(0.65, 0.60, 0.45);
+		vec3  shallowReef   = vec3(0.35, 0.60, 0.50);
+		vec3  deepOceanBed  = vec3(0.12, 0.16, 0.20);
+		vec3  seafloorColor = mix(wetSand, shallowReef, smoothstep(0.5, 5.0, depth));
+		seafloorColor       = mix(seafloorColor, deepOceanBed, smoothstep(12.0, 45.0, depth));
+
+		float waterBedWeight = smoothstep(0.0, 3.0, depth);
+		sandWeight  = max(sandWeight, waterBedWeight);
+		baseColor   = mix(baseColor, seafloorColor, waterBedWeight);
+		s.roughness = mix(s.roughness, 0.50, smoothstep(0.0, 5.0, depth));
+	}
+
+	float snowWeight = 0.0;
+	if (wb.snowCover > 0.01) {
+		snowWeight  = wb.snowCover * smoothstep(0.2, 0.6, normal.y);
+		baseColor   = mix(baseColor, vec3(0.92, 0.95, 0.98), snowWeight);
+		s.roughness = mix(s.roughness, 0.30, snowWeight);
+	}
+
+	float bareShore   = clamp(shoreSand + shoreMud + shoreRock, 0.0, 1.0);
+	float grassWeight = clamp(1.0 - max(rockWeight, max(sandWeight, snowWeight)), 0.0, 1.0) * (1.0 - bareShore * 0.92);
+	rockWeight        = max(rockWeight, shoreRock);
+
+	s.albedo       = baseColor;
+	s.matWeights   = vec4(grassWeight, rockWeight, sandWeight, snowWeight);
+	s.shoreWeights = vec4(shoreSand, shoreMud, shoreRock, shoreBand);
+	return s;
+}
 
 #endif // BRASSICA_TERRAIN_GLSL
