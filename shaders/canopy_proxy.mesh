@@ -16,11 +16,14 @@ layout(push_constant) uniform CanopyProxyPushConstants {
 	uint  terrainTextureDim;
 	uint  terrainNumLods;
 	float tileSize;
+	float macroTileSize;
 	int   gridHalfTiles;
-	float innerFadeStart;
-	float innerFadeEnd;
-	float outerFadeStart;
-	float outerFadeEnd;
+	float detailInnerStart;
+	float detailInnerEnd;
+	float detailOuterStart;
+	float detailOuterEnd;
+	float macroOuterStart;
+	float macroOuterEnd;
 	float treeRatio;
 	float bushRatio;
 	float rockRatio;
@@ -30,11 +33,16 @@ push;
 
 const uint kMaxProxyClumpsPerTile = 16u;
 
+const uint kShapeBroadleaf = 0u;
+const uint kShapeConifer   = 1u;
+const uint kShapePalm      = 2u;
+
 struct CanopyProxyPayload {
 	vec4  clumpPosRadius[kMaxProxyClumpsPerTile];
 	uvec4 clumpMeta[kMaxProxyClumpsPerTile];
 	vec3  tileWind;
 	uint  clumpCount;
+	uint  isMacroTier;
 };
 
 taskPayloadSharedEXT CanopyProxyPayload payload;
@@ -79,14 +87,15 @@ void main() {
 	uint clumpIdx = gl_WorkGroupID.x;
 	SetMeshOutputsEXT(26u, 48u);
 
-	vec4  posRad   = payload.clumpPosRadius[clumpIdx];
-	uvec4 meta     = payload.clumpMeta[clumpIdx];
-	vec3  center   = posRad.xyz;
-	float hRad     = posRad.w;
-	float vRad     = uintBitsToFloat(meta.x);
-	float seed     = float(meta.y);
-	float phase    = uintBitsToFloat(meta.z);
-	uint  matIndex = meta.w;
+	vec4  posRad    = payload.clumpPosRadius[clumpIdx];
+	uvec4 meta      = payload.clumpMeta[clumpIdx];
+	vec3  center    = posRad.xyz;
+	float hRad      = posRad.w;
+	float vRad      = uintBitsToFloat(meta.x);
+	float seed      = float(meta.y & 0xFFFFu);
+	uint  shapeType = meta.y >> 16u;
+	float phase     = uintBitsToFloat(meta.z);
+	uint  matIndex  = meta.w;
 
 	float timeSec  = float(uTimeMs) * 0.001;
 	vec3  windSway = payload.tileWind * (0.22 * sin(timeSec * 1.4 + phase));
@@ -94,18 +103,57 @@ void main() {
 	uint lane = gl_LocalInvocationID.x;
 	if (lane < 26u) {
 		vec3 dir = kSphereDirs[lane];
+		vec3 localOffset;
+		float upBias = (payload.isMacroTier > 0u) ? 0.58 : 0.35;
 
-		float lobe = 1.0
-			+ 0.18 * sin(dir.x * 3.1 + seed) * cos(dir.z * 2.7 - seed * 0.5)
-			+ 0.12 * cos(dir.y * 4.0 + dir.x * 2.3 + seed * 1.3);
+		if (shapeType == kShapePalm) {
+			// Rotate radial spoke pattern per palm so fronds don't align to world axes
+			float yaw = seed * 1.6180339;
+			float ca  = cos(yaw);
+			float sa  = sin(yaw);
+			vec2  rXZ = vec2(ca * dir.x - sa * dir.z, sa * dir.x + ca * dir.z);
 
-		float yScale      = (dir.y < 0.0) ? (vRad * 0.72) : vRad;
-		vec3  localOffset = vec3(dir.x * hRad, dir.y * yScale, dir.z * hRad) * lobe;
+			float angle      = atan(rXZ.y, rXZ.x);
+			float radialDist = length(dir.xz);
+
+			// 8 radial palm fronds (4 primary + 4 secondary) with deep V-gaps between them
+			float frondWave  = 0.5 + 0.5 * cos(8.0 * angle);
+			float frondAlt   = mix(0.76, 1.0, 0.5 + 0.5 * cos(4.0 * angle));
+			float frondReach = mix(0.26, 1.28, pow(frondWave, 1.4)) * frondAlt;
+
+			// Arching umbrella profile: rises near crown center, droops at outer frond tips
+			float archY = (dir.y >= 0.0)
+				? (dir.y * 0.45 + 0.35 * sin(radialDist * 3.14159265))
+				: (dir.y * 0.22 - 0.38 * radialDist * frondWave);
+
+			localOffset = vec3(dir.x * hRad * frondReach, archY * vRad, dir.z * hRad * frondReach);
+			upBias      = 0.22;
+		} else if (shapeType == kShapeConifer) {
+			// Tapered conifer spire with subtle branch-tier ridges
+			float hNorm     = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+			float coneTaper = mix(1.22, 0.08, pow(hNorm, 0.85));
+			float tierWhorl = 1.0 + 0.14 * sin(hNorm * 18.84955 + seed);
+
+			localOffset = vec3(
+				dir.x * hRad * coneTaper * tierWhorl,
+				dir.y * vRad,
+				dir.z * hRad * coneTaper * tierWhorl
+			);
+			upBias = 0.25;
+		} else {
+			// Broadleaf dome / macro stand mound
+			float lobe = 1.0
+				+ 0.18 * sin(dir.x * 3.1 + seed) * cos(dir.z * 2.7 - seed * 0.5)
+				+ 0.12 * cos(dir.y * 4.0 + dir.x * 2.3 + seed * 1.3);
+
+			float yScale = (dir.y < 0.0) ? (vRad * 0.72) : vRad;
+			localOffset  = vec3(dir.x * hRad, dir.y * yScale, dir.z * hRad) * lobe;
+		}
 
 		float swayFactor = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
 		vec3  worldPos   = center + localOffset + windSway * swayFactor;
 
-		vec3 smoothNormal = normalize(mix(dir, vec3(0.0, 1.0, 0.0), 0.35));
+		vec3 smoothNormal = normalize(mix(dir, vec3(0.0, 1.0, 0.0), upBias));
 
 		vec3 viewPos = mat3(uViewMatrix) * (worldPos - uCameraPosition.xyz);
 		gl_MeshVerticesEXT[lane].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
@@ -113,7 +161,9 @@ void main() {
 		outWorldPos[lane]            = worldPos;
 		outNormal[lane]              = smoothNormal;
 		outUv[lane]                  = dir.xz * 0.5 + 0.5;
-		outRestPos[lane]             = localOffset * 0.45 + vec3(seed * 0.13);
+		outRestPos[lane]             = (payload.isMacroTier > 0u)
+			? (worldPos.xyz * 0.18)
+			: (localOffset * 0.45 + vec3(seed * 0.13));
 		outRestNormal[lane]          = smoothNormal;
 		outMaterialIndex[lane]       = matIndex;
 		outMaterialBufferIndex[lane] = push.materialBufferIndex;
