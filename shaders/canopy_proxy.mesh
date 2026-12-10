@@ -1,0 +1,126 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+layout(triangles, max_vertices = 26, max_primitives = 48) out;
+
+#include "bindless.glsl"
+#include "common.glsl"
+
+layout(push_constant) uniform CanopyProxyPushConstants {
+	uint  materialBufferIndex;
+	uint  leafMaterialIndex;
+	uint  needleMaterialIndex;
+	uint  clipmapIndex;
+	uint  weatherBiomeIndex;
+	uint  terrainTextureDim;
+	uint  terrainNumLods;
+	float tileSize;
+	int   gridHalfTiles;
+	float innerFadeStart;
+	float innerFadeEnd;
+	float outerFadeStart;
+	float outerFadeEnd;
+	float treeRatio;
+	float bushRatio;
+	float rockRatio;
+	float density;
+}
+push;
+
+const uint kMaxProxyClumpsPerTile = 16u;
+
+struct CanopyProxyPayload {
+	vec4  clumpPosRadius[kMaxProxyClumpsPerTile];
+	uvec4 clumpMeta[kMaxProxyClumpsPerTile];
+	vec3  tileWind;
+	uint  clumpCount;
+};
+
+taskPayloadSharedEXT CanopyProxyPayload payload;
+
+layout(location = 0) out vec3      outWorldPos[];
+layout(location = 1) out vec3      outNormal[];
+layout(location = 2) out vec2      outUv[];
+layout(location = 5) out vec3      outRestPos[];
+layout(location = 6) out vec3      outRestNormal[];
+layout(location = 3) flat out uint outMaterialIndex[];
+layout(location = 4) flat out uint outMaterialBufferIndex[];
+layout(location = 7) flat out vec3 outInstanceWind[];
+
+const vec3 kSphereDirs[26] = vec3[26](
+	vec3( 0.0,  1.0,  0.0), vec3( 0.0, -1.0,  0.0),
+	vec3( 1.0,  0.0,  0.0), vec3(-1.0,  0.0,  0.0),
+	vec3( 0.0,  0.0,  1.0), vec3( 0.0,  0.0, -1.0),
+	vec3( 0.7071068,  0.7071068,  0.0), vec3(-0.7071068,  0.7071068,  0.0),
+	vec3( 0.0,  0.7071068,  0.7071068), vec3( 0.0,  0.7071068, -0.7071068),
+	vec3( 0.7071068, -0.7071068,  0.0), vec3(-0.7071068, -0.7071068,  0.0),
+	vec3( 0.0, -0.7071068,  0.7071068), vec3( 0.0, -0.7071068, -0.7071068),
+	vec3( 0.7071068,  0.0,  0.7071068), vec3(-0.7071068,  0.0,  0.7071068),
+	vec3( 0.7071068,  0.0, -0.7071068), vec3(-0.7071068,  0.0, -0.7071068),
+	vec3( 0.5773503,  0.5773503,  0.5773503), vec3(-0.5773503,  0.5773503,  0.5773503),
+	vec3( 0.5773503,  0.5773503, -0.5773503), vec3(-0.5773503,  0.5773503, -0.5773503),
+	vec3( 0.5773503, -0.5773503,  0.5773503), vec3(-0.5773503, -0.5773503,  0.5773503),
+	vec3( 0.5773503, -0.5773503, -0.5773503), vec3(-0.5773503, -0.5773503, -0.5773503)
+);
+
+const uvec3 kSphereTris[48] = uvec3[48](
+	uvec3(0, 8, 18), uvec3(0, 18, 6), uvec3(8, 4, 18), uvec3(18, 4, 14), uvec3(6, 18, 14), uvec3(6, 14, 2),
+	uvec3(0, 19, 8), uvec3(0, 7, 19), uvec3(8, 19, 4), uvec3(19, 15, 4), uvec3(7, 15, 19), uvec3(7, 3, 15),
+	uvec3(0, 20, 9), uvec3(0, 6, 20), uvec3(9, 20, 5), uvec3(20, 16, 5), uvec3(6, 16, 20), uvec3(6, 2, 16),
+	uvec3(0, 9, 21), uvec3(0, 21, 7), uvec3(9, 5, 21), uvec3(21, 5, 17), uvec3(7, 21, 17), uvec3(7, 17, 3),
+	uvec3(1, 22, 12), uvec3(1, 10, 22), uvec3(12, 22, 4), uvec3(22, 14, 4), uvec3(10, 14, 22), uvec3(10, 2, 14),
+	uvec3(1, 12, 23), uvec3(1, 23, 11), uvec3(12, 4, 23), uvec3(23, 4, 15), uvec3(11, 23, 15), uvec3(11, 15, 3),
+	uvec3(1, 13, 24), uvec3(1, 24, 10), uvec3(13, 5, 24), uvec3(24, 5, 16), uvec3(10, 24, 16), uvec3(10, 16, 2),
+	uvec3(1, 25, 13), uvec3(1, 11, 25), uvec3(13, 25, 5), uvec3(25, 17, 5), uvec3(11, 17, 25), uvec3(11, 3, 17)
+);
+
+void main() {
+	uint clumpIdx = gl_WorkGroupID.x;
+	SetMeshOutputsEXT(26u, 48u);
+
+	vec4  posRad   = payload.clumpPosRadius[clumpIdx];
+	uvec4 meta     = payload.clumpMeta[clumpIdx];
+	vec3  center   = posRad.xyz;
+	float hRad     = posRad.w;
+	float vRad     = uintBitsToFloat(meta.x);
+	float seed     = float(meta.y);
+	float phase    = uintBitsToFloat(meta.z);
+	uint  matIndex = meta.w;
+
+	float timeSec  = float(uTimeMs) * 0.001;
+	vec3  windSway = payload.tileWind * (0.22 * sin(timeSec * 1.4 + phase));
+
+	uint lane = gl_LocalInvocationID.x;
+	if (lane < 26u) {
+		vec3 dir = kSphereDirs[lane];
+
+		float lobe = 1.0
+			+ 0.18 * sin(dir.x * 3.1 + seed) * cos(dir.z * 2.7 - seed * 0.5)
+			+ 0.12 * cos(dir.y * 4.0 + dir.x * 2.3 + seed * 1.3);
+
+		float yScale      = (dir.y < 0.0) ? (vRad * 0.72) : vRad;
+		vec3  localOffset = vec3(dir.x * hRad, dir.y * yScale, dir.z * hRad) * lobe;
+
+		float swayFactor = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
+		vec3  worldPos   = center + localOffset + windSway * swayFactor;
+
+		vec3 smoothNormal = normalize(mix(dir, vec3(0.0, 1.0, 0.0), 0.35));
+
+		vec3 viewPos = mat3(uViewMatrix) * (worldPos - uCameraPosition.xyz);
+		gl_MeshVerticesEXT[lane].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+
+		outWorldPos[lane]            = worldPos;
+		outNormal[lane]              = smoothNormal;
+		outUv[lane]                  = dir.xz * 0.5 + 0.5;
+		outRestPos[lane]             = localOffset * 0.45 + vec3(seed * 0.13);
+		outRestNormal[lane]          = smoothNormal;
+		outMaterialIndex[lane]       = matIndex;
+		outMaterialBufferIndex[lane] = push.materialBufferIndex;
+		outInstanceWind[lane]        = payload.tileWind;
+	}
+
+	for (uint t = lane; t < 48u; t += 32u) {
+		gl_PrimitiveTriangleIndicesEXT[t] = kSphereTris[t];
+	}
+}

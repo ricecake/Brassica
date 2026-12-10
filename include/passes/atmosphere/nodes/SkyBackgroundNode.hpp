@@ -75,6 +75,11 @@ namespace brassica {
 			r.Read<TransmittanceLUT>();
 			r.Read<TerrainWeatherBiomeTexture>();
 			r.Create<AtmosphereRadiance>();
+			r.Create<GBufferPosition>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
+			r.Create<GBufferNormal>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
+			r.Create<GBufferAlbedo>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
+			r.Create<GBufferMaterial>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
+			r.Create<GBufferDepth>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -83,16 +88,35 @@ namespace brassica {
 			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
 
 			std::array<GraphicsShader*, 2> stages{&vertShader, &fragShader};
-			std::array<vk::Format, 1>      colorFormats{vk::Format::eR16G16B16A16Sfloat};
-			render::ResolvedPipeline       resolved = render::BindGraphics(
-                ctx,
-                *pipelineLibrary,
-                stages,
-                kPipelineState,
-                colorFormats,
-                push,
-                vk::ShaderStageFlagBits::eFragment
-            );
+
+			std::array<vk::Format, 5>      colorFormats{
+                vk::Format::eR16G16B16A16Sfloat,
+                vk::Format::eR32G32B32A32Sfloat,
+				vk::Format::eR16G16B16A16Sfloat,
+                vk::Format::eR8G8B8A8Srgb,
+                vk::Format::eR8G8B8A8Unorm
+            };
+			render::ResolvedPipeline resolved = render::BindGraphics(
+				ctx,
+				*pipelineLibrary,
+				stages,
+				kPipelineState,
+				colorFormats,
+				push,
+                vk::ShaderStageFlagBits::eFragment,
+				vk::Format::eD32SfloatS8Uint
+			);
+
+			// std::array<vk::Format, 1>      colorFormats{vk::Format::eR16G16B16A16Sfloat};
+			// render::ResolvedPipeline       resolved = render::BindGraphics(
+            //     ctx,
+            //     *pipelineLibrary,
+            //     stages,
+            //     kPipelineState,
+            //     colorFormats,
+            //     push,
+            //     vk::ShaderStageFlagBits::eFragment
+            // );
 			if (!resolved.pipeline) {
 				return;
 			}

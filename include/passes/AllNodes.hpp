@@ -58,3 +58,4 @@
 #include "passes/ui/nodes/ImGuiNode.hpp"
 #include "passes/volumetrics/nodes/VolumetricFroxelGenNode.hpp"
 #include "passes/water/nodes/WaterNode.hpp"
+#include "passes/model/nodes/CanopyProxyRenderNode.hpp"

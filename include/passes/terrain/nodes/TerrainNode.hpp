@@ -124,11 +124,11 @@ namespace brassica {
 		// catalog-converted since batch 5, just never re-added then).
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Graphics);
-			r.Create<GBufferPosition>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
-			r.Create<GBufferNormal>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
-			r.Create<GBufferAlbedo>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
-			r.Create<GBufferMaterial>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
-			r.Create<GBufferDepth>();
+			r.Modify<GBufferPosition>().AnyOrder();
+			r.Modify<GBufferNormal>().AnyOrder();
+			r.Modify<GBufferAlbedo>().AnyOrder();
+			r.Modify<GBufferMaterial>().AnyOrder();
+			r.Modify<GBufferDepth>().AnyOrder();
 			r.Read<TerrainClipmapTexture>();
 			r.Read<TerrainMinMaxTexture>();
 			r.Read<TerrainBiomeTexture>();

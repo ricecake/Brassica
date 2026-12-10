@@ -1,0 +1,188 @@
+#version 460
+#extension GL_EXT_mesh_shader : require
+
+layout(local_size_x = 16, local_size_y = 1, local_size_z = 1) in;
+
+#include "bindless.glsl"
+#include "common.glsl"
+#include "helpers/culling.glsl"
+#include "helpers/wind.glsl"
+#include "helpers/decor_placement.glsl"
+
+layout(push_constant) uniform CanopyProxyPushConstants {
+	uint  materialBufferIndex;
+	uint  leafMaterialIndex;
+	uint  needleMaterialIndex;
+	uint  clipmapIndex;
+	uint  weatherBiomeIndex;
+	uint  terrainTextureDim;
+	uint  terrainNumLods;
+	float tileSize;
+	int   gridHalfTiles;
+	float innerFadeStart;
+	float innerFadeEnd;
+	float outerFadeStart;
+	float outerFadeEnd;
+	float treeRatio;
+	float bushRatio;
+	float rockRatio;
+	float density;
+}
+push;
+
+const uint kMaxProxyClumpsPerTile = 16u;
+
+struct CanopyProxyPayload {
+	vec4  clumpPosRadius[kMaxProxyClumpsPerTile]; // xyz = world crown center, w = horizontal radius
+	uvec4 clumpMeta[kMaxProxyClumpsPerTile];      // x = floatBitsToUint(vRadius), y = seed, z = floatBitsToUint(windPhase), w = materialIndex
+	vec3  tileWind;
+	uint  clumpCount;
+};
+
+taskPayloadSharedEXT CanopyProxyPayload payload;
+
+shared uint sTileVisible;
+shared uint sOutCount;
+shared vec3 sTileWind;
+
+void main() {
+	uint localIdx = gl_LocalInvocationID.x;
+
+	ivec2 camTile   = ivec2(floor(uCameraPosition.xz / push.tileSize));
+	ivec2 tileCoord = camTile + ivec2(gl_WorkGroupID.xy) - ivec2(push.gridHalfTiles);
+
+	vec2 tileMinXZ    = vec2(tileCoord) * push.tileSize;
+	vec2 tileCenterXZ = tileMinXZ + vec2(push.tileSize * 0.5);
+
+	if (localIdx == 0u) {
+		sOutCount    = 0u;
+		sTileVisible = 0u;
+
+		float centerDistXZ = length(tileCenterXZ - uCameraPosition.xz);
+		float tileHalfDiag = push.tileSize * 0.70710678;
+
+		if (centerDistXZ - tileHalfDiag <= push.outerFadeEnd) {
+			uint  numLevels = max(push.terrainNumLods, 1u);
+			uint  mip       = min(terrainClipmapLevelFor(tileCenterXZ, push.terrainTextureDim, numLevels), numLevels - 1u);
+			float groundY   = sampleTerrainClipmap(push.clipmapIndex, tileCenterXZ, mip, push.terrainTextureDim).r;
+
+			vec3 relCenter = vec3(tileCenterXZ.x, groundY + 6.0, tileCenterXZ.y) - uCameraPosition.xyz;
+			vec3 halfExt   = vec3(push.tileSize * 0.5 + 8.0, 28.0, push.tileSize * 0.5 + 8.0);
+
+			mat4 viewRel     = mat4(mat3(uViewMatrix));
+			mat4 viewProjRel = uProjMatrix * viewRel;
+
+			if (isAABBVisible(relCenter - halfExt, relCenter + halfExt, viewProjRel, vec3(8.0), -16.0)) {
+				sTileVisible = 1u;
+				sTileWind    = getLocalWind(vec3(tileCenterXZ.x, groundY + 5.0, tileCenterXZ.y), uTimeMs);
+			}
+		}
+	}
+	barrier();
+
+	if (sTileVisible == 0u) {
+		if (localIdx == 0u) {
+			EmitMeshTasksEXT(0u, 1, 1);
+		}
+		return;
+	}
+
+	uint           tileSeed = ComputeDecorTileSeed(tileCoord);
+	DecorClumpEval ev       = EvaluateDecorClump(
+		tileMinXZ,
+		push.tileSize,
+		tileSeed,
+		localIdx,
+		push.clipmapIndex,
+		push.weatherBiomeIndex,
+		push.terrainTextureDim,
+		push.terrainNumLods,
+		push.treeRatio,
+		push.bushRatio,
+		push.rockRatio,
+		push.density
+	);
+
+	// Skip empty slots, rocks, and leafless cacti
+	bool emitCrown = (ev.anchorType == kDecorAnchorTree && ev.treeType != 3u) ||
+	                 (ev.anchorType == kDecorAnchorBush);
+
+	if (emitCrown) {
+		float hRadius    = 0.0;
+		float vRadius    = 0.0;
+		float crownY     = ev.anchorHeight;
+		uint  matIndex   = push.leafMaterialIndex;
+
+		if (ev.anchorType == kDecorAnchorTree) {
+			if (ev.treeType == 0u) {
+				// Pine: tall narrow conifer crown
+				hRadius  = 1.75 * ev.anchorScale;
+				vRadius  = 2.60 * ev.anchorScale;
+				crownY   = ev.anchorHeight + 3.40 * ev.anchorScale;
+				matIndex = push.needleMaterialIndex;
+			} else if (ev.treeType == 2u) {
+				// Palm: high frond crown
+				hRadius = 2.40 * ev.anchorScale;
+				vRadius = 1.05 * ev.anchorScale;
+				crownY  = ev.anchorHeight + 11.2 * ev.anchorScale;
+			} else if (ev.decidVariant == 0u) {
+				// Small Deciduous Tree
+				hRadius = 2.10 * ev.anchorScale;
+				vRadius = 1.65 * ev.anchorScale;
+				crownY  = ev.anchorHeight + 3.80 * ev.anchorScale;
+			} else if (ev.decidVariant == 1u) {
+				// Medium Deciduous Tree
+				hRadius = 3.20 * ev.anchorScale;
+				vRadius = 2.45 * ev.anchorScale;
+				crownY  = ev.anchorHeight + 5.40 * ev.anchorScale;
+			} else {
+				// Large Deciduous Tree
+				hRadius = 5.40 * ev.anchorScale;
+				vRadius = 4.10 * ev.anchorScale;
+				crownY  = ev.anchorHeight + 9.20 * ev.anchorScale;
+			}
+
+			// Groves include satellite saplings & understory shrubs: widen crown footprint slightly
+			float groveBoost = mix(1.0, 1.32, ev.groveFactor);
+			hRadius *= groveBoost;
+			vRadius *= mix(1.0, 1.15, ev.groveFactor);
+		} else {
+			// Bush clump
+			hRadius = 1.35 * ev.anchorScale;
+			vRadius = 0.95 * ev.anchorScale;
+			crownY  = ev.anchorHeight + 0.85 * ev.anchorScale;
+		}
+
+		vec3  crownCenter = vec3(ev.anchorXZ.x, crownY, ev.anchorXZ.y);
+		float dist3D      = length(crownCenter - uCameraPosition.xyz);
+
+		float fadeIn    = smoothstep(push.innerFadeStart, push.innerFadeEnd, dist3D);
+		float fadeOut   = 1.0 - smoothstep(push.outerFadeStart, push.outerFadeEnd, dist3D);
+		float scaleFade = fadeIn * fadeOut;
+
+		if (scaleFade > 0.02) {
+			uint dstSlot = atomicAdd(sOutCount, 1u);
+			if (dstSlot < kMaxProxyClumpsPerTile) {
+				uint clumpSeed = hashUint(tileSeed + localIdx * 17u + 1000u);
+				float phase    = pcg_hash(clumpSeed ^ 0xbeef1234u) * 6.2831853;
+
+				payload.clumpPosRadius[dstSlot] = vec4(crownCenter, hRadius * scaleFade);
+				payload.clumpMeta[dstSlot]      = uvec4(
+					floatBitsToUint(vRadius * scaleFade),
+					clumpSeed & 0xFFFFu,
+					floatBitsToUint(phase),
+					matIndex
+				);
+			}
+		}
+	}
+
+	barrier();
+
+	if (localIdx == 0u) {
+		uint finalCount    = min(sOutCount, kMaxProxyClumpsPerTile);
+		payload.tileWind   = sTileWind;
+		payload.clumpCount = finalCount;
+		EmitMeshTasksEXT(finalCount, 1, 1);
+	}
+}
