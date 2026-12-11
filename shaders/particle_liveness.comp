@@ -65,7 +65,7 @@ layout(push_constant) uniform ParticleLivenessPushConstants {
 	// consumed here (that lands with the spawn-distribution rework).
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	uint  weatherBiomeIndex;
+	uint  weatherStorageIdx;
 	uint  terrainTextureDim;
 	uint  terrainNumLevels;
 } uPush;

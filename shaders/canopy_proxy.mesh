@@ -12,7 +12,7 @@ layout(push_constant) uniform CanopyProxyPushConstants {
 	uint  leafMaterialIndex;
 	uint  needleMaterialIndex;
 	uint  clipmapIndex;
-	uint  weatherBiomeIndex;
+	uint  weatherStorageIdx;
 	uint  terrainTextureDim;
 	uint  terrainNumLods;
 	float tileSize;

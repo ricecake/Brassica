@@ -16,7 +16,7 @@ layout(push_constant) uniform CloudShadowGenPushConstants {
 	vec4  sunDir;                // xyz = sun direction
 	uvec4 volumeIndices;         // x = sampled bindless index for CloudDetailVolume
 	vec4  cameraPos;             // xyz = camera position, w = shadowMapExtent (320000.0)
-	uint  weatherBiomeIndex;     // bindless index for weather map
+	uint  weatherStorageIdx;     // bindless index for weather map
 	uint  minMaxIndex;           // bindless index for TerrainMinMaxTexture
 	uint  shadowMapStorageIdx;   // bindless index for storage image array
 } push;
@@ -32,8 +32,8 @@ float sampleCloudExtinction(vec3 p_cloud) {
 	float weatherCoverage = 0.0;
 	float weatherType = 0.0;
 	float weatherMoisture = 0.0;
-	if (push.weatherBiomeIndex > 0u) {
-		vec4 weatherSample = SAMPLE_LINEAR(push.weatherBiomeIndex, weatherUV);
+	if (push.weatherStorageIdx > 0u) {
+		vec4 weatherSample = SAMPLE_LINEAR(push.weatherStorageIdx, weatherUV);
 		weatherCoverage = weatherSample.r;
 		weatherType = weatherSample.g;
 		weatherMoisture = weatherSample.b;

@@ -17,8 +17,8 @@ layout(push_constant) uniform FoliagePushConstants {
 	uvec4 gridParams; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	uint  biomeIndex;
-	uint  weatherBiomeIndex;
+	uint  terrainBiomeIndex;
+	uint  weatherStorageIdx;
 	float windTime;
 	float lodBaseRange;
 	float lodScaleFactor;
@@ -34,7 +34,7 @@ layout(push_constant) uniform FoliagePushConstants {
 	float densityMultiplier;
 	float windMultiplier;
 	float rigidityMultiplier;
-	uint  biomeTableIndex;
+	uint  foliageBiomeTableIndex;
 	float baseScale;
 	float waterLevel;
 	uint  terrainNumLevels;
@@ -66,9 +66,9 @@ taskPayloadSharedEXT GrassPatchPayload patches[32];
 shared uint s_subgroupOffsets[32];
 shared uint s_totalSurviving;
 
-vec4 fetchBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
+vec4 fetchBiomeTexel(uint foliageBiomeTableIndex, uint biomeIdx, uint texelX) {
 	return texelFetch(
-		sampler2D(uTextures2D[nonuniformEXT(biomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
+		sampler2D(uTextures2D[nonuniformEXT(foliageBiomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
 		ivec2(int(texelX), int(biomeIdx)),
 		0
 	);
@@ -187,6 +187,8 @@ void main() {
 				uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
 				uint  sampleLOD       = clamp(max(lodLevel, minValidLOD), 0u, max(params.terrainNumLevels, 1u) - 1u);
 
+				// uint terrainLod = terrainClipmapLevelFor(patchCenterWorld, textureDim, numLevels);
+				vec4 terrainBiomeSample = sampleTerrainBiome(params.terrainBiomeIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
 				vec4  terrainSample = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
 				float terrainHeight = terrainSample.r - dropOff;
 				vec3  terrainNormal = octahedralUVToDirection(terrainSample.ba);
@@ -198,7 +200,7 @@ void main() {
 
 				bool validSurface =
 					terrainHeight >= -50.0 &&
-					terrainHeight >= params.waterLevel - 0.2 &&
+					terrainHeight >= terrainBiomeSample.g - dropOff &&
 					terrainNormal.y >= 0.55;
 
 				// 3. Tight AABB occlusion check using sampled terrain height
@@ -216,7 +218,7 @@ void main() {
 							params.minMaxIndex,
 							params.gridParams.w,
 							params.terrainNumLevels,
-							params.waterLevel
+							terrainBiomeSample.g - - dropOff
 						);
 						float occlusionSlack = patchRadius * 2.0 + 10.0;
 						if (isAABBOccludedByTerrain(occCtx, tightMinB + uCameraPosition.xyz, tightMaxB + uCameraPosition.xyz, occlusionSlack)) {
@@ -228,7 +230,7 @@ void main() {
 				// 4. Biome, clump variation & constant-area LOD scaling
 				if (validSurface) {
 					vec4 weatherSample = sampleTerrainWeatherBiome(
-						params.weatherBiomeIndex,
+						params.weatherStorageIdx,
 						vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y)
 					);
 					float temp       = weatherSample.g;
@@ -238,11 +240,11 @@ void main() {
 					WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
 					uint biomeIdx    = uint(clamp(wb.biomeIndex, 0.0, 9.0));
 
-					vec4 bColorTop    = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 0u);
-					vec4 bColorBottom = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 1u);
-					vec4 bHWDF        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 2u); // height, width, density, flowerRatio
-					vec4 bRHWW        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 3u); // rigidity, heightVar, widthVar, windInfl
-					vec4 bCVE         = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 4u); // colorVariability, enabled, _, _
+					vec4 bColorTop    = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 0u);
+					vec4 bColorBottom = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 1u);
+					vec4 bHWDF        = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 2u); // height, width, density, flowerRatio
+					vec4 bRHWW        = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 3u); // rigidity, heightVar, widthVar, windInfl
+					vec4 bCVE         = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 4u); // colorVariability, enabled, _, _
 
 					if (bCVE.y >= 0.5) {
 						// Outer fade only at the outermost LOD ring boundary so fields stretch across all active LODs

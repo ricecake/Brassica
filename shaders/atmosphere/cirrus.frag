@@ -19,7 +19,7 @@ layout(push_constant) uniform CirrusPushConstants {
 	uint  transmittanceIndex;
 	uint  skyViewIndex;
 	float cirrusAlt;
-	uint  weatherBiomeIndex;
+	uint  weatherStorageIdx;
 } push;
 
 vec3 getTransmittance(float r, float mu) {
@@ -47,8 +47,8 @@ vec3 calculateCirrusColor(
 	float weatherCloudDensity = 0.5;
 	float rainfall = 0.0;
 
-	if (push.weatherBiomeIndex > 0u) {
-		vec4 weatherSample = SAMPLE_LINEAR(push.weatherBiomeIndex, weatherUV);
+	if (push.weatherStorageIdx > 0u) {
+		vec4 weatherSample = SAMPLE_LINEAR(push.weatherStorageIdx, weatherUV);
 		weatherCloudDensity = clamp(weatherSample.r, 0.0, 1.0); // r = cloud coverage
 		rainfall = clamp(weatherSample.b, 0.0, 1.0);            // b = moisture content
 	}

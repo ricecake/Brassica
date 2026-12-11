@@ -18,8 +18,8 @@ layout(push_constant) uniform DeferredPushConstants {
 	uint  clipmapIndex;
 	uint  gDepthIndex;
 	uint  minMaxIndex;
-	uint  biomeIndex;
-	uint  weatherBiomeIndex;
+	uint  terrainBiomeIndex;
+	uint  weatherStorageIdx;
 	uint  gMaterialIndex;
 	uint  skyViewIndex;
 	uint  gtaoIndex;
@@ -69,7 +69,7 @@ void main() {
 			norm,
 			material,
 			params.skyViewIndex,
-			params.weatherBiomeIndex,
+			params.weatherStorageIdx,
 			params.gtaoIndex,
 			inUV,
 			params.aoDirectInfluence,

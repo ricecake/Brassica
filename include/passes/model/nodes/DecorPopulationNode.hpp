@@ -35,7 +35,7 @@ namespace brassica {
 		std::uint32_t blockBaseSlot{0};
 		std::uint32_t instanceBufIdx{0};
 		std::uint32_t clipmapIndex{0};
-		std::uint32_t weatherBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t terrainTextureDim{2048u};
 		float         tileSize{16.0f};
 		std::uint32_t treeModelBase{0};
@@ -133,7 +133,8 @@ namespace brassica {
 			r.After<ModelInstanceScatterNode>();
 			r.Modify<ModelInstanceBuffer>();
 			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
+			r.Read<TerrainBiomeTexture>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -162,7 +163,7 @@ namespace brassica {
 
 			std::uint32_t instanceBufIdx = ctx.BufferIndex<ModelInstanceBuffer>();
 			std::uint32_t clipmapIdx = ctx.Index<TerrainClipmapTexture>();
-			std::uint32_t weatherBiomeIdx = ctx.Index<TerrainWeatherBiomeTexture>();
+			std::uint32_t weatherBiomeIdx = ctx.Index<WeatherTexture>();
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
 
 			for (std::uint32_t blockBase : freedBlockBases) {
@@ -184,7 +185,7 @@ namespace brassica {
 				push.blockBaseSlot = entry.blockBaseSlot;
 				push.instanceBufIdx = instanceBufIdx;
 				push.clipmapIndex = clipmapIdx;
-				push.weatherBiomeIndex = weatherBiomeIdx;
+				push.weatherStorageIndex = weatherBiomeIdx;
 				push.terrainTextureDim = terrainTextureDim;
 				push.tileSize = kTileSize;
 				push.treeModelBase = archetypeIndices->treeBase;

@@ -43,15 +43,16 @@ namespace brassica {
 		}; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
-		std::uint32_t biomeIndex{0};
-		float         waterLevel{0.0f};
-		std::uint32_t weatherBiomeIndex{0};
-		std::uint32_t biomeTableIndex{0};
+		std::uint32_t terrainBiomeIndex{0};
+		std::uint32_t climateBiomeIndex{0};
+		std::uint32_t effectStateIndex{0};
+		std::uint32_t weatherStorageIndex{0};
+		std::uint32_t foliageBiomeTableIndex{0};
 		float grassDensityMultiplier{1.0f};
 		float grassMaxExtent{1024.0f};
 	};
 
-	static_assert(sizeof(TerrainPushConstants) == 48, "TerrainPushConstants size must be 48 bytes");
+	static_assert(sizeof(TerrainPushConstants) == 52, "TerrainPushConstants size must be 52 bytes");
 
 	// Replaces TerrainPass: no per-node descriptor set (UpdateClipmapDescriptor and its set-1
 	// layout/pool are gone), no push-constant/descriptor mismatch between task and mesh stages --
@@ -112,7 +113,6 @@ namespace brassica {
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			push.gridParams = p.terrainGridParams;
-			push.waterLevel = p.waterLevel;
 		}
 
 		// clearColor = {0,0,0,0}, not the default opaque black: deferred.frag reads
@@ -132,7 +132,9 @@ namespace brassica {
 			r.Read<TerrainClipmapTexture>();
 			r.Read<TerrainMinMaxTexture>();
 			r.Read<TerrainBiomeTexture>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<ClimateBiomeTexture>();
+			r.Read<WeatherEffectTexture>();
+			r.Read<WeatherTexture>();
 			r.Read<FoliageBiomeTableTexture>();
 			r.ReadPrevious<ShadingRateMap>().ShadingRateTexelSize(
 				{s_shadingRateTileWidth, s_shadingRateTileHeight}
@@ -142,9 +144,12 @@ namespace brassica {
 		void Execute(graph::NodeContext& ctx) {
 			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			push.biomeIndex = ctx.Index<TerrainBiomeTexture>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
-			push.biomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
+			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
+			push.foliageBiomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
+			push.climateBiomeIndex = ctx.Index<ClimateBiomeTexture>();
+			push.effectStateIndex = ctx.Index<WeatherEffectTexture>();
+
 			if (ServiceLocator::Instance().Has<IFoliageManager>()) {
 				auto mgr = ServiceLocator::Instance().Get<IFoliageManager>();
 				auto props = mgr->GetGlobalProperties();

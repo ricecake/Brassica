@@ -9,7 +9,7 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform CloudAzimuthGuidePushConstants {
 	vec2  cellCenterXZ;        // Snapped center of camera's current CA cell
-	uint  weatherBiomeIndex;   // Sampled bindless index for TerrainWeatherBiomeTexture
+	uint  weatherStorageIdx;   // Sampled bindless index for TerrainWeatherBiomeTexture
 	uint  guideOutStorageIdx;  // Storage bindless index for CloudAzimuthGuideTexture (1024x1 rgba32ui)
 	uint  weatherDim;          // 2048 (constants::Weather::kCoverageTextureDim)
 	float minCoverage;         // Must match cloud_raymarch.comp threshold (0.01)
@@ -20,7 +20,7 @@ const float STEP_DIST = 900.0; // < 0.5 * 1840.78m CA cell pitch
 bool sampleCellOccupied(vec2 worldXZ, float worldExtent) {
 	// Matches cloud_raymarch.comp's exact wrapping weatherUV formula
 	vec2 uv = fract((worldXZ / worldExtent) + 0.5);
-	return SAMPLE_NEAREST(push.weatherBiomeIndex, uv).r > push.minCoverage;
+	return SAMPLE_NEAREST(push.weatherStorageIdx, uv).r > push.minCoverage;
 }
 
 void main() {

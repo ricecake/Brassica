@@ -350,7 +350,7 @@ TEST_CASE("Merged CloudCompositeNode (cloud + volumetric fog) executes cleanly i
 		// nothing else in this minimal graph produces them -- same category as
 		// test_rendergraph.cpp's own FoliageBiomeTableTexture import.
 		graph.Register<graph::Import<CloudShadowMap>>();
-		graph.Register<graph::Import<TerrainWeatherBiomeTexture>>();
+		graph.Register<graph::Import<WeatherTexture>>();
 		graph.Register<graph::Import<TerrainClipmapTexture>>();
 		graph.Register<graph::Import<TerrainMinMaxTexture>>();
 		graph.Register<graph::Import<CpuLightsBuffer>>();

@@ -62,5 +62,5 @@ void main() {
 	vec3 N = normalize(inNormal);
 	outNormal = vec4(N, roughness);
 		// outAlbedo = vec4(inColor.rgb*smoothstep(0, 0.05, mCell.edgeDist), inColor.a);
-	outAlbedo = vec4(inColor.rgb, inColor.a);
+	outAlbedo = vec4(inColor.rgb, 1.0);
 }

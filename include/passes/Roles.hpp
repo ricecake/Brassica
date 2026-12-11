@@ -42,21 +42,44 @@ namespace brassica {
 			r.Read<TerrainClipmapTexture>();
 			r.Read<TerrainMinMaxTexture>();
 			r.Read<TerrainBiomeTexture>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 		}
 
 		template <typename PushT>
 			requires requires(PushT& p) {
 				{ p.clipmapIndex } -> std::same_as<std::uint32_t&>;
 				{ p.minMaxIndex } -> std::same_as<std::uint32_t&>;
-				{ p.biomeIndex } -> std::same_as<std::uint32_t&>;
-				{ p.weatherBiomeIndex } -> std::same_as<std::uint32_t&>;
+				{ p.terrainBiomeIndex } -> std::same_as<std::uint32_t&>;
+				{ p.weatherStorageIndex } -> std::same_as<std::uint32_t&>;
 			}
 		static void Populate(graph::NodeContext& ctx, PushT& push) {
 			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			push.biomeIndex = ctx.Index<TerrainBiomeTexture>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
+		}
+	};
+
+	struct ClimateSamplingRole {
+		static void Setup(graph::SetupBuilder& r) {
+			r.Read<TerrainBiomeTexture>();
+			r.Modify<WeatherTexture>();
+			r.Modify<ClimateBiomeTexture>();
+			r.Modify<WeatherEffectTexture>();
+		}
+
+		template <typename PushT>
+			requires requires(PushT& p) {
+				{ p.terrainBiomeIndex } -> std::same_as<std::uint32_t&>;
+				{ p.climateBiomeIndex } -> std::same_as<std::uint32_t&>;
+				{ p.weatherStateIndex } -> std::same_as<std::uint32_t&>;
+				{ p.effectStateIndex } -> std::same_as<std::uint32_t&>;
+			}
+		static void Populate(graph::NodeContext& ctx, PushT& push) {
+			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.climateBiomeIndex = ctx.StorageIndex<ClimateBiomeTexture>();
+			push.weatherStateIndex = ctx.StorageIndex<WeatherTexture>();
+			push.effectStateIndex = ctx.StorageIndex<WeatherEffectTexture>();
 		}
 	};
 

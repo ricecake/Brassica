@@ -411,26 +411,34 @@ ContinentResult evaluateContinentAndBiomeRegions(
     vec3 grad_base_noise;
     float base_noise = dot_noise_fbm(P_noise, continentOctaves, phase+32, grad_base_noise);
     float base_noise_amp = 0.95;
-    result.continent_h = base_noise * base_noise_amp;
-    result.grad_continent_h = grad_base_noise * base_noise_amp * radius_scale;
-
-    result.interior_mask = 1.0 - fault_mask;
-    result.grad_interior_mask = -grad_fault;
-
     // Evaluate macro biome noise to separate plains from hill country
     vec3 grad_macro_noise;
     float macro_noise = dot_noise_fbm(P_noise * 0.1, macroOctaves, phase+123.0, grad_macro_noise);
 
-    // Smoothstep maps noise range [-0.2, 0.4] to multiplier [0.0, 2.5]
-    result.t_macro = clamp((macro_noise - (-0.2)) / 0.6, 0.0, 1.0);
-    float hill_multiplier = result.t_macro * result.t_macro * (3.0 - 2.0 * result.t_macro) * 2.5;
-    float d_hill_multiplier = 2.5 * 6.0 * result.t_macro * (1.0 - result.t_macro) / 0.6;
-    vec3 grad_hill_multiplier = d_hill_multiplier * grad_macro_noise * 0.1 * radius_scale;
+    result.interior_mask = 1.0 - fault_mask;
+    result.grad_interior_mask = -grad_fault;
+
 
     vec3 grad_raw_hills;
     float raw_hills = dot_noise_fbm(P_noise, hillsOctaves, phase+89, grad_raw_hills);
-    float hill_profile = pow(1.0 - abs(raw_hills), 2.0);
-    vec3 grad_hill_profile = -2.0 * (1.0 - abs(raw_hills)) * sign(raw_hills) * grad_raw_hills * radius_scale;
+
+// Inside evaluateContinentAndBiomeRegions:
+float c_raw = base_noise * base_noise_amp;
+result.continent_h      = c_raw + 0.055 * sin(c_raw * 10.0);
+result.grad_continent_h = grad_base_noise * base_noise_amp * radius_scale * (1.0 + 0.55 * cos(c_raw * 10.0));
+
+// Keep a 0.25 rolling-relief floor on plains instead of collapsing to 0.0
+result.t_macro = clamp((macro_noise - (-0.30)) / 0.70, 0.0, 1.0);
+float s_macro  = result.t_macro * result.t_macro * (3.0 - 2.0 * result.t_macro);
+float hill_multiplier   = mix(0.25, 2.5, s_macro);
+float d_hill_multiplier = (2.5 - 0.25) * 6.0 * result.t_macro * (1.0 - result.t_macro) / 0.70;
+vec3  grad_hill_multiplier = d_hill_multiplier * grad_macro_noise * 0.1 * radius_scale;
+
+// Smooth V-valleys + convex hilltops (branch-free analytical derivative)
+const float eps = 0.08;
+float s_hill       = sqrt(raw_hills * raw_hills + eps * eps);
+float hill_profile = 1.0 - (s_hill - eps);
+vec3  grad_hill_profile = -(raw_hills / s_hill) * grad_raw_hills * radius_scale;
 
     // Product rule for hills * interior * biome macro mask
     result.hill_h = hill_profile * result.interior_mask * hill_multiplier;
@@ -455,6 +463,7 @@ MountainResult evaluateMountains(
     float radius_scale,
     vec3  vel,
     mat3  J_vel,
+    float collision_intensity,
     float warp_strength,
     float phase,
     float fault_mask,
@@ -467,6 +476,10 @@ MountainResult evaluateMountains(
 ) {
     MountainResult result;
 
+    float safe_fault     = max(fault_mask, 1e-5);
+    float envelope       = (0.35 * pow(safe_fault, 0.45) + 0.65 * fault_mask) * mix(0.50, 1.35, collision_intensity);
+    vec3  grad_envelope  = (0.35 * 0.45 * pow(safe_fault, -0.55) + 0.65) * grad_fault * mix(0.50, 1.35, collision_intensity);
+
     vec3 P_warped = P_noise + vel * warp_strength;
     mat3 J_warp = mat3(radius_scale) + J_vel * warp_strength;
 
@@ -474,13 +487,18 @@ MountainResult evaluateMountains(
     float raw_ridge = dot_noise_fbm(P_warped, ridgeOctaves, phase + 42.0, grad_raw_ridge);
     vec3 grad_ridge_warped = transpose(J_warp) * grad_raw_ridge;
 
-    float exponent = 3.0;
-    float massive_ridge = pow(abs(raw_ridge), exponent);
-    vec3 grad_massive_ridge = exponent * pow(abs(raw_ridge), exponent - 1.0) * sign(raw_ridge) * grad_ridge_warped;
+    const float r_eps = 0.4;
+    float s_ridge     = sqrt(raw_ridge * raw_ridge + r_eps * r_eps);
+    float crest       = clamp(1.0 - (s_ridge - r_eps), 0.0, 1.0);
+
+    float exponent           = 1.5;
+    float massive_ridge      = pow(crest, exponent);
+    vec3  grad_massive_ridge = exponent * pow(max(crest, 1e-5), exponent - 1.0)
+                            * (-raw_ridge / s_ridge) * grad_ridge_warped;
     result.massive_ridge = massive_ridge;
 
-    result.ridge_h = massive_ridge * fault_mask;
-    result.grad_ridge = (grad_massive_ridge * fault_mask) + (massive_ridge * grad_fault);
+    result.ridge_h    = massive_ridge * envelope;
+    result.grad_ridge = (grad_massive_ridge * envelope) + (massive_ridge * grad_envelope);
 
     result.shelf = smax_quad_deriv(vec4(continent_h, grad_continent_h), vec4(hill_h, grad_hill_h), 0.25);
 
@@ -665,7 +683,7 @@ ErosionResult applyErosion(
                                 max(river_profile * river_mask,
                                     canyon_profile * canyon_mask));
 
-    float erosion_strength = mix(0.08, 0.20, clamp01(fault_mask * 0.7 + canyon_mask * 0.3)) * (1.0 - hydrology_protection);
+    float erosion_strength = mix(0.28, 0.65, clamp01(fault_mask * 0.7 + canyon_mask * 0.3)) * (1.0 - hydrology_protection);
 
     // Gully carving weight is sharper in steep mountain fault zones and canyon walls
     float erosion_gully_weight = mix(0.40, 0.70, clamp01(collision_intensity + canyon_mask * 0.5));
@@ -875,22 +893,10 @@ MicroDetailResult evaluateMicroDetail(
         float w = amp * nyquistFade;
 
         vec3 grad3D;
-        // vec2 valPhase = phasorNoise3DGrad(warpedPos * freq, 1.0, waveF, windTangent, 0.68, 0.0, grad3D);
-        // float mag = length(valPhase);
-        float mag = psrdnoise(warpedPos * freq, vec3(0.0), 0.0, grad3D);
-
-        // // Attenuate near destructive-interference nulls where phase and its gradient singularize
-        // float nullFade = smoothstep(0.05, 0.35, mag);
-        // if (nullFade > 0.0 && !any(isnan(grad3D.xz)) && !any(isinf(grad3D.xz))) {
-        //     float phasorCos = (valPhase.x / max(mag, 1e-4)) * nullFade;
-
-        //     // Soft-clamp grad3D against 1/r phase-singularity spikes while preserving 2*PI slope scale
-        //     vec2 safeGrad = grad3D.xz / (1.0 + length(grad3D.xz) / 6.2831853);
-        //     vec2 dHdxz = safeGrad * freq * w * nullFade;
-
-        //     res.height_delta += phasorCos * w;
-        //     res.slope_delta  += vec2(dHdxz.x, poleFlipped ? -dHdxz.y : dHdxz.y);
-        // }
+        float n = psrdnoise(warpedPos * freq, vec3(0.0), 0.0, grad3D);
+        vec2 dHdxz = grad3D.xz * freq * w;
+        res.height_delta += n * w;
+        res.slope_delta  += vec2(dHdxz.x, poleFlipped ? -dHdxz.y : dHdxz.y);
 
         freq *= 2.0;
         amp *= 0.5;
@@ -957,7 +963,7 @@ float evaluate_terrain_analytical(
 
     // 4. Mountains
     MountainResult mountains = evaluateMountains(
-        P_noise, radius_scale, tectonics.vel, tectonics.J_vel, warp_strength, phase,
+        P_noise, radius_scale, tectonics.vel, tectonics.J_vel, tectonics.collision_intensity , warp_strength, phase,
         tectonics.fault_mask, tectonics.grad_fault,
         continentRegion.continent_h, continentRegion.grad_continent_h,
         continentRegion.hill_h, continentRegion.grad_hill_h,

@@ -19,8 +19,8 @@ layout(push_constant) uniform GroundDebrisPushConstants {
 	float tileSize;          // world size per tile
 	float heightOffset;      // height offset above terrain
 	float time;
-	uint  biomeIndex;
-	uint  weatherBiomeIndex;
+	uint  terrainBiomeIndex;
+	uint  weatherStorageIdx;
 } push;
 
 struct DebrisTaskPayload {

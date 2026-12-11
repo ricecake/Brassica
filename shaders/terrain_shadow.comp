@@ -16,6 +16,7 @@ layout(push_constant) uniform TerrainShadowPushConstants {
 } push;
 
 void main() {
+	return;
 	uvec2 subXY = gl_GlobalInvocationID.xy;
 	uint  cascade = gl_GlobalInvocationID.z;
 

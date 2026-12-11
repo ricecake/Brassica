@@ -31,10 +31,10 @@ namespace brassica {
 
 		template <typename PushT>
 			requires requires(PushT& p) {
-				{ p.biomeTableIndex } -> std::same_as<std::uint32_t&>;
+				{ p.foliageBiomeTableIndex } -> std::same_as<std::uint32_t&>;
 			}
 		static void Populate(graph::NodeContext& ctx, PushT& push) {
-			push.biomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
+			push.foliageBiomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
 		}
 	};
 

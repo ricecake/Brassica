@@ -28,7 +28,7 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 		std::uint32_t leafMaterialIndex{0};
 		std::uint32_t needleMaterialIndex{0};
 		std::uint32_t clipmapIndex{0};
-		std::uint32_t weatherBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t terrainTextureDim{0};
 		std::uint32_t terrainNumLods{1};
 		float         tileSize{32.0f};
@@ -103,7 +103,7 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 			r.Modify<GBufferDepth>().AnyOrder();
 			r.Read<MaterialBuffer>();
 			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			r.ReadPrevious<ShadingRateMap>().ShadingRateTexelSize({s_shadingRateTileWidth, s_shadingRateTileHeight});
 		}
 
@@ -121,7 +121,7 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 			push.leafMaterialIndex = archetypeIndices->leafMaterialIndex;
 			push.needleMaterialIndex = archetypeIndices->needleMaterialIndex;
 			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 			push.terrainTextureDim = terrainTextureDim;
 			push.terrainNumLods = terrainNumLods;
 			push.tileSize = kTileSize;

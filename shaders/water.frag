@@ -23,7 +23,7 @@ layout(push_constant) uniform WaterPushConstants {
 	uint  skyViewIndex;
 	uint  cpuLightsIndex;
 	uint  gpuLightsIndex;
-	uint  biomeIndex;
+	uint  terrainBiomeIndex;
 } params;
 
 vec2 hash22(vec2 p) {
@@ -93,7 +93,7 @@ void main() {
 	}
 
 	float rayLengthThroughWater = isAboveWater ? 100.0 : distToCamWater;
-	float depthBelowWater       = isAboveWater ? 100.0 : max(0.0, params.waterLevel - uCameraPosition.y);
+	float depthBelowWater       = isAboveWater ? 100.0 : max(0.0, 0.0 - uCameraPosition.y);
 
 	if (hasTerrain && isAboveWater) {
 		rayLengthThroughWater = max(0.0, distToCamTerrain - distToCamWater);

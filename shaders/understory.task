@@ -20,8 +20,8 @@ layout(push_constant) uniform FoliagePushConstants {
 	uvec4 gridParams; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	uint  biomeIndex;
-	uint  weatherBiomeIndex;
+	uint  terrainBiomeIndex;
+	uint  weatherStorageIdx;
 	float windTime;
 	float lodBaseRange;
 	float lodScaleFactor;
@@ -37,7 +37,7 @@ layout(push_constant) uniform FoliagePushConstants {
 	float densityMultiplier;
 	float windMultiplier;
 	float rigidityMultiplier;
-	uint  biomeTableIndex;
+	uint  foliageBiomeTableIndex;
 	float baseScale;
 	float waterLevel;
 	uint  terrainNumLevels;
@@ -68,9 +68,9 @@ taskPayloadSharedEXT UnderstoryPatchPayload patches[32];
 shared uint s_subgroupOffsets[32];
 shared uint s_totalSurviving;
 
-vec4 fetchBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
+vec4 fetchBiomeTexel(uint foliageBiomeTableIndex, uint biomeIdx, uint texelX) {
 	return texelFetch(
-		sampler2D(uTextures2D[nonuniformEXT(biomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
+		sampler2D(uTextures2D[nonuniformEXT(foliageBiomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
 		ivec2(int(texelX), int(biomeIdx)),
 		0
 	);
@@ -210,7 +210,7 @@ void main() {
 
 					bool validSurface =
 						terrainHeight >= -50.0 &&
-						terrainHeight >= params.waterLevel + 0.05 &&
+						terrainHeight >= 0.0 + 0.05 &&
 						terrainNormal.y >= 0.60;
 
 					if (validSurface && distToCam > max(params.lodBaseRange * 2.0, 64.0) && (params.foliageFlags & 1u) != 0u) {
@@ -227,7 +227,7 @@ void main() {
 								params.minMaxIndex,
 								params.gridParams.w,
 								params.terrainNumLevels,
-								params.waterLevel
+								0.0
 							);
 							float occlusionSlack = patchRadius * 2.0 + 25.0;
 							if (isAABBOccludedByTerrain(occCtx, tightMinB + uCameraPosition.xyz, tightMaxB + uCameraPosition.xyz, occlusionSlack)) {
@@ -238,7 +238,7 @@ void main() {
 
 					if (validSurface) {
 						vec4 weatherSample = sampleTerrainWeatherBiome(
-							params.weatherBiomeIndex,
+							params.weatherStorageIdx,
 							vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y)
 						);
 						float temp       = weatherSample.g;
@@ -248,11 +248,11 @@ void main() {
 						WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
 						uint biomeIdx    = uint(clamp(wb.biomeIndex, 0.0, 9.0));
 
-						vec4 bColorTop    = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 0u);
-						vec4 bColorBottom = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 1u);
-						vec4 bHWDF        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 2u);
-						vec4 bRHWW        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 3u);
-						vec4 bCVE         = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 4u);
+						vec4 bColorTop    = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 0u);
+						vec4 bColorBottom = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 1u);
+						vec4 bHWDF        = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 2u);
+						vec4 bRHWW        = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 3u);
+						vec4 bCVE         = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 4u);
 
 						if (bCVE.y >= 0.5) {
 							float fade = 1.0 - smoothstep(maxUnderstoryExtent * 0.72, maxUnderstoryExtent, distToCam);
