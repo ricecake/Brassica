@@ -28,7 +28,7 @@ layout(push_constant) uniform CloudRaymarchPushConstants {
 	uint  gAlbedoIndex;
 	uint  transmittanceLUTIndex;
 	uint  skyViewIndex;
-	uint  weatherBiomeIndex;
+	uint  weatherStorageIdx;
 	uint  cloudShadowIndex;
 	uint  volumeIndex; // sampled bindless index for CloudDetailVolume
 	uint  azimuthGuideIndex;
@@ -115,7 +115,7 @@ RayHorizProj initRayHorizProj(vec3 worldRay) {
 		return proj;
 	}
 	vec2 horizDir    = worldRay.xz / proj.horizSpeed;
-	vec2 cellCenter  = snapToWeatherCellCenter(uCameraPosition.xz, uint(textureSize(uTextures2D[nonuniformEXT(push.weatherBiomeIndex)], 0).x));
+	vec2 cellCenter  = snapToWeatherCellCenter(uCameraPosition.xz, uint(textureSize(uTextures2D[nonuniformEXT(push.weatherStorageIdx)], 0).x));
 	proj.rOrigin     = dot(uCameraPosition.xz - cellCenter, horizDir);
 	proj.guideMask   = fetchAzimuthGuideMask(push.azimuthGuideIndex, horizDir);
 	proj.hasGuide    = true;
@@ -215,7 +215,7 @@ CloudMarchResult marchClouds(
 		vec3 surfaceDir = normalize(toPlanetCenter);
 
 		if (abs(t - lastWeatherT) >= kWeatherUpdateInterval) {
-			weatherSample = SAMPLE_LINEAR(push.weatherBiomeIndex, worldToWeatherUV(p_cloud.xz));
+			weatherSample = SAMPLE_LINEAR(push.weatherStorageIdx, worldToWeatherUV(p_cloud.xz));
 			weatherCoverage = weatherSample.r;
 			weatherType = weatherSample.g;
 			weatherMoisture = weatherSample.b;

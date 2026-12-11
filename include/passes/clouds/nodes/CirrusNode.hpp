@@ -38,7 +38,7 @@ namespace brassica {
 		std::uint32_t transmittanceIndex{0};
 		std::uint32_t skyViewIndex{0};
 		float         cirrusAlt{10.0f};
-		std::uint32_t weatherBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
 	};
 
 	// Renders a thin, lower atmospheric cirrus cloud layer at ~10km altitude.
@@ -89,7 +89,7 @@ namespace brassica {
 		}
 
 		// No Read<GBufferNormal/Material/Depth>() -- same lesson #2 over-claim as
-		// AtmosphereCompositeNode.hpp's identical fix. Read<TerrainWeatherBiomeTexture>()
+		// AtmosphereCompositeNode.hpp's identical fix. Read<WeatherTexture>()
 		// restored (S4): catalog-converted since batch 5, so the lesson #10 hazard that
 		// justified omitting it is gone. Before<CloudCompositeNode>() reproduces the schedule
 		// order S0 recorded (Cirrus before Cloud) for these two same-phase HdrColor writers.
@@ -101,7 +101,7 @@ namespace brassica {
 			r.Read<GBufferAlbedo>();
 			r.Read<TransmittanceLUT>();
 			r.Read<SkyViewLUT>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			r.Modify<HdrColor>();
 			r.Before<CloudCompositeNode>();
 			r.After<WaterNode>();
@@ -113,7 +113,7 @@ namespace brassica {
 			push.hdrColorIndex = ctx.Index<HdrColor>();
 			push.transmittanceIndex = ctx.Index<TransmittanceLUT>();
 			push.skyViewIndex = ctx.Index<SkyViewLUT>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 
 			std::array<GraphicsShader*, 2> stages{&vertShader, &fragShader};
 			std::array<vk::Format, 1>      colorFormats{vk::Format::eR16G16B16A16Sfloat};

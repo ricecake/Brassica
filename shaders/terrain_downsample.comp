@@ -53,7 +53,7 @@ layout(push_constant) uniform Constants {
 // site in this codebase (bindless.glsl/terrain.glsl) -- not re-fetched from a cached handle.
 vec2 fetchMip0MinMax(ivec2 pix, uint slice) {
 	return texelFetch(
-		sampler2DArray(uTextureArrays[nonuniformEXT(cb.srcIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
+		sampler2DArray(uTextureArrays[(cb.srcIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
 		ivec3(pix, int(slice)),
 		0
 	).rg;
@@ -76,15 +76,15 @@ vec4 SpdLoadSourceImage(ivec2 pix, uint slice) {
 // 2. Fetch mip 6 -- the coherent handoff: the single surviving workgroup reads back every
 // workgroup's mip-6 write (SpdStore below) to seed the coarse tail (mips 7-10).
 vec4 SpdLoad(ivec2 pix, uint slice) {
-	return imageLoad(uImageArraysRG32FCoherent[nonuniformEXT(cb.mipIndices[5])], ivec3(pix, slice));
+	return imageLoad(uImageArraysRG32FCoherent[(cb.mipIndices[5])], ivec3(pix, slice));
 }
 
 // 3. Store an output mip. index is SPD's own 0-based numbering (0..9 here == our mip 1..10).
 void SpdStore(ivec2 pix, vec4 outValue, uint index, uint slice) {
 	if (index == 5) {
-		imageStore(uImageArraysRG32FCoherent[nonuniformEXT(cb.mipIndices[5])], ivec3(pix, slice), outValue);
+		imageStore(uImageArraysRG32FCoherent[(cb.mipIndices[5])], ivec3(pix, slice), outValue);
 	} else {
-		imageStore(uImageArraysGenericWrite[nonuniformEXT(cb.mipIndices[index])], ivec3(pix, slice), outValue);
+		imageStore(uImageArraysGenericWrite[(cb.mipIndices[index])], ivec3(pix, slice), outValue);
 	}
 }
 

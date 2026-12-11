@@ -13,10 +13,11 @@ layout(push_constant) uniform TerrainPushConstants {
 	uvec4 gridParams; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	uint  biomeIndex;
-	float waterLevel;
-	uint  weatherBiomeIndex;
-	uint  biomeTableIndex;
+	uint terrainBiomeIndex;
+	uint climateBiomeIndex;
+	uint effectStateIndex;
+	uint weatherStorageIndex;
+	uint  foliageBiomeTableIndex;
 	float grassDensityMultiplier;
 	float grassMaxExtent;
 } params;
@@ -28,11 +29,13 @@ layout(location = 1) out vec4 outNormalAndTree[];      // xyz = normal, w = floa
 layout(location = 2) out vec4 outAlbedo[];
 layout(location = 3) out vec4 outMaterial[];           // x = metallic, y = roughness, z = glint, w = substrate
 layout(location = 4) out vec4 outMaterialWeights[];    // x = grass, y = rock, z = sand, w = snow
-layout(location = 5) out vec4 outWeather[];            // x = cloudCoverage, y = temp, z = moisture, w = severity
+layout(location = 5) out vec4 outWeather[];                // x = cloudCoverage, y = precipRate, z = airMoisture, w = aerosol
 layout(location = 6) out vec4 outShoreWeights[];       // x = shoreSand, y = shoreMud, z = shoreRock, w = shoreBand
 layout(location = 7) out vec4 outGrassTopAndDensity[]; // rgb = topCol, a = effectiveDensity
 layout(location = 8) out vec4 outGrassBotAndVar[];     // rgb = botCol, a = colorVariability
-layout(location = 9) out vec2 outPrevailingWind[];     // xy = prevailingWindXZ
+layout(location = 9) out vec3 outPrevailingWindAndRidge[];
+layout(location = 10) out vec4 outClimateEffects[];         // x = fireIntensity, y = burnScar, z = stormFront, w = lightningPropensity
+
 
 void main() {
 	SetMeshOutputsEXT(141, 240);
@@ -118,27 +121,34 @@ void main() {
 
 	vec3  absWorldPos     = uCameraPosition.xyz + relWorldPos;
 	float geoBiome        = 0.5;
-	float localWaterLevel = params.waterLevel - dropOff;
+	float localWaterLevel = 0.0 - dropOff;
 	float ridgeMap        = 0.0;
 	float substrate       = 0.0;
 
-	if (params.biomeIndex > 0u) {
-		vec4 biomeSample = sampleTerrainBiome(params.biomeIndex, morphedWorldXZ, morphLOD, params.gridParams.w);
+	if (params.terrainBiomeIndex > 0u) {
+		vec4 biomeSample = sampleTerrainBiome(params.terrainBiomeIndex, morphedWorldXZ, morphLOD, params.gridParams.w);
 		geoBiome        = biomeSample.r;
 		localWaterLevel = biomeSample.g - dropOff;
 		ridgeMap        = biomeSample.b;
 		substrate       = biomeSample.a;
 	}
 
+	ClimateState climate = sampleClimateState(
+		params.weatherStorageIndex,
+		params.climateBiomeIndex,
+		params.effectStateIndex,
+		absWorldPos.xz
+	);
+
 	TerrainBaseSurface surf = evaluateTerrainBaseSurface(
 		absWorldPos,
-		height,
+		height-dropOff,
 		normal,
 		geoBiome,
 		localWaterLevel,
-		params.waterLevel,
+		0.0-dropOff,
 		ridgeMap,
-		params.weatherBiomeIndex
+		climate
 	);
 
 	// Hoist foliage biome table lookups to vertex stage for smooth cross-biome interpolation
@@ -146,11 +156,11 @@ void main() {
 	vec3  grassBotCol = vec3(0.0);
 	float grassDens   = 0.0;
 	float grassVar    = 0.0;
-	if (params.biomeTableIndex > 0u && params.grassDensityMultiplier > 0.001) {
-		vec4 bColorTop    = fetchFoliageBiomeTexel(params.biomeTableIndex, surf.biomeIdx, 0u);
-		vec4 bColorBottom = fetchFoliageBiomeTexel(params.biomeTableIndex, surf.biomeIdx, 1u);
-		vec4 bHWDF        = fetchFoliageBiomeTexel(params.biomeTableIndex, surf.biomeIdx, 2u);
-		vec4 bCVE         = fetchFoliageBiomeTexel(params.biomeTableIndex, surf.biomeIdx, 4u);
+	if (params.foliageBiomeTableIndex > 0u && params.grassDensityMultiplier > 0.001) {
+		vec4 bColorTop    = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 0u);
+		vec4 bColorBottom = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 1u);
+		vec4 bHWDF        = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 2u);
+		vec4 bCVE         = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 4u);
 
 		if (bCVE.y >= 0.5) {
 			grassTopCol = bColorTop.rgb;
@@ -163,6 +173,9 @@ void main() {
 	float lat   = clamp(absWorldPos.z / (FAKE_PLANET_RADIUS * 1.5707963), -1.0, 1.0);
 	vec2  pWind = getPrevailingWind(lat);
 
+	vec4 packedWeather = vec4(climate.cloudCoverage, climate.precipRate, climate.airMoisture, climate.aerosol);
+	vec4 packedEffects = vec4(climate.fireIntensity, climate.burnScar, climate.stormFront, climate.lightningPropensity);
+
 	outPosAndWater[vertexIndex]        = vec4(relWorldPos, localWaterLevel);
 	outNormalAndTree[vertexIndex]      = vec4(normal, float(surf.treeType));
 	outAlbedo[vertexIndex]             = vec4(surf.albedo, 1.0);
@@ -172,7 +185,9 @@ void main() {
 	outShoreWeights[vertexIndex]       = surf.shoreWeights;
 	outGrassTopAndDensity[vertexIndex] = vec4(grassTopCol, grassDens);
 	outGrassBotAndVar[vertexIndex]     = vec4(grassBotCol, grassVar);
-	outPrevailingWind[vertexIndex]     = pWind;
+	outPrevailingWindAndRidge[vertexIndex] = vec3(pWind, ridgeMap);
+	outWeather[vertexIndex]        = packedWeather;
+	outClimateEffects[vertexIndex] = packedEffects;
 
 	// Boundary skirt vertices
 	bool isBoundarySample = (lx % 2 == 0) && (ly % 2 == 0) && (lx == 0 || lx == 10 || ly == 0 || ly == 10);
@@ -197,7 +212,9 @@ void main() {
 		outShoreWeights[skirtIdx]       = surf.shoreWeights;
 		outGrassTopAndDensity[skirtIdx] = vec4(grassTopCol, grassDens);
 		outGrassBotAndVar[skirtIdx]     = vec4(grassBotCol, grassVar);
-		outPrevailingWind[skirtIdx]     = pWind;
+		outPrevailingWindAndRidge[skirtIdx] = vec3(pWind, ridgeMap);
+		outWeather[skirtIdx]        = packedWeather;
+		outClimateEffects[skirtIdx] = packedEffects;
 	}
 
 	if (lx < 10 && ly < 10) {

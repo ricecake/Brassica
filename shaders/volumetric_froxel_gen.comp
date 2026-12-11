@@ -235,7 +235,7 @@ float evalFogSelfShadowTransmittance(
 	vec3               worldPos,
 	vec3               sDir,
 	WeatherFogState    localFog,
-	uint               weatherBiomeIndex,
+	uint               weatherStorageIdx,
 	float              worldExtent,
 	FogWaveProjections proj,
 	float              dist,
@@ -255,10 +255,10 @@ float evalFogSelfShadowTransmittance(
 	float sTap = min(2.0 * sEff, 50000.0);
 
 	float upSunSigmaBase = localFog.sigmaBase;
-	if (isValidBindlessIndex(weatherBiomeIndex)) {
+	if (isValidBindlessIndex(weatherStorageIdx)) {
 		vec3 upSunPos   = worldPos + sDir * sTap;
 		vec2 upSunUV    = worldToWeatherUV(upSunPos.xz);
-		outUpSunWeather = SAMPLE_LINEAR(weatherBiomeIndex, upSunUV);
+		outUpSunWeather = SAMPLE_LINEAR(weatherStorageIdx, upSunUV);
 		upSunSigmaBase  = evalWeatherFogState(outUpSunWeather, upSunPos.y).sigmaBase;
 	}
 

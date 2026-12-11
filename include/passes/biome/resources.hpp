@@ -35,11 +35,15 @@ namespace brassica {
 	// kBiomeTextureDim shape -- which silently reprovisioned/retired the resource every frame
 	// and left its bindless descriptor racing between the two shapes, confirmed via
 	// GPU-assisted validation as "descriptor index never updated").
-	struct TerrainBiomeMainTexture: WeatherBiomeImage2D<TerrainBiomeMainTexture> {
+	struct ClimateBiomeTexture: WeatherBiomeImage2D<ClimateBiomeTexture> {
 		static constexpr std::uint32_t kDim = constants::Weather::kBiomeTextureDim;
 	};
 
-	struct TerrainWeatherBiomeTexture: WeatherBiomeImage2D<TerrainWeatherBiomeTexture> {
+	struct WeatherTexture: WeatherBiomeImage2D<WeatherTexture> {
+		static constexpr std::uint32_t kDim = constants::Weather::kCoverageTextureDim;
+	};
+
+	struct WeatherEffectTexture: WeatherBiomeImage2D<WeatherEffectTexture> {
 		static constexpr std::uint32_t kDim = constants::Weather::kCoverageTextureDim;
 	};
 
