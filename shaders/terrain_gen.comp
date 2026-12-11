@@ -91,12 +91,12 @@ void main() {
 
 		ivec3 storeCoord = ivec3(globalId.xy, lod);
 
-		imageStore(uImageArraysRGBA32F[nonuniformEXT(push.clipmapStorageIdx)], storeCoord, vec4(h, variance, octNormal.x, octNormal.y));
+		imageStore(uImageArraysRGBA32F[push.clipmapStorageIdx], storeCoord, vec4(h, variance, octNormal.x, octNormal.y));
 		// RG32F, written through the formatless write-only alias (bindless.glsl) since this
 		// resource's real format isn't RGBA32F -- min == max == h at mip 0, the mip chain's base
 		// level; TerrainMinMaxDownsampleNode builds the real min/max reduction into mips 1+ from
 		// this.
-		imageStore(uImageArraysGenericWrite[nonuniformEXT(push.minMaxStorageIdx)], storeCoord, vec4(h, h, 0.0, 0.0));
-		imageStore(uImageArraysRGBA32F[nonuniformEXT(push.biomeStorageIdx)], storeCoord, vec4(clamp(biome, 0.0, 1.0), waterLevel, ridgeMap, substrate));
+		imageStore(uImageArraysGenericWrite[push.minMaxStorageIdx], storeCoord, vec4(h, h, 0.0, 0.0));
+		imageStore(uImageArraysRGBA32F[push.biomeStorageIdx], storeCoord, vec4(clamp(biome, 0.0, 1.0), waterLevel, ridgeMap, substrate));
 	}
 }

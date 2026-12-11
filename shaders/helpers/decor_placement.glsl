@@ -81,7 +81,7 @@ DecorClumpEval EvaluateDecorClump(
 	uint  tileSeed,
 	uint  clumpIndex,
 	uint  clipmapIndex,
-	uint  weatherBiomeIndex,
+	uint  weatherStorageIdx,
 	uint  terrainTextureDim,
 	uint  terrainNumLods,
 	float treeRatio,
@@ -120,9 +120,9 @@ DecorClumpEval EvaluateDecorClump(
 	float temp     = 0.5;
 	float moisture = 0.5;
 	float severity = 0.0;
-	if (weatherBiomeIndex > 0u && weatherBiomeIndex != 0xFFFFFFFFu) {
+	if (weatherStorageIdx > 0u && weatherStorageIdx != 0xFFFFFFFFu) {
 		vec4 weatherSample = sampleTerrainWeatherBiome(
-			weatherBiomeIndex, vec3(outEval.anchorXZ.x, outEval.anchorHeight, outEval.anchorXZ.y)
+			weatherStorageIdx, vec3(outEval.anchorXZ.x, outEval.anchorHeight, outEval.anchorXZ.y)
 		);
 		temp     = weatherSample.g;
 		moisture = weatherSample.b;

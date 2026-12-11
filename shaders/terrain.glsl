@@ -6,6 +6,7 @@
 #include "helpers/octahedral.glsl"
 #include "helpers/whittaker.glsl"
 #include "terrain_dirty.glsl"
+#include "helpers/climate_sample.glsl"
 
 // Toroidal UV mapping helper for terrain clipmap textures
 vec2 sampleToroidalUV(vec2 worldXZ, uint level, uint textureDim) {
@@ -46,13 +47,13 @@ vec2 sampleTerrainMinMax(
 
 // Sample terrain biome map (r = biome, g = water level, b = erosion ridge map, a = substrate map)
 vec4 sampleTerrainBiome(
-	uint  biomeIndex,
+	uint  terrainBiomeIndex,
 	vec2  worldXZ,
 	uint  level,
 	uint  textureDim
 ) {
 	vec2 uv = sampleToroidalUV(worldXZ, level, textureDim);
-	return SAMPLE_ARRAY_WRAP(biomeIndex, vec3(uv, float(level)));
+	return SAMPLE_ARRAY_WRAP(terrainBiomeIndex, vec3(uv, float(level)));
 }
 
 // Sample planar weather and Whittaker biome texture
@@ -779,9 +780,9 @@ vec3 getGeologicalRockColor(float geoBiome) {
 }
 
 // Fetch a texel from the 2D foliage/grass biome lookup table
-vec4 fetchFoliageBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
+vec4 fetchFoliageBiomeTexel(uint foliageBiomeTableIndex, uint biomeIdx, uint texelX) {
 	return texelFetch(
-		sampler2D(uTextures2D[nonuniformEXT(biomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
+		sampler2D(uTextures2D[nonuniformEXT(foliageBiomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
 		ivec2(int(texelX), int(biomeIdx)),
 		0
 	);
@@ -801,34 +802,39 @@ struct TerrainBaseSurface {
 
 // Unified macro terrain, geological, erosion, shoreline, and Whittaker weather styling
 TerrainBaseSurface evaluateTerrainBaseSurface(
-	vec3  absWorldPos,
-	float height,
-	vec3  normal,
-	float geoBiome,
-	float localWaterLevel,
-	float seaLevel,
-	float ridgeMap,
-	uint  weatherBiomeIndex
+	vec3         absWorldPos,
+	float        height,
+	vec3         normal,
+	float        geoBiome,
+	float        localWaterLevel,
+	float        seaLevel,
+	float        ridgeMap,
+	ClimateState climate
 ) {
 	TerrainBaseSurface s;
 	s.metallic  = 0.0;
 	s.roughness = 0.75;
 	s.glint     = 0.0;
 	s.weather   = vec4(0.0, 0.5, 0.5, 0.0);
-	s.biomeIdx  = 2u; // Temperate grassland fallback when weather texture is unbound
+	s.biomeIdx  = 2u; // Temperate grassland fallback when climate textures are unbound
 	s.treeType  = 1u;
 
-	WhittakerBiome wb;
-	if (weatherBiomeIndex > 0u) {
-		s.weather = sampleTerrainWeatherBiome(weatherBiomeIndex, absWorldPos);
-		float temp       = s.weather.y;
-		float moisture   = s.weather.z;
-		float severity   = s.weather.w;
-		float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
+	float moisture  = 0.5;
+	float livingVeg = 0.75;
 
-		wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
-		s.biomeIdx = uint(clamp(wb.biomeIndex, 0.0, 9.0));
-		s.treeType = getWhittakerTreeType(s.biomeIdx, temp, moisture);
+	WhittakerBiome wb;
+	if (climate.hasClimate) {
+		float tempNorm   = clamp((climate.tempC + 20.0) / 55.0, 0.0, 1.0);
+		float severity   = clamp(max(climate.stormFront, climate.lightningPropensity), 0.0, 1.0);
+		float precipType = (tempNorm < 0.25) ? 1.0 : ((tempNorm < 0.35) ? 0.5 : 0.0);
+
+		moisture  = climate.airMoisture;
+		livingVeg = climate.livingVeg;
+		s.weather = vec4(climate.cloudCoverage, tempNorm, moisture, severity);
+
+		wb = evaluateWhittakerBiome(tempNorm, moisture, severity, precipType);
+		s.biomeIdx = uint(clamp(climate.biomeIndex, 0.0, 9.0));
+		s.treeType = getWhittakerTreeType(s.biomeIdx, tempNorm, moisture);
 	} else {
 		wb.biomeIndex = float(s.biomeIdx);
 		wb.roughness  = 0.75;
@@ -837,10 +843,12 @@ TerrainBaseSurface evaluateTerrainBaseSurface(
 		wb.color = evalCosinePalette(wb.palA, wb.palB, wb.palC, wb.palD, 0.60);
 	}
 
-	// Unlit biome-driven base albedo (no baked hillshade in G-buffer albedo)
-	float palT = clamp(0.55 + 0.15 * (s.weather.z - 0.5) + 0.10 * (normal.y - 0.7), 0.0, 1.0);
-	vec3 baseColor = evalCosinePalette(wb.palA, wb.palB, wb.palC, wb.palD, palT);
-	s.roughness = wb.roughness;
+	// Unlit biome-driven base albedo, shifted toward exposed soil when livingVeg is low
+	float palT = clamp(0.55 + 0.15 * (moisture - 0.5) + 0.10 * (normal.y - 0.7), 0.0, 1.0);
+	vec3 lushColor = evalCosinePalette(wb.palA, wb.palB, wb.palC, wb.palD, palT);
+	vec3 drySoil   = mix(vec3(0.24, 0.20, 0.14), lushColor * 0.65, 0.35);
+	vec3 baseColor = mix(drySoil, lushColor, smoothstep(0.10, 0.80, livingVeg));
+	s.roughness = mix(0.86, wb.roughness, smoothstep(0.10, 0.80, livingVeg));
 
 	// Geological rock & erosion ridge/crease tinting
 	vec3 regionalRockColor = getGeologicalRockColor(geoBiome);
@@ -879,12 +887,12 @@ TerrainBaseSurface evaluateTerrainBaseSurface(
 			shoreSand = shoreBand * (1.0 - rockyCoast);
 		} else {
 			float steepBank     = 1.0 - smoothstep(0.60, 0.82, normal.y);
-			float vegetatedBank = smoothstep(0.55, 0.85, s.weather.z) * (1.0 - steepBank) * 0.5;
+			float vegetatedBank = smoothstep(0.55, 0.85, moisture) * smoothstep(0.30, 0.75, livingVeg) * (1.0 - steepBank) * 0.5;
 			float exposedBank   = shoreBand * (1.0 - vegetatedBank * 0.85);
 
 			float rockShare = clamp(steepBank * 0.90 + rockWeight * 0.65, 0.0, 1.0);
 			float remShare  = 1.0 - rockShare;
-			float mudBias   = smoothstep(0.22, 0.62, s.weather.z) * 0.65;
+			float mudBias   = smoothstep(0.22, 0.62, moisture) * 0.65;
 
 			shoreRock = exposedBank * rockShare;
 			shoreMud  = exposedBank * remShare * mudBias;
@@ -923,16 +931,24 @@ TerrainBaseSurface evaluateTerrainBaseSurface(
 		s.roughness = mix(s.roughness, 0.50, smoothstep(0.0, 5.0, depth));
 	}
 
+	// Physical snowpack from climate_ca.comp (gated above water & shed on steep cliffs/ridges)
+	float rawSnow    = climate.hasClimate ? climate.snowCover : wb.snowCover;
 	float snowWeight = 0.0;
-	if (wb.snowCover > 0.01) {
-		snowWeight  = wb.snowCover * smoothstep(0.2, 0.6, normal.y);
+	if (rawSnow > 0.01 && height >= localWaterLevel - 0.05) {
+		float ridgeBlowOff = 1.0 - smoothstep(0.50, 0.95, ridgeMap) * 0.45;
+		snowWeight  = clamp(rawSnow * smoothstep(0.2, 0.6, normal.y) * ridgeBlowOff, 0.0, 1.0);
 		baseColor   = mix(baseColor, vec3(0.92, 0.95, 0.98), snowWeight);
 		s.roughness = mix(s.roughness, 0.30, snowWeight);
 	}
 
-	float bareShore   = clamp(shoreSand + shoreMud + shoreRock, 0.0, 1.0);
-	float grassWeight = clamp(1.0 - max(rockWeight, max(sandWeight, snowWeight)), 0.0, 1.0) * (1.0 - bareShore * 0.92);
-	rockWeight        = max(rockWeight, shoreRock);
+	float bareShore    = clamp(shoreSand + shoreMud + shoreRock, 0.0, 1.0);
+	float vegCover     = smoothstep(0.10, 0.65, livingVeg);
+	float burnSuppress = smoothstep(0.15, 0.65, max(climate.burnScar, climate.fireIntensity));
+	float grassWeight  = clamp(1.0 - max(rockWeight, max(sandWeight, snowWeight)), 0.0, 1.0)
+	                   * (1.0 - bareShore * 0.92)
+	                   * vegCover
+	                   * (1.0 - burnSuppress);
+	rockWeight         = max(rockWeight, shoreRock);
 
 	s.albedo       = baseColor;
 	s.matWeights   = vec4(grassWeight, rockWeight, sandWeight, snowWeight);

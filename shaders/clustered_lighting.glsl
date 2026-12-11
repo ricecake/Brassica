@@ -111,7 +111,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 	vec3  normal,
 	Material material,
 	uint  skyViewIndex,
-	uint  weatherBiomeIndex,
+	uint  weatherStorageIdx,
 	uint  gtaoIndex,
 	vec2  uv,
 	float aoDirectInfluence,
@@ -274,10 +274,10 @@ LightingResult evaluateClusteredLightContributionPBR(
 
 	// 3. Cloud coverage & Weather modulation
 	vec3 biomeColor = vec3(0.2, 0.35, 0.15);
-	if (weatherBiomeIndex > 0u) {
+	if (weatherStorageIdx > 0u) {
 		vec3 planetDir = normalize(frag_pos - vec3(0.0, -FAKE_PLANET_RADIUS, 0.0));
 		vec2 octUV = directionToOctahedralUV(planetDir);
-		vec4 weather = SAMPLE_LINEAR(weatherBiomeIndex, octUV);
+		vec4 weather = SAMPLE_LINEAR(weatherStorageIdx, octUV);
 
 		float cloudCoverage = clamp(weather.r, 0.0, 1.0);
 		float cloudAttenuation = mix(1.0, 0.35, cloudCoverage);
@@ -321,7 +321,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 	vec3  normal,
 	Material material,
 	uint  skyViewIndex,
-	uint  weatherBiomeIndex,
+	uint  weatherStorageIdx,
 	uint  gtaoIndex,
 	vec2  uv,
 	float aoDirectInfluence,
@@ -331,7 +331,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 	uint  gpuLightsIndex
 ) {
 	return evaluateClusteredLightContributionPBR(
-		frag_pos, normal, material, skyViewIndex, weatherBiomeIndex, gtaoIndex, uv,
+		frag_pos, normal, material, skyViewIndex, weatherStorageIdx, gtaoIndex, uv,
 		aoDirectInfluence, minMaxIndex, gridParams, cpuLightsIndex, gpuLightsIndex,
 		0u, 0u, 0u
 	);

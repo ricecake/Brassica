@@ -46,7 +46,7 @@ namespace {
 			r.Domain(graph::ExecutionDomain::Host);
 			r.Create<TerrainMinMaxTexture>();
 			r.Create<TerrainClipmapTexture>();
-			r.Create<TerrainWeatherBiomeTexture>();
+			r.Create<WeatherTexture>();
 		}
 
 		void Execute(graph::NodeContext&) {}
@@ -318,7 +318,7 @@ TEST_CASE("ParticleResetNode refreshes the particle descriptor set before any di
 		graph::Graph g;
 		// ParticleBehaviorNode/ParticleLivenessNode read these real production terrain keys, but
 		// nothing else in this minimal graph produces them.
-		g.Register<graph::Import<TerrainClipmapTexture, TerrainMinMaxTexture, TerrainWeatherBiomeTexture>>();
+		g.Register<graph::Import<TerrainClipmapTexture, TerrainMinMaxTexture, WeatherTexture>>();
 		g.RegisterRef(seedParticleNode);
 		g.RegisterRef(typeBufferNode);
 		g.RegisterRef(resetNode);
@@ -790,7 +790,7 @@ TEST_CASE("Particle liveness bucket assignment swaps with which side of water th
 			graph::Graph g;
 			// ParticleLivenessNode reads these real production terrain keys, but nothing else
 			// in this minimal graph produces them.
-			g.Register<graph::Import<TerrainClipmapTexture, TerrainMinMaxTexture, TerrainWeatherBiomeTexture>>();
+			g.Register<graph::Import<TerrainClipmapTexture, TerrainMinMaxTexture, WeatherTexture>>();
 			g.RegisterRef(seedNode);
 			g.RegisterRef(typeBufferNode);
 			g.RegisterRef(resetNode);

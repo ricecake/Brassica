@@ -27,7 +27,7 @@ namespace brassica {
 		alignas(16) glm::vec4 sunDir{0.0f, 1.0f, 0.0f, 0.0f};
 		alignas(16) glm::uvec4 volumeIndices{0};
 		alignas(16) glm::vec4 cameraPos{0.0f};
-		std::uint32_t weatherBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t minMaxIndex{0};
 		std::uint32_t shadowMapStorageIdx{0};
 	};
@@ -65,7 +65,7 @@ namespace brassica {
 			cameraPos = p.cameraPosition;
 		}
 
-		// S4: no kPhase -- Read<TerrainWeatherBiomeTexture>() restored (catalog-converted since
+		// S4: no kPhase -- Read<WeatherTexture>() restored (catalog-converted since
 		// batch 5) orders it after TerrainBiomeNode's sole Modify, and Read<CloudDetailVolume>()
 		// orders it after CloudVolumeGenNode's sole Create, both via ordinary resource edges, so
 		// the SubPhase::LightPreparation placement was redundant.
@@ -73,13 +73,13 @@ namespace brassica {
 			r.Domain(graph::ExecutionDomain::Compute);
 			r.Create<CloudShadowMap>();
 			r.Read<CloudDetailVolume>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			r.Read<TerrainMinMaxTexture>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
 			push.volumeIndices.x = ctx.Index<CloudDetailVolume>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
 			push.shadowMapStorageIdx = ctx.StorageIndex<CloudShadowMap>();
 			push.cameraPos = glm::vec4(cameraPos, 320000.0f);

@@ -15,7 +15,7 @@ layout(push_constant) uniform SkyPushConstants {
 	float worldScale;
 	uint  skyViewIndex;
 	uint  transmittanceIndex;
-	uint  weatherBiomeIndex;
+	uint  weatherStorageIdx;
 } push;
 
 const float solar_flare_speed = 0.25;
@@ -82,8 +82,8 @@ void main() {
 
 	// 2. Sun Disc with Humidity-Driven Aureole
 	float localHumidity = 0.0;
-	if (isValidAtmosphereTexture(push.weatherBiomeIndex)) {
-		localHumidity = SAMPLE_LINEAR(push.weatherBiomeIndex, worldToWeatherUV(uCameraPosition.xz)).b;
+	if (isValidAtmosphereTexture(push.weatherStorageIdx)) {
+		localHumidity = SAMPLE_LINEAR(push.weatherStorageIdx, worldToWeatherUV(uCameraPosition.xz)).b;
 	}
 
 	vec3 sunUp = vec3(0, 1, 0);

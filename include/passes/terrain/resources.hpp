@@ -41,7 +41,7 @@ namespace brassica {
 	};
 
 	// The terrain's own per-LOD biome index map, Created<> by TerrainGenNode -- distinct from
-	// TerrainBiomeMainTexture (passes/biome/resources.hpp), which TerrainBiomeNode owns and
+	// ClimateBiomeTexture (passes/biome/resources.hpp), which TerrainBiomeNode owns and
 	// writes in a completely different (single-layer, ping-ponged) shape.
 	struct TerrainBiomeTexture: TerrainLODImage2D<TerrainBiomeTexture>, TerrainClipmapShape {};
 

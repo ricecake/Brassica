@@ -21,7 +21,7 @@ layout(push_constant) uniform WaterPushConstants {
 	uint  skyViewIndex;
 	uint  cpuLightsIndex;
 	uint  gpuLightsIndex;
-	uint  biomeIndex;
+	uint  terrainBiomeIndex;
 } params;
 
 struct WaterTaskPayload {
@@ -46,16 +46,16 @@ layout(location = 2) out float outWaveCrest[];
 // loopPhase:      normalized [0, 1) loop timer; integer cycle counts guarantee seamless time looping
 
 float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
-	if (params.biomeIndex == 0u || params.biomeIndex == 0xFFFFFFFFu) {
-		return params.waterLevel;
+	if (params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) {
+		return 0.0;
 	}
 	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
-	return sampleTerrainBiome(params.biomeIndex, worldXZ, sampleLOD, params.gridParams.w).g;
+	return sampleTerrainBiome(params.terrainBiomeIndex, worldXZ, sampleLOD, params.gridParams.w).g;
 }
 
 float getTerrainBedHeight(vec2 worldXZ, uint lodLevel) {
 	if (params.minMaxIndex == 0u || params.minMaxIndex == 0xFFFFFFFFu) {
-		return params.waterLevel - 50.0;
+		return 0.0 - 50.0;
 	}
 	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
 	return sampleTerrainMinMax(params.minMaxIndex, worldXZ, sampleLOD, params.gridParams.w).x;

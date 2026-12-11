@@ -14,20 +14,22 @@ layout(location = 1) in vec4 inNormalAndTree;
 layout(location = 2) in vec4 inAlbedo;
 layout(location = 3) in vec4 inMaterial;
 layout(location = 4) in vec4 inMaterialWeights; // x=grass, y=rock, z=sand, w=snow
-layout(location = 5) in vec4 inWeather;         // x=cloudCoverage, y=temp, z=moisture, w=severity
+layout(location = 5)  in vec4 inWeather;         // x=cloudCoverage, y=precipRate, z=airMoisture, w=aerosol
 layout(location = 6) in vec4 inShoreWeights;    // x=shoreSand, y=shoreMud, z=shoreRock, w=shoreBand
-layout(location = 7) in vec4 inGrassTopAndDensity;
-layout(location = 8) in vec4 inGrassBotAndVar;
-layout(location = 9) in vec2 inPrevailingWind;
+layout(location = 7)  in vec4 inGrassTopAndDensity;
+layout(location = 8)  in vec4 inGrassBotAndVar;
+layout(location = 9)  in vec3 inPrevailingWindAndRidge;
+layout(location = 10) in vec4 inClimateEffects;  // x=fireIntensity, y=burnScar, z=stormFront, w=lightningPropensity
 
 layout(push_constant) uniform TerrainPushConstants {
-	uvec4 gridParams;
+	uvec4 gridParams; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	uint  biomeIndex;
-	float waterLevel;
-	uint  weatherBiomeIndex;
-	uint  biomeTableIndex;
+	uint terrainBiomeIndex;
+	uint climateBiomeIndex;
+	uint effectStateIndex;
+	uint weatherStorageIndex;
+	uint  foliageBiomeTableIndex;
 	float grassDensityMultiplier;
 	float grassMaxExtent;
 } params;
@@ -538,7 +540,7 @@ void applyDistantGrassCover(
 	float edgeJitter = macroVal * 0.55 + mediumVal * 0.45;
 	float slopeMask  = smoothstep(0.48, 0.64, macroNormal.y + edgeJitter * 0.04);
 	float waterMask  = smoothstep(waterLevel - 0.15, waterLevel + 0.45, worldPos.y + edgeJitter * 0.15);
-	float heightMask = smoothstep(-55.0, -45.0, worldPos.y);
+	float heightMask = 1.0;//smoothstep(-55.0, -45.0, worldPos.y);
 	float envMask    = slopeMask * waterMask * heightMask * (1.0 - grassCoverCutout) * (1.0 - shoreSuppress);
 	if (envMask <= 0.001) {
 		return;
@@ -602,16 +604,23 @@ void main() {
 	float snowW  = inMaterialWeights.w;
 
 	float cloudCoverage = inWeather.x;
-	float temp          = inWeather.y;
-	float moisture      = inWeather.z;
-	float severity      = inWeather.w;
-	bool  hasWeather    = (params.weatherBiomeIndex > 0u);
+	float precipRate    = inWeather.y;
+	float moisture      = inWeather.z; // airMoisture drives moss, arid pebble masks & distant canopy
+	float aerosol       = inWeather.w;
+
+	float fireIntensity = inClimateEffects.x;
+	float burnScar      = inClimateEffects.y;
+	float stormFront    = inClimateEffects.z;
+	bool  hasWeather    = (params.weatherStorageIndex > 0u || params.climateBiomeIndex > 0u);
 
 	float shoreSandWeight = inShoreWeights.x;
 	float shoreMudWeight  = inShoreWeights.y;
 	float shoreRockWeight = inShoreWeights.z;
 	float shoreBand       = inShoreWeights.w;
 	float bareShore       = clamp(shoreSandWeight + shoreMudWeight + shoreRockWeight, 0.0, 1.0);
+
+	float substrate = inMaterial.w;
+	float ridgeMap = inPrevailingWindAndRidge.z;
 
 	vec3  viewDir = -normalize(inPosition);
 	float NdotV   = clamp(abs(dot(N, viewDir)), 0.20, 1.0);
@@ -696,13 +705,30 @@ void main() {
 		}
 	}
 
-	// 2. Rain wetness
+	// 2. Direct precipitation wetness (liquid rain + storm-front dampness, masked off snow)
 	if (hasWeather) {
-		float rainFactor = clamp(cloudCoverage * 1.2 * smoothstep(0.15, 0.55, moisture) + severity * 0.5, 0.0, 1.0);
+		float rainFactor = clamp(precipRate * 1.35 + stormFront * smoothstep(0.45, 0.85, moisture) * 0.35, 0.0, 1.0);
 		if (rainFactor > 0.01) {
-			finalAlbedo *= mix(1.0, 0.65, rainFactor * (1.0 - snowW));
-			roughness    = mix(roughness, 0.08, rainFactor * 0.80);
-			glint        = mix(glint, 0.95, rainFactor * 0.85);
+			finalAlbedo *= mix(1.0, 0.62, rainFactor * (1.0 - snowW));
+			roughness    = mix(roughness, 0.07, rainFactor * 0.85);
+			glint        = mix(glint, 0.95, rainFactor * 0.88);
+		}
+	}
+
+	// 2b. Wildfire burn scars (organic noise edge breaks up 1.8km CA grid)
+	float effectiveBurnScar = 0.0;
+	if (burnScar > 0.01 || fireIntensity > 0.01) {
+		float scarEdgeNoise = macroVal * 0.22 + mediumVal * 0.12;
+		effectiveBurnScar = smoothstep(0.12, 0.55, max(burnScar, fireIntensity * 0.85) + scarEdgeNoise);
+
+		if (effectiveBurnScar > 0.005) {
+			float ashSpeckle = smoothstep(0.35, 0.85, microVal);
+			vec3  charCol    = mix(vec3(0.028, 0.026, 0.025), vec3(0.14, 0.135, 0.13), ashSpeckle * 0.45);
+
+			grassW     *= (1.0 - effectiveBurnScar);
+			finalAlbedo = mix(finalAlbedo, charCol, effectiveBurnScar * 0.92 * (1.0 - snowW * 0.7));
+			roughness   = mix(roughness, 0.96, effectiveBurnScar);
+			glint       = mix(glint, 0.0, effectiveBurnScar);
 		}
 	}
 
@@ -729,8 +755,8 @@ void main() {
 		// A. Sand ripples
 		float sandCoverage = clamp(max(sandW, shoreSandWeight) * baseSurface, 0.0, 1.0);
 		if (sandCoverage > 0.005) {
-			vec2 shoreNormalXZ = (length(macroN.xz) > 1e-3) ? normalize(macroN.xz) : inPrevailingWind;
-			vec2 rippleDir     = normalize(mix(inPrevailingWind, shoreNormalXZ, shoreSandWeight));
+			vec2 shoreNormalXZ = (length(macroN.xz) > 1e-3) ? normalize(macroN.xz) : inPrevailingWindAndRidge.xz;
+			vec2 rippleDir     = normalize(mix(inPrevailingWindAndRidge.xz, shoreNormalXZ, shoreSandWeight));
 
 			SandSample sand = sampleSandField(worldXZ, rippleDir, fineFade, mediumVal, microVal, mediumGrad, microGrad);
 			if (paraFade > 0.001) {
@@ -753,7 +779,7 @@ void main() {
 		float siltSoilMask = (1.0 - smoothstep(0.45, 0.85, rockW)) * (1.0 - smoothstep(0.55, 0.90, sandW));
 		float inlandMud    = dryClayBand * siltSoilMask * (0.45 + 0.55 * smoothstep(-0.30, 0.40, macroVal * 0.65 + mediumVal * 0.35));
 		float mudCoverage  = clamp(max(inlandMud, shoreMudWeight) * baseSurface, 0.0, 1.0);
-		if (inWaterLevel <= params.waterLevel + 0.35 && shoreBand > 0.25) {
+		if (inWaterLevel <= 0.0 + 0.35 && shoreBand > 0.25) {
 			mudCoverage = 0.0;
 		}
 
@@ -778,8 +804,8 @@ void main() {
 			finalAlbedo = mix(finalAlbedo, mudAlbedo, mudCoverage);
 			roughness   = mix(roughness, mix(0.92, 0.68, crackStrength * smoothstep(0.12, 0.38, moisture)), mudCoverage);
 
-			if (hasWeather && cloudCoverage > 0.25) {
-				float puddlePool = mudCrackMask * smoothstep(0.25, 0.75, cloudCoverage);
+			if (hasWeather && precipRate > 0.05) {
+				float puddlePool = mudCrackMask * smoothstep(0.05, 0.55, precipRate);
 				finalAlbedo *= mix(1.0, 0.62, puddlePool);
 				roughness    = mix(roughness, 0.06, puddlePool * 0.90);
 				glint        = mix(glint, 0.95, puddlePool * 0.90);
@@ -821,9 +847,12 @@ void main() {
 		}
 
 		// D. Multi-mineral pebbles
+		float talusApron = smoothstep(0.05, 0.65, substrate)
+						* smoothstep(0.45, 0.72, macroN.y)
+						* (1.0 - smoothstep(0.75, 0.92, macroN.y));
 		float shorePebbleMask = max(shoreRockWeight, shoreSandWeight * 0.28);
 		float dryAridMask     = smoothstep(0.55, 0.08, moisture) * (0.35 + 0.65 * max(rockW, sandW));
-		float screeMask       = rockW * smoothstep(0.55, 0.85, macroN.y);
+		float screeMask = max(rockW * smoothstep(0.55, 0.85, macroN.y), talusApron * 0.85);
 		float patchClump      = smoothstep(-0.35, 0.45, macroVal * 0.6 + mediumVal * 0.4);
 		float vegPebbleMask   = vegCoverage * mix(0.14, 0.58, vegBareMask) * smoothstep(-0.15, 0.55, patchClump);
 
@@ -867,6 +896,8 @@ void main() {
 	}
 
 	// 5. Ring-free distant grass cover & wind-sheen proxy
+	// Suppress grass proxy & blades on freshly burned ground
+	grassCoverCutout = max(grassCoverCutout, effectiveBurnScar * 0.95);
 	float grassCoverFade = 0.0;
 	applyDistantGrassCover(
 		worldPos,
@@ -937,6 +968,40 @@ void main() {
 			}
 			finalAlbedo *= 1.0 + (0.08 * clamp(windVal, 0.0, 1.0)) * windProxyMask;
 			roughness    = clamp(roughness - 0.12 * gustLean, 0.25, 0.98);
+		}
+	}
+
+	float valleyAO = mix(0.42, 1.0, smoothstep(-0.85, 0.20, substrate));
+	finalAlbedo *= valleyAO;
+
+	float ridgeExposure = smoothstep(0.25, 0.85, ridgeMap);
+	grassW *= (1.0 - ridgeExposure * 0.85);
+	rockW   = clamp(rockW + ridgeExposure * 0.65, 0.0, 1.0);
+
+	// Keep snow in concave chutes while exposing dark wind-scoured rock crests
+	float couloirMask = smoothstep(0.15, -0.65, substrate);
+	snowW = clamp(snowW * mix(1.15, 0.25, ridgeExposure) + snowW * couloirMask * 0.35, 0.0, 1.0);
+	finalAlbedo = mix(finalAlbedo, vec3(0.44, 0.42, 0.39), ridgeExposure * (1.0 - snowW) * 0.45);
+
+	float cliffMask = rockW * (1.0 - smoothstep(0.35, 0.78, macroN.y));
+	if (cliffMask > 0.01) {
+		float strataPhase = (worldPos.y + warpNoise.y * 35.0) * 0.16;
+		float strataBand  = sin(strataPhase) * 0.5 + 0.5 * sin(strataPhase * 2.7 + 1.1);
+		finalAlbedo *= mix(1.0, 0.82 + 0.28 * strataBand, cliffMask * 0.65);
+		perturbedGradSum.y += cos(strataPhase) * 0.12 * cliffMask * (wMacro + wMedium);
+	}
+
+	// 5b. Active wildfire front emission
+	if (fireIntensity > 0.01) {
+		float frontEdge   = smoothstep(0.05, 0.60, fireIntensity + macroVal * 0.18 + mediumVal * 0.10);
+		float flicker     = dot_noise_fbm(vec3(worldXZ * 0.08, uTime * 1.4), 2, 0.0) * 0.5 + 0.5;
+		float emberCells  = smoothstep(0.42, 0.88, flicker * 0.7 + (microVal * 0.5 + 0.5) * 0.3);
+		float glowStrength = frontEdge * emberCells * fireIntensity;
+
+		if (glowStrength > 0.005) {
+			vec3 flameCol = mix(vec3(3.5, 0.35, 0.03), vec3(16.0, 4.2, 0.55), emberCells);
+			finalAlbedo  += flameCol * glowStrength;
+			roughness     = mix(roughness, 1.0, clamp(glowStrength, 0.0, 1.0));
 		}
 	}
 

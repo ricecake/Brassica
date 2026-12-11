@@ -44,7 +44,8 @@ namespace brassica {
 		std::uint32_t outMapStorageIdx1{0};
 		std::uint32_t outMapStorageIdx2{0};
 		std::uint32_t weatherOutStorageIdx{0};
-		std::uint32_t biomeOutStorageIdx{0};
+		std::uint32_t climateBiomeIndex{0};
+		std::uint32_t effectStateIndex{0};
 		std::uint32_t textureDim{constants::Weather::kCoverageTextureDim};
 		std::uint32_t cellOffset{0};
 		std::uint32_t cellsPerUpdate{constants::Weather::kCellsPerUpdate};
@@ -58,7 +59,7 @@ namespace brassica {
 
 	// S4: no kPhase -- this node is the sole writer of all seven of its weather/biome keys (six
 	// of them touched nowhere else in the codebase at all), so there's nothing left for a phase
-	// to order it against; every reader of TerrainWeatherBiomeTexture (the one key with other
+	// to order it against; every reader of WeatherTexture (the one key with other
 	// touchers) gets a real resource edge from this node's Modify<> instead.
 	struct TerrainBiomeNode: render::NodeRegistrar<TerrainBiomeNode> {
 		render::PipelineLibrary* pipelineLibrary = nullptr;
@@ -108,12 +109,13 @@ namespace brassica {
 		// (ResourceKeys.hpp's WeatherBiomeImageDesc) instead of this Setup rebuilding them by hand.
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Compute);
-			r.Modify<TerrainWeatherBiomeTexture>();
+			r.Modify<WeatherTexture>();
 			r.Modify<TerrainWeatherMapATexture>();
 			r.Modify<TerrainWeatherMapBTexture>();
-			r.Modify<TerrainBiomeMainTexture>();
+			r.Modify<ClimateBiomeTexture>();
 			r.Modify<TerrainBiomeMapATexture>();
 			r.Modify<TerrainBiomeMapBTexture>();
+			r.Modify<WeatherEffectTexture>();
 			// shaders/climate_ca.comp reads uCpuLightsBuffers[...].lights[0].direction (the sun).
 			r.Read<CpuLightsBuffer>();
 			// climate_ca.comp's lightning trigger claims a ring-buffer slot and writes a fresh
@@ -153,12 +155,13 @@ namespace brassica {
 		void Execute(graph::NodeContext& ctx) {
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
 
-			std::uint32_t mainWeatherIdx = ctx.StorageIndex<TerrainWeatherBiomeTexture>();
+			std::uint32_t mainWeatherIdx = ctx.StorageIndex<WeatherTexture>();
 			std::uint32_t weatherMapAIdx = ctx.StorageIndex<TerrainWeatherMapATexture>();
 			std::uint32_t weatherMapBIdx = ctx.StorageIndex<TerrainWeatherMapBTexture>();
 			std::uint32_t biomeMapAIdx = ctx.StorageIndex<TerrainBiomeMapATexture>();
 			std::uint32_t biomeMapBIdx = ctx.StorageIndex<TerrainBiomeMapBTexture>();
-			std::uint32_t mainBiomeIdx = ctx.StorageIndex<TerrainBiomeMainTexture>();
+			std::uint32_t climateBiomeIndex = ctx.StorageIndex<ClimateBiomeTexture>();
+			std::uint32_t effectIdx = ctx.StorageIndex<WeatherEffectTexture>();
 
 			auto insertComputeBarrier = [&](vk::CommandBuffer cmd) {
 				vk::MemoryBarrier2 barrier{};
@@ -204,7 +207,8 @@ namespace brassica {
 						.outMapStorageIdx1 = weatherMapBIdx,
 						.outMapStorageIdx2 = biomeMapBIdx,
 						.weatherOutStorageIdx = mainWeatherIdx,
-						.biomeOutStorageIdx = mainBiomeIdx,
+						.climateBiomeIndex = climateBiomeIndex,
+						.effectStateIndex = effectIdx,
 						.textureDim = textureDim,
 						.cellOffset = cellOffset,
 						.cellsPerUpdate = cellsToProcess,
@@ -241,7 +245,8 @@ namespace brassica {
 						.outMapStorageIdx1 = outStateIdx1,
 						.outMapStorageIdx2 = outStateIdx2,
 						.weatherOutStorageIdx = mainWeatherIdx,
-						.biomeOutStorageIdx = mainBiomeIdx,
+						.climateBiomeIndex = climateBiomeIndex,
+						.effectStateIndex = effectIdx,
 						.textureDim = textureDim,
 						.cellOffset = cellOffset,
 						.cellsPerUpdate = cellsToProcess,

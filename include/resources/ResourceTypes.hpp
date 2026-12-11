@@ -154,7 +154,7 @@ namespace brassica {
 	// every one of them today -- kept as separate type-level constants per key rather than one
 	// shared value, since nothing says they have to stay equal). Same Lifetime::Transient +
 	// .persistent=true reasoning as TerrainLODImage2D just above: TerrainBiomeNode Modifies all
-	// seven every frame, and at least TerrainWeatherBiomeTexture has real same-frame readers
+	// seven every frame, and at least WeatherTexture has real same-frame readers
 	// (CloudShadowGenNode, CloudRenderNode, FoliageNode, DeferredNode) that need a real
 	// Create-before-accessor edge, not Lifetime::Persistent's "last frame's content is fine."
 	// Derived provides kDim.

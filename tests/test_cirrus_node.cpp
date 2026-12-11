@@ -33,7 +33,7 @@ namespace {
 	struct FakeWeatherProducer {
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Compute);
-			r.Create<TerrainWeatherBiomeTexture>();
+			r.Create<WeatherTexture>();
 		}
 
 		void Execute(graph::NodeContext&) {}

@@ -42,8 +42,8 @@ namespace brassica {
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t gDepthIndex{0};
 		std::uint32_t minMaxIndex{0};
-		std::uint32_t biomeIndex{0};
-		std::uint32_t weatherBiomeIndex{0};
+		std::uint32_t terrainBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t gMaterialIndex{0};
 		std::uint32_t skyViewIndex{0};
 		std::uint32_t gtaoIndex{0};
@@ -136,7 +136,7 @@ namespace brassica {
 			r.Read<TerrainClipmapTexture>();
 			r.Read<TerrainMinMaxTexture>();
 			r.Read<TerrainBiomeTexture>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			r.Read<SkyViewLUT>();
 			r.Read<GTAOTexture>();
 			r.Read<CloudShadowMap>();
@@ -162,8 +162,8 @@ namespace brassica {
 			push.backgroundIndex = ctx.Index<AtmosphereRadiance>();
 			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			push.biomeIndex = ctx.Index<TerrainBiomeTexture>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 			push.skyViewIndex = ctx.Index<SkyViewLUT>();
 			push.gtaoIndex = enableGTAO ? ctx.Index<GTAOTexture>() : 0u;
 			push.cloudShadowIndex = ctx.Index<CloudShadowMap>();

@@ -26,10 +26,10 @@ namespace brassica {
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
 		// Reserved: TerrainBiomeTexture's per-location value is hardcoded to 0 in
-		// terrain_gen.comp. The real per-location biome signal is weatherBiomeIndex below, via
-		// evaluateWhittakerBiome (helpers/whittaker.glsl) -> biomeTableIndex's per-biome row.
-		std::uint32_t biomeIndex{0};
-		std::uint32_t weatherBiomeIndex{0};
+		// terrain_gen.comp. The real per-location biome signal is weatherStorageIndex below, via
+		// evaluateWhittakerBiome (helpers/whittaker.glsl) -> foliageBiomeTableIndex's per-biome row.
+		std::uint32_t terrainBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
 		float         windTime{0.0f};
 		float         lodBaseRange{20.0f};
 		float         lodScaleFactor{2.0f};
@@ -47,7 +47,7 @@ namespace brassica {
 		float         rigidityMultiplier{1.0f};
 		// Appended, not interleaved -- see feedback_push_constant_struct_editing. These replace
 		// what used to be padding0/padding1 (same offsets, same size) plus a real append after.
-		std::uint32_t biomeTableIndex{0};
+		std::uint32_t foliageBiomeTableIndex{0};
 		float         baseScale{0.5f};
 		float         waterLevel{0.0f};
 		std::uint32_t terrainNumLevels{8};
@@ -174,7 +174,7 @@ namespace brassica {
 			r.Read<TerrainClipmapTexture>();
 			r.Read<TerrainMinMaxTexture>();
 			r.Read<TerrainBiomeTexture>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			r.Read<FoliageBiomeTableTexture>();
 		}
 
@@ -182,9 +182,9 @@ namespace brassica {
 			push.hizIndex = ctx.Index<graph::History<HiZTexture>>();
 			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			push.biomeIndex = ctx.Index<TerrainBiomeTexture>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
-			push.biomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
+			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
+			push.foliageBiomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};
 			std::array<vk::Format, 3>      colorFormats{

@@ -15,7 +15,7 @@ namespace brassica {
 		alignas(4) float worldScale{1.0f};
 		alignas(4) std::uint32_t skyViewIndex{0};
 		alignas(4) std::uint32_t transmittanceIndex{0};
-		alignas(4) std::uint32_t weatherBiomeIndex{0};
+		alignas(4) std::uint32_t weatherStorageIndex{0};
 	};
 
 	static_assert(sizeof(SkyPushConstants) == 64, "SkyPushConstants size must be 64 bytes");

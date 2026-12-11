@@ -548,13 +548,13 @@ namespace brassica {
 
 		// Debug texture dump: click-a-button GPU->CPU copy + PNG export for world-state
 		// textures (TextureDumpWidget, "Debug" category). Pre-registered, fixed list -- add
-		// the next one as one more RegisterDumpable<K>() call. TerrainBiomeMainTexture/
+		// the next one as one more RegisterDumpable<K>() call. ClimateBiomeTexture/
 		// TerrainWeatherBiomeTexture are TerrainBiomeNode's stable resolved outputs; the A/B
 		// suffixed keys are its internal CA ping-pong state (either side is "real," neither is
 		// uniquely "current" from outside that node), exposed separately rather than guessed at.
 		textureDumpService.Init(device, graphicsQueue, graphicsQueueFamily, allocator, physicalRegistry);
-		textureDumpService.RegisterDumpable<TerrainBiomeMainTexture>("Biome Map");
-		textureDumpService.RegisterDumpable<TerrainWeatherBiomeTexture>("Weather/Cloud Coverage Map");
+		textureDumpService.RegisterDumpable<ClimateBiomeTexture>("Biome Map");
+		textureDumpService.RegisterDumpable<WeatherTexture>("Weather/Cloud Coverage Map");
 		textureDumpService.RegisterDumpable<TerrainWeatherMapATexture>("Weather CA State (A)");
 		textureDumpService.RegisterDumpable<TerrainWeatherMapBTexture>("Weather CA State (B)");
 		textureDumpService.RegisterDumpable<TerrainBiomeMapATexture>("Biome CA State (A)");
