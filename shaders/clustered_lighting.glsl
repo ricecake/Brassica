@@ -52,25 +52,37 @@ float evaluateDirectionalShadow(
 		return 0.0;
 	}
 
+
 	float shadowMask = softNdotL;
 
-	#if defined(dFdx)
-	N = normalize(cross(dFdx(fragPos), dFdy(fragPos)));
-	#endif
+	vec3  V = normalize(uCameraPosition.xyz - fragPos);
+	float camDist = length(uCameraPosition.xyz - fragPos);
+	// Scales gently with distance so LOD 1-2 chord deviation doesn't self-intersect the LOD 0 BLAS
+	float lodMargin = clamp(camDist * 0.002, 0.0, 0.12);
+	float lightBias = 0.03 + lodMargin;
+	float viewBias  = 0.02 + lodMargin * 0.5;
+	vec3  rayOrigin = fragPos + L * lightBias + V * viewBias;
 
-	float cosTheta = clamp(dot(N, L), 0.0, 1.0);
-	float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
-	const float minBias = 0.01;
-	const float maxBias = 0.1;
-	vec3 rayOrigin = fragPos + (L * cosTheta * minBias) + (N * sinTheta * maxBias);
+
+	// float shadowMask = softNdotL;
+
+	// #if defined(dFdx)
+	// N = normalize(cross(dFdx(fragPos), dFdy(fragPos)));
+	// #endif
+
+	// float cosTheta = clamp(dot(N, L), 0.0, 1.0);
+	// float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+	// const float minBias = 0.01;
+	// const float maxBias = 0.1;
+	// vec3 rayOrigin = fragPos + (L * cosTheta * minBias) + (N * sinTheta * maxBias);
 
 	// Terrain shadow map and cloud Beer shadow map are authored for the primary directional light (index 0).
 	if (lightIndex == 0u) {
-		if (shadowMapIndex > 0u && shadowMapIndex != 0xFFFFFFFFu) {
-			float raySoftShadow = evaluateTerrainShadowFromMap(shadowMapIndex, rayOrigin, L, gridParams.w);
-			// shadowMask = min(shadowMask, raySoftShadow);
-			shadowMask *= raySoftShadow;
-		}
+		// if (shadowMapIndex > 0u && shadowMapIndex != 0xFFFFFFFFu) {
+		// 	float raySoftShadow = evaluateTerrainShadowFromMap(shadowMapIndex, rayOrigin, L, gridParams.w);
+		// 	// shadowMask = min(shadowMask, raySoftShadow);
+		// 	shadowMask *= raySoftShadow;
+		// }
 
 		if (shadowMask > 0.0) {
 			float decorShadow = evaluateDecorShadow(rayOrigin, L, decorTlasIndex);

@@ -36,8 +36,8 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 		std::int32_t  gridHalfTiles{28};
 		float         detailInnerStart{105.0f};
 		float         detailInnerEnd{124.0f};
-		float         detailOuterStart{600.0f};
-		float         detailOuterEnd{740.0f};
+		float         detailOuterStart{500.0f};
+		float         detailOuterEnd{800.0f};
 		float         macroOuterStart{4100.0f};
 		float         macroOuterEnd{4850.0f};
 		float         treeRatio{0.1f};

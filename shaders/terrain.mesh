@@ -118,14 +118,14 @@ void main() {
 
 	vec3  absWorldPos     = uCameraPosition.xyz + relWorldPos;
 	float geoBiome        = 0.5;
-	float localWaterLevel = params.waterLevel;
+	float localWaterLevel = params.waterLevel - dropOff;
 	float ridgeMap        = 0.0;
 	float substrate       = 0.0;
 
 	if (params.biomeIndex > 0u) {
 		vec4 biomeSample = sampleTerrainBiome(params.biomeIndex, morphedWorldXZ, morphLOD, params.gridParams.w);
 		geoBiome        = biomeSample.r;
-		localWaterLevel = biomeSample.g;
+		localWaterLevel = biomeSample.g - dropOff;
 		ridgeMap        = biomeSample.b;
 		substrate       = biomeSample.a;
 	}

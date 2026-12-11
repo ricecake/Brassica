@@ -3,6 +3,8 @@
 #include "common.glsl"
 #include "terrain.glsl"
 #include "helpers/wind.glsl"
+#include "helpers/decor_placement.glsl"
+
 #include "lygia/generative/psrdnoise.glsl"
 #include "lygia/color/space.glsl"
 #include "lygia/color/hueShift.glsl"
@@ -565,13 +567,13 @@ void applyDistantGrassCover(
 	vec3  canopyBase     = mix(grassBotCol * 0.78, canopyTop, 0.65);
 
 	float baseLuma       = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-	float terrainRelief  = clamp(baseLuma / 0.18, 0.70, 1.30);
+	float terrainRelief  = clamp(baseLuma / 0.5, 0.70, 1.30);
 	float detailMod      = mix(1.0, terrainRelief * (0.88 + 0.24 * (macroVal * 0.5 + 0.5)), 0.40);
 	vec3  distantGrassCol = canopyBase * detailMod;
 
-	vec3  groundGrass = mix(distantGrassCol, underGrassCol, (bladePresence * dot(macroNormal, normalize(uCameraPosition.xyz-worldPos))));
+	vec3  groundGrass = mix(distantGrassCol, underGrassCol, (dot(macroNormal, normalize(uCameraPosition.xyz-worldPos))));
 	float targetRough = mix(0.86, underRough, bladePresence);
-	float blendWeight = smoothstep(0.05, 0.85, coverage) * mix(0.84, 0.78, bladePresence);
+	float blendWeight = smoothstep(0.05, 0.5, coverage) * mix(0.84, 0.78, bladePresence);
 
 	albedo    = mix(albedo, groundGrass, blendWeight);
 	roughness = mix(roughness, targetRough, blendWeight);
@@ -651,35 +653,6 @@ void main() {
 		finalAlbedo = mix(finalAlbedo, mossColor, mossAmount * 0.75);
 		roughness   = mix(roughness, 0.85, mossAmount * 0.5);
 		perturbedGradSum += mediumGrad * (0.15 * mossAmount * wMedium);
-	}
-
-	// Distant forest canopy proxy
-	if (hasWeather && grassW > 0.02 && macroN.y > 0.50 && worldPos.y > inWaterLevel - 0.5) {
-		float forestDensity = smoothstep(0.25, 0.75, moisture) * smoothstep(0.50, 0.88, macroN.y);
-		vec3  leafColor     = vec3(0.18, 0.48, 0.14);
-
-		if (treeType == 3u) {
-			forestDensity = smoothstep(0.10, 0.35, moisture) * 0.4 * smoothstep(0.50, 0.88, macroN.y);
-			leafColor     = vec3(0.22, 0.45, 0.24);
-		} else if (treeType == 2u) {
-			forestDensity = smoothstep(0.30, 0.80, moisture) * smoothstep(0.50, 0.88, macroN.y);
-			leafColor     = vec3(0.15, 0.55, 0.20);
-		} else if (treeType == 0u) {
-			forestDensity = smoothstep(0.20, 0.65, moisture) * smoothstep(0.50, 0.88, macroN.y);
-			leafColor     = vec3(0.08, 0.30, 0.12);
-		}
-
-		if (forestDensity > 0.01) {
-			float proxyAmount  = grassW * forestDensity * smoothstep(100.0, 1800.0, camDist);
-			float macroScale   = (treeType == 0u) ? 0.65 : ((treeType == 3u) ? 0.0 : 0.48);
-			vec2  forestGrad   = macroGrad * (macroScale * wMacro) + mediumGrad * (0.35 * wMedium) + microGrad * (0.20 * wMicro);
-			float crownCrevice = smoothstep(-0.4, 0.4, macroVal * 0.65 + mediumVal * 0.35);
-			vec3  canopyColor  = mix(leafColor * 0.55, leafColor * 1.15, crownCrevice);
-
-			perturbedGradSum += forestGrad * proxyAmount;
-			finalAlbedo       = mix(finalAlbedo, canopyColor, proxyAmount * 0.70);
-			roughness         = mix(roughness, clamp(roughness + 0.22, 0.75, 0.95), proxyAmount);
-		}
 	}
 
 	if (wMacro > 0.001) {
@@ -893,22 +866,6 @@ void main() {
 		glint        = mix(glint, 0.88, shoreWetness * 0.85);
 	}
 
-	// 4. Toksvig roughness filtering & normal perturbation
-	float maxGradLen = mix(0.45, 0.85, 1.0 - smoothstep(6.0, 16.0, camDist));
-	float gradLen    = length(perturbedGradSum);
-	if (gradLen > maxGradLen) {
-		perturbedGradSum *= maxGradLen / gradLen;
-	}
-	if (length(perturbedGradSum) > 0.0001) {
-		vec3  grad3D        = vec3(perturbedGradSum.x, 0.0, perturbedGradSum.y);
-		vec3  unnormalizedN = N - (grad3D - N * dot(grad3D, N));
-		float lenN          = length(unnormalizedN);
-		N                   = unnormalizedN / max(lenN, 0.001);
-
-		float toksvigVariance = (1.0 - clamp(1.0 / max(lenN, 0.001), 0.0, 1.0)) / max(lenN, 0.001);
-		roughness = sqrt(clamp(roughness * roughness + toksvigVariance, 0.0, 1.0));
-	}
-
 	// 5. Ring-free distant grass cover & wind-sheen proxy
 	float grassCoverFade = 0.0;
 	applyDistantGrassCover(
@@ -932,7 +889,41 @@ void main() {
 		grassCoverFade
 	);
 
-	float windProxyMask = (1.0 - grassCoverFade) * (1.0 - smoothstep(5000.0, 10000.0, camDist));
+	// Distant forest canopy proxy
+	float farTreeFade = smoothstep(2000.0, 3000.0, camDist);
+	if (farTreeFade > 0.02 && macroN.y > 0.0 && worldPos.y > inWaterLevel - 0.5) {
+		float treeMask = smoothstep(0.32, 0.68, FbmGrove2D(worldPos.xz));
+		float effectiveDensity = mix(0.15, 1.35, treeMask);
+		// finalAlbedo = mix(finalAlbedo, vec3(0.0, 1.0, 0.0), treeMask * farTreeFade);
+
+		float forestDensity = effectiveDensity;//smoothstep(0.25, 0.75, moisture) * smoothstep(0.50, 0.88, macroN.y);
+		vec3  leafColor     = vec3(0.18, 0.48, 0.14);
+
+		if (treeType == 3u) {
+			forestDensity = smoothstep(0.10, 0.35, moisture) * 0.4 * effectiveDensity;
+			leafColor     = vec3(0.22, 0.45, 0.24);
+		} else if (treeType == 2u) {
+			forestDensity = smoothstep(0.30, 0.80, moisture) * effectiveDensity;
+			leafColor     = vec3(0.15, 0.55, 0.20);
+		} else if (treeType == 0u) {
+			forestDensity = smoothstep(0.20, 0.65, moisture) * effectiveDensity;
+			leafColor     = vec3(0.08, 0.30, 0.12);
+		}
+
+		if (forestDensity > 0.01) {
+			float proxyAmount  = grassW * forestDensity * farTreeFade;
+			float macroScale   = (treeType == 0u) ? 0.65 : ((treeType == 3u) ? 0.0 : 0.48);
+			vec2  forestGrad   = macroGrad * (macroScale * wMacro) + mediumGrad * (0.35 * wMedium) + microGrad * (0.20 * wMicro);
+			float crownCrevice = smoothstep(-0.4, 0.4, macroVal * 0.65 + mediumVal * 0.35);
+			vec3  canopyColor  = mix(leafColor * 0.55, leafColor * 1.15, crownCrevice);
+
+			perturbedGradSum += forestGrad * proxyAmount;
+			finalAlbedo       = mix(finalAlbedo, canopyColor, proxyAmount * 0.70);
+			roughness         = mix(roughness, clamp(roughness + 0.22, 0.75, 0.95), proxyAmount);
+		}
+	}
+
+	float windProxyMask = (1.0 - grassCoverFade) * (1.0 - smoothstep(1000.0, 40000.0, camDist));
 	if (windProxyMask > 0.001) {
 		vec3  wind    = getLocalWind(worldPos, uTimeMs);
 		float windVal = length(wind);
@@ -947,6 +938,22 @@ void main() {
 			finalAlbedo *= 1.0 + (0.08 * clamp(windVal, 0.0, 1.0)) * windProxyMask;
 			roughness    = clamp(roughness - 0.12 * gustLean, 0.25, 0.98);
 		}
+	}
+
+	// 4. Toksvig roughness filtering & normal perturbation
+	float maxGradLen = mix(0.45, 0.85, 1.0 - smoothstep(6.0, 16.0, camDist));
+	float gradLen    = length(perturbedGradSum);
+	if (gradLen > maxGradLen) {
+		perturbedGradSum *= maxGradLen / gradLen;
+	}
+	if (length(perturbedGradSum) > 0.0001) {
+		vec3  grad3D        = vec3(perturbedGradSum.x, 0.0, perturbedGradSum.y);
+		vec3  unnormalizedN = N - (grad3D - N * dot(grad3D, N));
+		float lenN          = length(unnormalizedN);
+		N                   = unnormalizedN / max(lenN, 0.001);
+
+		float toksvigVariance = (1.0 - clamp(1.0 / max(lenN, 0.001), 0.0, 1.0)) / max(lenN, 0.001);
+		roughness = sqrt(clamp(roughness * roughness + toksvigVariance, 0.0, 1.0));
 	}
 
 	// 6. Shallow underwater caustics
