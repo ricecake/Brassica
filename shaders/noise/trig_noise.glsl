@@ -769,3 +769,74 @@ vec4 crossGyroidFBM(vec3 p, int oct, float phase) {
 	FBMY(crossGyroid, p, 0.5, 2.0, oct, phase, value);
 	return value;
 }
+
+
+
+const float GP_AMP   = 1.2247449;                   // sqrt(3/2)
+const float GP_EPS   = 1.0;
+const float GP_OMEGA = 0.50;
+
+const vec4  ABC_AMP  = vec4(1.7320508, 1.4142136, 1.0, 2.2360679775); // sqrt(3), sqrt(2), 1
+vec4 abcVelAndTrig(vec3 x, float phase) {
+    vec4 s = sin(vec4(x, phase));
+    vec4 c = cos(vec4(x, phase));
+    return vec4(
+        ABC_AMP.x * s.w + ABC_AMP.w * c.z,
+        ABC_AMP.y * s.x + ABC_AMP.x * c.w,
+        ABC_AMP.z * s.y + ABC_AMP.y * c.x,
+        ABC_AMP.w * s.z + ABC_AMP.z * c.y
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Galloway-Proctor velocity & rank-2 variational Jacobian
+// -----------------------------------------------------------------------------
+vec3 gpVelAndTrig(vec3 x, float t) {
+    vec2 phase = GP_EPS * vec2(cos(GP_OMEGA * t), sin(GP_OMEGA * t));
+    vec2 theta = x.xy + phase;
+    vec2 s = sin(theta);
+    vec2 c = cos(theta);
+    return GP_AMP * vec3(c.y, s.x, c.x + s.y);
+}
+
+
+// Instantaneous 3x3 velocity gradient G = grad(u) for 3D ABC flow
+mat3 abcVelocityGradient(vec3 p, vec3 amp, out vec3 vel) {
+    vec3 s = sin(p);
+    vec3 c = cos(p);
+    vel = vec3(
+        amp.x * s.z + amp.z * c.y,
+        amp.y * s.x + amp.x * c.z,
+        amp.z * s.y + amp.y * c.x
+    );
+    // GLSL mat3 is column-major: columns are d(vel)/dx, d(vel)/dy, d(vel)/dz
+    return mat3(
+        vec3(0.0,          amp.y * c.x, -amp.y * s.x),
+        vec3(-amp.z * s.y, 0.0,          amp.z * c.y),
+        vec3(amp.x * c.z, -amp.x * s.z,  0.0)
+    );
+}
+
+// Instantaneous 3x3 velocity gradient G = grad(u) for Galloway-Proctor flow
+mat3 gpVelocityGradient(vec3 p, vec2 phaseOffset, float k, float amp, out vec3 vel) {
+    vec2 theta = k * p.xy + phaseOffset;
+    vec2 s = sin(theta);
+    vec2 c = cos(theta);
+    float ka = k * amp;
+    float kc = k * ka;
+    vel = ka * vec3(c.y, s.x, c.x + s.y);
+    return mat3(
+        kc * vec3(0.0,  c.x, -s.x),
+        kc * vec3(-s.y, 0.0,  c.y),
+        vec3(0.0)
+    );
+}
+
+vec3 gpVelocity2D(vec2 xz, float timeSec, float amp) {
+    vec2 phase = 0.85 * vec2(cos(0.35 * timeSec), sin(0.35 * timeSec));
+    vec2 theta = xz + phase;
+    vec2 s = sin(theta);
+    vec2 c = cos(theta);
+    // Swizzled to Y-up: (x, z) is 2D divergence-free, y is correlated lift
+    return amp * vec3(c.y, c.x + s.y, s.x);
+}
