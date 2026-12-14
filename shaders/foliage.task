@@ -276,7 +276,7 @@ void main() {
 							float widthBoost     = clamp(sqrt(areaScale / densityRatio), 1.0, 14.0);
 
 							vec3  worldPos       = vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y);
-							vec3  rawWind        = getLocalWind(worldPos, uTimeMs);
+							vec3 rawWind         = getLocalWind(worldPos, uTimeMs, terrainHeight, terrainNormal);
 							float windInf        = params.windMultiplier * max(bRHWW.w, 0.0);
 							float waveCrest      = 0.0;
 							vec3  rollingWind    = evaluateRollingWind(patchCenterWorld, rawWind, params.windTime, waveCrest) * windInf;

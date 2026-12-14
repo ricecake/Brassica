@@ -46,6 +46,8 @@ const TectonicPlate plates[] = TectonicPlate[](
     TectonicPlate(vec3(-0.13862608, 0.49421793, 0.85821414), -0.22194448, 51.904488, vec3(-0.28121662, -0.8505538, 0.44438198))
 );
 
+const TerrainConfig terrainConfiguration = TerrainConfig(0.00001, -600.0, 3800.0, 0.14, 0.5);
+
 /**
  * Advanced Terrain Erosion Filter
  *
@@ -421,26 +423,24 @@ ContinentResult evaluateContinentAndBiomeRegions(
     result.grad_interior_mask = -grad_fault;
 
     vec3  grad_raw_hills;
-    float raw_hills = dot_noise_fbm(P_noise, hillsOctaves, phase + 89.0, grad_raw_hills);
+    float raw_hills = dot_noise_fbm(P_noise * 1.6, hillsOctaves, phase + 89.0, grad_raw_hills);
 
     float c_raw             = base_noise * base_noise_amp;
     result.continent_h      = c_raw + 0.04 * sin(c_raw * 10.0);
     result.grad_continent_h = grad_base_noise * base_noise_amp * radius_scale * (1.0 + 0.40 * cos(c_raw * 10.0));
 
-    // Rolling plains (0.03) to hill country (0.22), leaving headroom for alpine/Himalayan ranges
-    result.t_macro             = clamp((macro_noise - (-0.30)) / 0.70, 0.0, 1.0);
+    // Stronger rolling hills (0.10..0.38) so plains and hill country retain real relief under a 3800m ceiling
+    result.t_macro             = clamp((macro_noise - (-0.35)) / 0.85, 0.0, 1.0);
     float s_macro              = result.t_macro * result.t_macro * (3.0 - 2.0 * result.t_macro);
-    float hill_multiplier      = mix(0.03, 0.22, s_macro);
-    float d_hill_multiplier    = (0.22 - 0.03) * 6.0 * result.t_macro * (1.0 - result.t_macro) / 0.70;
+    float hill_multiplier      = mix(0.10, 0.38, s_macro);
+    float d_hill_multiplier    = (0.38 - 0.10) * 6.0 * result.t_macro * (1.0 - result.t_macro) / 0.85;
     vec3  grad_hill_multiplier = d_hill_multiplier * grad_macro_noise * 0.1 * radius_scale;
 
-    // Smooth V-valleys + convex hilltops
     const float eps         = 0.08;
     float s_hill            = sqrt(raw_hills * raw_hills + eps * eps);
     float hill_profile      = 1.0 - (s_hill - eps);
-    vec3  grad_hill_profile = -(raw_hills / s_hill) * grad_raw_hills * radius_scale;
+    vec3  grad_hill_profile = -(raw_hills / s_hill) * grad_raw_hills * 1.6 * radius_scale;
 
-    // Taper hills below sea level so submarine basins stay submerged
     float t_land      = clamp((result.continent_h - (-0.05)) / 0.20, 0.0, 1.0);
     float s_land      = t_land * t_land * (3.0 - 2.0 * t_land);
     vec3  grad_s_land = (6.0 * t_land * (1.0 - t_land) / 0.20) * result.grad_continent_h;
@@ -489,17 +489,28 @@ MountainResult evaluateMountains(
     float spine      = 0.35 * pow(safe_fault, 0.45) + 0.65 * fault_mask;
     vec3  grad_spine = (0.35 * 0.45 * pow(safe_fault, -0.55) + 0.65) * grad_fault;
 
-    float belt       = 0.55 * orogeny_belt + 0.75 * spine;
-    vec3  grad_belt  = 0.55 * grad_orogeny + 0.75 * grad_spine;
+    float tectonic_belt      = 0.55 * orogeny_belt + 0.75 * spine;
+    vec3  grad_tectonic_belt = 0.55 * grad_orogeny + 0.75 * grad_spine;
 
-    float coll_gain     = mix(0.65, 1.85, collision_intensity);
+    // Allow secondary highland ranges inside elevated continental interiors
+    float t_highland        = clamp((continent_h - 0.12) / 0.45, 0.0, 1.0);
+    float s_highland        = t_highland * t_highland * (3.0 - 2.0 * t_highland);
+    float d_highland        = (6.0 * t_highland * (1.0 - t_highland) / 0.45);
+    float intraplate_belt   = 0.32 * s_highland * (1.0 - clamp(tectonic_belt, 0.0, 1.0));
+    vec3  grad_intraplate   = 0.32 * d_highland * grad_continent_h * (1.0 - clamp(tectonic_belt, 0.0, 1.0))
+                            - 0.32 * s_highland * grad_tectonic_belt;
+
+    float belt       = tectonic_belt + intraplate_belt;
+    vec3  grad_belt  = grad_tectonic_belt + grad_intraplate;
+
+    float coll_gain     = mix(0.75, 1.85, collision_intensity);
     float envelope      = belt * coll_gain;
     vec3  grad_envelope = grad_belt * coll_gain;
 
     vec3 P_warped = P_noise + vel * warp_strength;
     mat3 J_warp   = mat3(radius_scale) + J_vel * warp_strength;
 
-    // 1. Primary mountain chain massifs (sharp alpine arêtes: r_eps = 0.16)
+    // 1. Primary mountain chain massifs (broader shoulders: exponent = 1.05)
     vec3  grad_raw_ridge;
     float raw_ridge         = dot_noise_fbm(P_warped * 1.2, ridgeOctaves, phase + 42.0, grad_raw_ridge);
     vec3  grad_ridge_warped = transpose(J_warp) * (grad_raw_ridge * 1.2);
@@ -507,12 +518,12 @@ MountainResult evaluateMountains(
     const float r_eps   = 0.16;
     float s_ridge       = sqrt(raw_ridge * raw_ridge + r_eps * r_eps);
     float crest         = clamp(1.0 - (s_ridge - r_eps), 0.0, 1.0);
-    float exponent      = 1.35;
+    float exponent      = 1.05;
     float massive_ridge = pow(crest, exponent);
     vec3  grad_massive_ridge = exponent * pow(max(crest, 1e-5), exponent - 1.0)
                              * (-raw_ridge / s_ridge) * grad_ridge_warped;
 
-    // 2. High-frequency alpine horns, spires & cirques riding on upper massifs
+    // 2. Secondary alpine ridges & horns (exponent = 1.35 instead of 2.0)
     vec3  grad_raw_peak;
     float raw_peak         = dot_noise_fbm(P_warped * 3.6, ridgeOctaves, phase + 97.0, grad_raw_peak);
     vec3  grad_peak_warped = transpose(J_warp) * (grad_raw_peak * 3.6);
@@ -520,8 +531,8 @@ MountainResult evaluateMountains(
     const float p_eps      = 0.12;
     float s_peak           = sqrt(raw_peak * raw_peak + p_eps * p_eps);
     float peak_crest       = clamp(1.0 - (s_peak - p_eps), 0.0, 1.0);
-    float alpine_peak      = peak_crest * peak_crest;
-    vec3  grad_alpine_peak = 2.0 * peak_crest * (-raw_peak / s_peak) * grad_peak_warped;
+    float alpine_peak      = pow(peak_crest, 1.35);
+    vec3  grad_alpine_peak = 1.35 * pow(max(peak_crest, 1e-5), 0.35) * (-raw_peak / s_peak) * grad_peak_warped;
 
     float combined_ridge      = massive_ridge + 0.42 * massive_ridge * alpine_peak;
     vec3  grad_combined_ridge = grad_massive_ridge * (1.0 + 0.42 * alpine_peak)
@@ -706,10 +717,10 @@ ErosionResult applyErosion(
     int   erosionOctaves
 ) {
     float frameworkHeightPeak = maxHeight;
-    float elevRatio = clamp(heightAndSlope.x / (frameworkHeightPeak * 0.6), -1.0, 1.0);
+    float elevRatio = clamp((heightAndSlope.x - 550.0) / (frameworkHeightPeak * 0.55), -1.0, 1.0);
     float mountain_belt = max(fault_mask, orogeny_belt * 0.85);
     float erosionFadeTarget = clamp(
-        mix(elevRatio, 1.0, mountain_belt * 0.65) - canyon_mask * 0.6 - river_profile * river_mask * 0.4 + basin_mask * 0.5,
+        mix(elevRatio, 1.0, mountain_belt * 0.65) - canyon_mask * 0.6 - river_profile * river_mask * 0.45 - basin_mask * 0.35,
         -1.0, 1.0
     );
 
@@ -782,16 +793,17 @@ float classifyGeoBiome(
 ) {
     vec3 grad_geo_noise;
     float raw_geo_noise = dot_noise_fbm(P_geo * 4.5, geoBiomeOctaves, phase + 314.15, grad_geo_noise);
-    float base_geo = clamp(raw_geo_noise * 0.5 + 0.5, 0.0, 1.0);
+    // Spread inland biomes across lush/temperate/grassland (0.05..0.52) instead of clustering at 0.50
+    float base_geo = smoothstep(-0.38, 0.38, raw_geo_noise) * 0.52;
 
-    float fault_factor = clamp(fault_mask * 0.8 + collision_intensity * 0.5, 0.0, 1.0);
+    float fault_factor  = clamp(fault_mask * 0.8 + collision_intensity * 0.5, 0.0, 1.0);
     float canyon_factor = clamp(canyon_mask * 0.85, 0.0, 1.0);
-    float basin_factor = clamp(basin_mask * 0.75 + (1.0 - fault_mask) * smoothstep(0.1, -0.2, base_h), 0.0, 1.0);
+    float basin_factor  = clamp(basin_mask * 0.85 + (1.0 - fault_mask) * smoothstep(0.25, -0.15, base_h) * 0.5, 0.0, 1.0);
 
     float geo_biome = base_geo;
-    geo_biome = mix(geo_biome, 0.10, basin_factor * 0.7);
-    geo_biome = mix(geo_biome, 0.35, canyon_factor * 0.8);
-    geo_biome = mix(geo_biome, 0.65, fault_factor * 0.75);
+    geo_biome = mix(geo_biome, 0.08, basin_factor * 0.75);
+    geo_biome = mix(geo_biome, 0.48, canyon_factor * 0.80);
+    geo_biome = mix(geo_biome, 0.68, fault_factor * 0.75);
 
     return clamp(geo_biome, 0.0, 1.0);
 }
@@ -896,7 +908,7 @@ MicroDetailResult evaluateMicroDetail(
     float dryFactor = min(submergence, 1.0 - wetness_mask * 0.85);
 
     // Conservative amplitude in meters at lambda = 20m; halves per octave so slope stays gentle
-    float amp = mix(0.025, 0.12, rockiness) * mix(0.2, 1.0, dryFactor);
+    float amp = mix(0.08, 0.45, rockiness) * mix(0.25, 1.0, dryFactor);
 
     // Match terrain.frag's exact domain warp and tangent orientation
     mat3 warpNoiseGrad;
