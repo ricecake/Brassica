@@ -88,34 +88,65 @@ float thermalInertia = mix(0.35, 0.92, clamp(me1.groundwater * 2.0 + (me1.elevat
 float skinTempC      = climateTempC + (1.0 - thermalInertia) * (8.0 * solarHeating - 3.0);
 
 
-	// 2. POSITIONAL WIND VECTOR -- shared helpers/wind.glsl model, so the CA's own advection and
-	// the visual flow derived from it below agree instead of each inventing its own circulation.
-// 2. POSITIONAL WIND VECTOR
+	// 2. POSITIONAL & TOPOGRAPHIC WIND VECTOR
 	vec2 prevailingWind = getPrevailingWind(lat);
 
-	// Create a slow-moving, large-scale noise vector to act as high/low pressure systems
 	vec2 stormOffset = vec2(uTime * 0.002, uTime * 0.001);
 	float pNoiseX = dot_noise_fbm(vec3(pos.x, pos.y, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
 	float pNoiseY = dot_noise_fbm(vec3(pos.x + 500.0, pos.y - 500.0, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
 	vec2 pressureDeflection = vec2(pNoiseX * 2.0 - 1.0, pNoiseY * 2.0 - 1.0);
-
-	// A third sample at the same storm-scale frequency/drift as the two above, but a different
-	// spatial offset so it isn't correlated with wind direction -- used below as a large-scale,
-	// slowly-moving bias on cloud coverage (low pressure -> more coverage, high pressure ->
-	// less), so whole regions can swing toward genuinely clear or overcast instead of coverage
-	// only ever varying pixel-to-pixel within a fairly narrow band. dot_noise_fbm's output is
-	// already roughly zero-mean (unlike pNoiseX/Y above, this is used directly, not remapped as
-	// if it were [0,1]). Visual coverage derivation only -- never read back into the CA's own
-	// physical state (airMoisture/rain/etc.), so it has no knock-on effect on biomes or
-	// vegetation.
 	float pressureAnomaly = dot_noise_fbm(vec3(pos.x + 1000.0, pos.y + 1000.0, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
 
-	// Blend prevailing wind with the pressure systems (adjust 0.6 / 0.4 mix to tune the "swirliness")
-	vec2 dynamicWind = prevailingWind * 0.6 + pressureDeflection * 0.4;
+	vec2 synopticWind = prevailingWind * 0.6 + pressureDeflection * 0.4;
+	float baseSpeed   = max(length(prevailingWind), 0.1);
+	vec2 synopticDir  = normalize(synopticWind);
 
-	// Keep the original wind magnitude to preserve your advection pacing
-	dynamicWind = normalize(dynamicWind) * max(length(prevailingWind), 0.1);
+	// Sample terrain elevation gradient from inMapStorageIdx1
+	float hE = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], ivec2((pos.x + 1) % dim, pos.y)).r;
+	float hW = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], ivec2((pos.x - 1 + dim) % dim, pos.y)).r;
+	float hN = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], ivec2(pos.x, (pos.y + 1) % dim)).r;
+	float hS = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], ivec2(pos.x, (pos.y - 1 + dim) % dim)).r;
 
+	vec2  gradElev   = vec2(hE - hW, hN - hS) * 0.5;
+	float smoothElev = (me1.elevation * 2.0 + hE + hW + hN + hS) / 6.0;
+	float slopeLen   = length(gradElev);
+
+	// Froude blocking: low hills/mountains (<=0.38) flow OVER; tall alpine ranges (>=0.72) split AROUND
+	float effectiveElev = smoothElev / clamp(0.75 + 0.35 * baseSpeed, 0.75, 1.35);
+	float blockFactor   = smoothstep(0.36, 0.72, effectiveElev);
+	float slopeEngage   = smoothstep(0.004, 0.045, slopeLen);
+
+	vec2  topoDir       = synopticDir;
+	float speedMult     = 1.0;
+	float orographicLift = 0.0;
+
+	if (slopeLen > 1e-5) {
+		vec2 uphill   = gradElev / slopeLen;
+		vec2 contourL = vec2(-uphill.y, uphill.x);
+
+		// Smooth bifurcation around tall peaks without a hard sign() seam at the stagnation nose
+		float splitSide  = clamp(dot(synopticDir, contourL) / 0.25, -1.0, 1.0);
+		vec2  aroundDir  = normalize(mix(synopticDir, contourL * splitSide, 0.92));
+
+		float facing     = dot(synopticDir, uphill); // +1 windward, -1 leeward
+		float windward   = smoothstep(-0.20, 0.35, facing);
+		float leeward    = smoothstep(0.0, -0.65, facing);
+
+		// Flow around tall mountains on windward flanks; gentle channeling over low mountains
+		float aroundBlend = slopeEngage * mix(0.22, 0.92, blockFactor) * windward;
+		topoDir = normalize(mix(synopticDir, aroundDir, aroundBlend));
+
+		// Accelerate over low ridges and around tall mountain shoulders; shelter leeward wakes
+		float overCrestBoost = 1.0 + 0.25 * slopeEngage * (1.0 - blockFactor);
+		float shoulderBoost  = 1.0 + 0.35 * slopeEngage * blockFactor * (1.0 - abs(facing));
+		float leeShelter     = 1.0 - 0.50 * leeward * blockFactor * slopeEngage;
+		speedMult = overCrestBoost * shoulderBoost * leeShelter;
+
+		// Positive on windward ascent (cloud buildup), negative on leeward descent (rain shadow)
+		orographicLift = dot(topoDir, gradElev) * mix(1.0, 0.45, blockFactor);
+	}
+
+	vec2 dynamicWind = topoDir * (baseSpeed * speedMult);
 	ivec2 windDir = getDiscretizedWindOffset(dynamicWind, vec3(pos.x, 0.0, pos.y), uTime);
 
 	// 3. ADVECTION, GROUND WATER LEVEL & CONDENSATION
@@ -288,24 +319,19 @@ next2.aerosol     = max(0.0, me2.aerosol + dustGen + fireAerosol - rain * 1.5 - 
 	// Derive and write outputs for Weather and Biome maps
 	// -------------------------------------------------------------
 
-	// 1. Calculate the stable macro-climate coverage probability
+	// 1. Calculate the stable macro-climate coverage probability (with windward lift / lee rain shadow)
 	float frontCoverageBoost = smoothstep(1.0, 3.5, frontalLift) * 0.4;
-	// pressureAnomaly (computed above, alongside the wind deflection noise) biases this
-	// regionally and over time -- without it, baseCoverage is driven almost entirely by
-	// airMoisture/rain, which rarely swing far enough to produce a genuinely clear or overcast
-	// sky; this is what lets a passing high- or low-pressure system actually do that.
+	float orographicBoost    = clamp(orographicLift * 6.5, -0.25, 0.35);
 	const float kPressureCoverageInfluence = 0.5;
 	float baseCoverage = clamp(
-		next1.airMoisture * 0.8 + rain * 2.0 + frontCoverageBoost + pressureAnomaly * kPressureCoverageInfluence,
+		next1.airMoisture * 0.8 + rain * 2.0 + frontCoverageBoost + orographicBoost + pressureAnomaly * kPressureCoverageInfluence,
 		0.0,
 		1.0
 	);
-	// Boost macro-climate cloud coverage heavily along active weather fronts
 
-	// 2. Flowing coordinates, using the same prevailingWind computed above for the CA's own
-	// advection -- previously recomputed an entire second hadley/ferrel/polar blend here that
-	// could (and did) disagree with the CA step's own wind.
-	vec2 flowPos = vec2(pos) - (prevailingWind * uTime * 0.05);
+	// 2. Flowing coordinates steered by topographically deflected wind
+	vec2 streamlineWarp = (dynamicWind - prevailingWind) * 22.0;
+	vec2 flowPos = vec2(pos) - (dynamicWind * uTime * 0.05) - streamlineWarp;
 
 	// 3. Sample noise for the coverage shape, plus a second, higher-frequency pass purely for
 	// edge texture/detail (not fed back into the CA's physical state, just the visual coverage

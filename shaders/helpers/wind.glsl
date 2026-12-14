@@ -144,7 +144,7 @@ struct WindSample {
 	float phase;     // Advecting ripple phase in radians [0, TAU)
 };
 
-vec3 getLocalWind(vec3 worldPos, uint timeMs) {
+vec3 getLocalWind(vec3 worldPos, uint timeMs, float terrainHeight, vec3 terrainNormal) {
     float timeSec = float(timeMs % 3600000u) * 0.001;
     vec3 base = getPrevailingWind3(worldPos);
 
@@ -156,7 +156,6 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
         vec3(1.7320508, 1.4142136, 1.0),
         warp
     );
-    // For k=1 ABC flows, curl(warp) == warp identically
 
     vec3 warpPos = worldPos - 250.0 * warp;
 
@@ -180,7 +179,7 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
     float tailT = max(0.0, x - 0.25 * wavelength);
     float wave  = onset * quaImpulse(k, x) * trunc_fallof(tailT, 0.75 * wavelength);
 
-    // 4. Wave-front normal steering & directional front compression (non-constant)
+    // 4. Wave-front normal steering & directional front compression
     vec3 forward3 = vec3(forward.x, 0.0, forward.y);
     vec3 right3   = vec3(right.x, 0.0, right.y);
 
@@ -194,11 +193,11 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
     float leadingSurge   = smoothstep(0.25 * wavelength, 0.0, x) * wave;
     float turbIntensity  = clamp(0.15 + 0.85 * frontSteepness + 0.35 * leadingSurge, 0.0, 1.35);
 
-    // 5. Project Beltrami swirl into front frame (using warp directly as curl)
+    // 5. Project Beltrami swirl into front frame
     float curlAlong = dot(warp.xz, frontDir);
     float curlCross = dot(warp.xz, frontRight);
 
-    // 6. Ambient breeze floor + short-wavelength traveling grass ripple (~14m, ~0.85 Hz)
+    // 6. Ambient breeze floor + short-wavelength traveling grass ripple
     float gustEnv     = mix(0.22, 1.0, wave);
     float ripplePhase = dot(warpPos.xz, frontDir) * 0.45 - timeSec * 5.2;
     float grassRipple = 1.0 + 0.18 * gustEnv * sin(ripplePhase);
@@ -207,8 +206,56 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs) {
     vec2  horizontal   = baseSpeed * (forwardScale * frontDir + (0.60 * turbIntensity * curlCross) * frontRight);
     float vertical     = base.y + baseSpeed * (0.25 * turbIntensity * warp.y);
 
-	// return base*gustEnv;
-    return vec3(horizontal.x, vertical, horizontal.y) * gustEnv;
+    vec3 rawWind = vec3(horizontal.x, vertical, horizontal.y) * gustEnv;
+
+    // 7. Topographic deflection: flow OVER hills/low mountains, AROUND very tall mountains
+    vec2  uphillXZ = -terrainNormal.xz;
+    float slopeMag = length(uphillXZ);
+    if (slopeMag > 1e-4) {
+        float agl        = max(0.0, worldPos.y - terrainHeight);
+        float tallFactor = smoothstep(2200.0, 3800.0, terrainHeight);
+
+        // Boundary-layer influence decays higher above tall ranges
+        float influenceScale   = mix(650.0, 2400.0, tallFactor);
+        float terrainInfluence = exp(-agl / influenceScale);
+
+        // Project onto surface tangent plane so flow climbs up/over hills & low mountains
+        vec3 tangentWind = rawWind - terrainNormal * dot(rawWind, terrainNormal);
+        float overBoost  = 1.0 + 0.35 * smoothstep(0.08, 0.45, slopeMag) * (1.0 - tallFactor);
+        vec3 overWind    = tangentWind * overBoost;
+
+        // Horizontal contour splitting around very tall mountains
+        vec2 rawDirXZ    = (length(rawWind.xz) > 1e-4) ? normalize(rawWind.xz) : forward;
+        vec2 uphillDir   = uphillXZ / slopeMag;
+        vec2 contourL    = vec2(-uphillDir.y, uphillDir.x);
+        float splitSide  = clamp(dot(rawDirXZ, contourL) / 0.25, -1.0, 1.0);
+        vec2 contourDir  = contourL * splitSide;
+
+        float facing     = dot(rawDirXZ, uphillDir);
+        float windward   = smoothstep(-0.15, 0.35, facing);
+        float leeward    = smoothstep(0.0, -0.65, facing);
+        float aroundMask = tallFactor * smoothstep(0.08, 0.42, slopeMag) * windward;
+
+        vec2  aroundXZ     = normalize(mix(rawDirXZ, contourDir, 0.90));
+        float shoulderGain = 1.0 + 0.40 * aroundMask * (1.0 - abs(facing));
+        float stagDamp     = 1.0 - 0.55 * tallFactor * pow(max(0.0, facing), 2.0);
+        float leeShelter   = 1.0 - 0.60 * leeward * tallFactor * smoothstep(0.10, 0.45, slopeMag);
+
+        vec3 aroundWind = vec3(
+            aroundXZ.x * length(rawWind.xz) * shoulderGain * stagDamp * leeShelter,
+            overWind.y * (1.0 - 0.85 * aroundMask) * leeShelter,
+            aroundXZ.y * length(rawWind.xz) * shoulderGain * stagDamp * leeShelter
+        );
+
+        vec3 shapedWind = mix(overWind, aroundWind, tallFactor);
+        rawWind = mix(rawWind, shapedWind, terrainInfluence);
+    }
+
+    return rawWind;
+}
+
+vec3 getLocalWind(vec3 worldPos, uint timeMs) {
+    return getLocalWind(worldPos, timeMs, 0.0, vec3(0.0, 1.0, 0.0));
 }
 
 

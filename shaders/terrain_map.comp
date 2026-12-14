@@ -53,12 +53,11 @@ void main() {
     vec3 p = vec3(worldX, 0.0, worldZ);
     float eps = 10.0; // 10m finite difference
 
-    TerrainConfig cfg = TerrainConfig(0.00001, -100.0, 1000.0, 0.14, 0.5);
     float h0;
     vec3 normal;
     float waterLevel = 0.0;
 
-    h0 = evaluate_terrain_analytical(p, 0.1, 0.75, cfg, normal, waterLevel);
+    h0 = evaluate_terrain_analytical(p, 0.1, 0.75, terrainConfiguration, normal, waterLevel);
 
     vec3 color = getTerrainMapColor(h0, normal, waterLevel);
 
