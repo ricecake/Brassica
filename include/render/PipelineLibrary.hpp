@@ -73,7 +73,7 @@ namespace brassica::render {
 		vk::CullModeFlags cullMode = vk::CullModeFlagBits::eBack;
 		bool              depthTest = false;
 		bool              depthWrite = false;
-		vk::CompareOp     depthCompareOp = vk::CompareOp::eLess;
+		vk::CompareOp     depthCompareOp = vk::CompareOp::eGreater;
 		BlendMode         blendMode = BlendMode::Opaque;
 		StencilMode       stencilMode = StencilMode::Disabled;
 

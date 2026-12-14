@@ -274,7 +274,7 @@ void main() {
 		vec4 ray_view = uInvProjMatrix * vec4(ndc, -1.0, 1.0);
 		ray_view = vec4(ray_view.xy, -1.0, 0.0);
 		vec3 worldDir = normalize((uInvViewMatrix * ray_view).xyz);
-		bool isSkyPixel = centerDepth >= 1.0;
+		bool isSkyPixel = centerDepth <= 0.0;
 
 		// Real local cloud opacity, sampled directly from the raymarch's own accumulated
 		// transmittance (a plain texture -- no stencil involved) rather than a hard classification

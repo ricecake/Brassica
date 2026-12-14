@@ -87,7 +87,7 @@ namespace brassica {
 			aspectRatio = aspect;
 			UpdateOrientation();
 			viewMatrix = glm::lookAt(position, position + GetForward(), GetUp());
-			projMatrix = glm::perspective(fov, aspectRatio, nearPlane, farPlane);
+			projMatrix = glm::perspectiveRH_ZO(fov, aspectRatio, farPlane, nearPlane); // Reverse-Z [0, 1]: near -> 1, far -> 0
 			projMatrix[1][1] *= -1.0f; // Vulkan inverted Y
 
 			viewProjMatrix = projMatrix * viewMatrix;
@@ -96,7 +96,7 @@ namespace brassica {
 			invProjMatrix = glm::inverse(projMatrix);
 			invViewProjMatrix = glm::inverse(viewProjMatrix);
 
-			// Extract frustum planes from viewProjMatrix (Gribb-Hartmann method)
+			// Extract frustum planes from viewProjMatrix (Gribb-Hartmann method for Reverse-Z [0, 1])
 			const glm::mat4& m = viewProjMatrix;
 			frustumPlanes[0] =
 				glm::vec4(m[0][3] + m[0][0], m[1][3] + m[1][0], m[2][3] + m[2][0], m[3][3] + m[3][0]); // Left
@@ -107,9 +107,9 @@ namespace brassica {
 			frustumPlanes[3] =
 				glm::vec4(m[0][3] - m[0][1], m[1][3] - m[1][1], m[2][3] - m[2][1], m[3][3] - m[3][1]); // Top
 			frustumPlanes[4] =
-				glm::vec4(m[0][3] + m[0][2], m[1][3] + m[1][2], m[2][3] + m[2][2], m[3][3] + m[3][2]); // Near
+				glm::vec4(m[0][3] - m[0][2], m[1][3] - m[1][2], m[2][3] - m[2][2], m[3][3] - m[3][2]); // Near (z <= w)
 			frustumPlanes[5] =
-				glm::vec4(m[0][3] - m[0][2], m[1][3] - m[1][2], m[2][3] - m[2][2], m[3][3] - m[3][2]); // Far
+				glm::vec4(m[0][2], m[1][2], m[2][2], m[3][2]); // Far (z >= 0)
 
 			for (int i = 0; i < 6; ++i) {
 				float len = glm::length(glm::vec3(frustumPlanes[i]));

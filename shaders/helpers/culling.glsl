@@ -21,8 +21,8 @@ bool isAABBVisible(vec3 relMinB, vec3 relMaxB, mat4 vp, vec3 margin, float plane
 	planes[1] = vec4(vp[0][3] - vp[0][0], vp[1][3] - vp[1][0], vp[2][3] - vp[2][0], vp[3][3] - vp[3][0]); // Right
 	planes[2] = vec4(vp[0][3] + vp[0][1], vp[1][3] + vp[1][1], vp[2][3] + vp[2][1], vp[3][3] + vp[3][1]); // Bottom
 	planes[3] = vec4(vp[0][3] - vp[0][1], vp[1][3] - vp[1][1], vp[2][3] - vp[2][1], vp[3][3] - vp[3][1]); // Top
-	planes[4] = vec4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]); // Near (Vulkan 0 <= z <= w)
-	planes[5] = vec4(vp[0][3] - vp[0][2], vp[1][3] - vp[1][2], vp[2][3] - vp[2][2], vp[3][3] - vp[3][2]); // Far
+	planes[4] = vec4(vp[0][3] - vp[0][2], vp[1][3] - vp[1][2], vp[2][3] - vp[2][2], vp[3][3] - vp[3][2]); // Near (Reverse-Z: z <= w)
+	planes[5] = vec4(vp[0][2], vp[1][2], vp[2][2], vp[3][2]); // Far (Reverse-Z: z >= 0)
 
 	for (int i = 0; i < 6; i++) {
 		vec3 pVertex = relMinB;
@@ -68,10 +68,8 @@ bool isBeyondHorizon(float tileDist, float tileMaxYAboveRef, float camAltitudeAb
 	return tileDist > horizonSum + slack;
 }
 
-// HiZ AABB Occlusion Culling for standard depth buffers (0.0 = near, 1.0 = far -- this engine's
-// actual convention: Engine.cpp builds its projection with plain glm::perspective, no reverse-Z
-// remap, and GraphicsPipelineState's own default depthCompareOp is eLess, matching every other
-// node that writes GBufferDepth. Smallest NDC depth = point CLOSEST to camera here, not largest).
+// HiZ AABB Occlusion Culling for Reverse-Z depth buffers (1.0 = near, 0.0 = far -- largest
+// NDC depth = point CLOSEST to camera, smallest NDC depth = point FURTHEST from camera).
 // relMinB, relMaxB: Camera-relative AABB bounds (camera at origin).
 // viewProjRel: View-projection matrix in camera-relative space.
 // hizIndex: Bindless sampled texture index for RG32F HiZ texture (x = minDepth, y = maxDepth).
@@ -92,7 +90,7 @@ bool isAABBOccludedByHiZ(vec3 relMinB, vec3 relMaxB, mat4 viewProjRel, uint hizI
 
 	vec2 minUV = vec2(1.0);
 	vec2 maxUV = vec2(0.0);
-	float aabbMinDepth = 1.0; // Standard Z: smallest NDC depth = point CLOSEST to camera
+	float aabbMaxDepth = 0.0; // Reverse Z: largest NDC depth = point CLOSEST to camera
 
 	for (int i = 0; i < 8; ++i) {
 		vec4 clipPos = viewProjRel * vec4(corners[i], 1.0);
@@ -104,7 +102,7 @@ bool isAABBOccludedByHiZ(vec3 relMinB, vec3 relMaxB, mat4 viewProjRel, uint hizI
 
 		minUV = min(minUV, uv);
 		maxUV = max(maxUV, uv);
-		aabbMinDepth = min(aabbMinDepth, ndc.z);
+		aabbMaxDepth = max(aabbMaxDepth, ndc.z);
 	}
 
 	minUV = clamp(minUV, vec2(0.0), vec2(1.0));
@@ -156,33 +154,33 @@ bool isAABBOccludedByHiZ(vec3 relMinB, vec3 relMaxB, mat4 viewProjRel, uint hizI
 		mipLevel
 	).rg;
 
-	// Standard Z: .g channel is maxDepth (furthest scene surface depth in that region) -- the
-	// conservative upper bound every pixel in the region is guaranteed to be at or in front of.
-	float maxSceneDepth = max(max(d00.y, d10.y), max(d01.y, d11.y));
+	// Reverse Z: .r channel is minDepth (furthest scene surface depth in that region) -- the
+	// conservative lower bound every pixel in the region is guaranteed to be at or in front of.
+	float minSceneDepth = min(min(d00.x, d10.x), min(d01.x, d11.x));
 
-	if (maxSceneDepth >= 1.0) {
+	if (minSceneDepth <= 0.0) {
 		return false; // region touches the far plane/background -- can't claim full occlusion
 	}
 
 	const float depthSlack = 0.0005;
-	return (maxSceneDepth + depthSlack) < aabbMinDepth;
+	return aabbMaxDepth < (minSceneDepth - depthSlack);
 }
 
-// Conservative "nearest possible real surface" query over a screen-space UV rect -- the min-
-// depth counterpart to isAABBOccludedByHiZ's occlusion test above (same mip-selection shape,
-// reused), but answering a different question: not "is this AABB occluded," just "what's the
-// closest any real geometry gets within this rect," so a caller marching a ray through that
-// rect's footprint knows how far it can go before it's guaranteed to have passed real geometry
-// for at least part of that footprint. Returns 1.0 (far-plane sentinel) if hizIndex is invalid.
+// Conservative "nearest possible real surface" query over a screen-space UV rect -- the counterpart
+// to isAABBOccludedByHiZ's occlusion test above (same mip-selection shape, reused), but answering
+// a different question: not "is this AABB occluded," just "what's the closest any real geometry
+// gets within this rect," so a caller marching a ray through that rect's footprint knows how far
+// it can go before it's guaranteed to have passed real geometry for at least part of that
+// footprint. Returns 0.0 (far-plane sentinel in Reverse-Z) if hizIndex is invalid.
 float sampleMinDepthInRect(vec2 minUV, vec2 maxUV, uint hizIndex) {
 	if (hizIndex == 0u) {
-		return 1.0;
+		return 0.0;
 	}
 
 	minUV = clamp(minUV, vec2(0.0), vec2(1.0));
 	maxUV = clamp(maxUV, vec2(0.0), vec2(1.0));
 	if (minUV.x >= maxUV.x || minUV.y >= maxUV.y) {
-		return 1.0;
+		return 0.0;
 	}
 
 	ivec2 hizTexSize = textureSize(
@@ -190,7 +188,7 @@ float sampleMinDepthInRect(vec2 minUV, vec2 maxUV, uint hizIndex) {
 		0
 	);
 	if (hizTexSize.x <= 0 || hizTexSize.y <= 0) {
-		return 1.0;
+		return 0.0;
 	}
 
 	vec2 sizeInPixels = (maxUV - minUV) * vec2(hizTexSize);
@@ -211,8 +209,8 @@ float sampleMinDepthInRect(vec2 minUV, vec2 maxUV, uint hizIndex) {
 	vec2 d01 = textureLod(sampler2D(uTextures2D[nonuniformEXT(hizIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]), uv01, mipLevel).rg;
 	vec2 d11 = textureLod(sampler2D(uTextures2D[nonuniformEXT(hizIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]), uv11, mipLevel).rg;
 
-	// .r channel = minDepth (nearest real surface in that mip texel's footprint).
-	return min(min(d00.x, d10.x), min(d01.x, d11.x));
+	// Reverse Z: .g channel = maxDepth (nearest real surface in that mip texel's footprint).
+	return max(max(d00.y, d10.y), max(d01.y, d11.y));
 }
 
 #endif // BRASSICA_CULLING_GLSL
