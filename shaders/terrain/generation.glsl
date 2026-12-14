@@ -177,6 +177,7 @@ void evaluate_tectonics_geocentric(
     vec3 p_local, float k_crumple,
     out float out_base_h, out vec3 out_grad_h,
     out float out_fault,  out vec3 out_grad_f,
+    out float out_orogeny, out vec3 out_grad_orogeny,
     out vec3 out_vel,     out mat3 out_J_vel,
     out vec3 P_geo, out vec3 dP_dx, out vec3 dP_dz,
     out vec3 out_grad_I1)
@@ -198,43 +199,42 @@ void evaluate_tectonics_geocentric(
         max_kd_crump = max(max_kd_crump, k_crumple * d);
     }
 
-    float sum_w_macro = 0.0; float sum_h = 0.0;
-    vec3 grad_w_macro = vec3(0.0); vec3 grad_h = vec3(0.0);
+    float sum_w_macro  = 0.0; float sum_h = 0.0;
+    float sum_w2_macro = 0.0;
+    vec3 grad_w_macro  = vec3(0.0); vec3 grad_h = vec3(0.0);
+    vec3 grad_w2_macro = vec3(0.0);
 
-    float sum_w_crump = 0.0;  vec3 sum_v = vec3(0.0);
+    float sum_w_crump  = 0.0; vec3 sum_v = vec3(0.0);
     float sum_w2_crump = 0.0;
-    vec3 grad_w_crump = vec3(0.0); mat3 J_sum_v = mat3(0.0);
+    vec3 grad_w_crump  = vec3(0.0); mat3 J_sum_v = mat3(0.0);
     vec3 grad_w2_crump = vec3(0.0);
 
-    // Second-derivative accumulators for I1 = trace(J_vel), needed by uplift's gradient below.
-    // dw_crump_i is a scalar multiple of S_i (dw_crump_i = k_crumple*w_crump_i*S_i), which is what
-    // keeps H_grad_w_crump (the Hessian of sum_w_crump) a simple closed-form per-plate sum instead
-    // of needing a separately-tracked second derivative.
-    float sum_w2v_dot = 0.0;
+    float sum_w2v_dot      = 0.0;
     vec3  grad_sum_w2v_dot = vec3(0.0);
-    mat3  H_grad_w_crump = mat3(0.0);
+    mat3  H_grad_w_crump   = mat3(0.0);
 
     for(int i = 0; i < plates.length(); i++) {
         vec3 S = plates[i].seed_dir;
         float d = dot(P_geo, S);
 
-        float w_macro = exp(plates[i].k * d - max_kd_macro);
-        vec3 dw_macro = plates[i].k * w_macro * S;
+        float w_macro  = exp(plates[i].k * d - max_kd_macro);
+        vec3  dw_macro = plates[i].k * w_macro * S;
 
-        sum_w_macro  += w_macro;
-        sum_h        += w_macro * plates[i].height;
-        grad_w_macro += dw_macro;
-        grad_h       += plates[i].height * dw_macro;
+        sum_w_macro   += w_macro;
+        sum_h         += w_macro * plates[i].height;
+        grad_w_macro  += dw_macro;
+        grad_h        += plates[i].height * dw_macro;
+        sum_w2_macro  += w_macro * w_macro;
+        grad_w2_macro += 2.0 * w_macro * dw_macro;
 
-        float w_crump = exp(k_crumple * d - max_kd_crump);
-        vec3 dw_crump = k_crumple * w_crump * S;
+        float w_crump  = exp(k_crumple * d - max_kd_crump);
+        vec3  dw_crump = k_crumple * w_crump * S;
 
-        sum_w_crump  += w_crump;
-        sum_v        += w_crump * plates[i].velocity;
-        grad_w_crump += dw_crump;
-        J_sum_v      += outerProduct(plates[i].velocity, dw_crump);
-
-        sum_w2_crump += w_crump * w_crump;
+        sum_w_crump   += w_crump;
+        sum_v         += w_crump * plates[i].velocity;
+        grad_w_crump  += dw_crump;
+        J_sum_v       += outerProduct(plates[i].velocity, dw_crump);
+        sum_w2_crump  += w_crump * w_crump;
         grad_w2_crump += 2.0 * w_crump * dw_crump;
 
         float velDotS = dot(plates[i].velocity, S);
@@ -243,38 +243,43 @@ void evaluate_tectonics_geocentric(
         H_grad_w_crump   += (k_crumple * k_crumple * w_crump) * outerProduct(S, S);
     }
 
-    float inv_W_macro = 1.0 / sum_w_macro;
+    float inv_W_macro  = 1.0 / sum_w_macro;
+    float inv_W_macro2 = inv_W_macro * inv_W_macro;
     out_base_h = sum_h * inv_W_macro;
     out_grad_h = (grad_h - out_base_h * grad_w_macro) * inv_W_macro;
 
-    float inv_W_crump = 1.0 / sum_w_crump;
+    // Broad 40-90 km orogenic mountain belt mask from macro plate boundaries
+    float sum_N2_macro  = sum_w2_macro * inv_W_macro2;
+    float raw_orogeny   = 1.0 - sum_N2_macro;
+    float max_orog_exp  = 0.55;
+    float t_orog        = clamp(raw_orogeny / max_orog_exp, 0.0, 1.0);
+    out_orogeny         = t_orog * t_orog * (3.0 - 2.0 * t_orog);
+    float d_smooth_orog = 6.0 * t_orog * (1.0 - t_orog) / max_orog_exp;
+    vec3  raw_grad_orog = -(grad_w2_macro - 2.0 * sum_N2_macro * sum_w_macro * grad_w_macro) * inv_W_macro2;
+    out_grad_orogeny    = raw_grad_orog * d_smooth_orog;
+
+    float inv_W_crump  = 1.0 / sum_w_crump;
     float inv_W_crump2 = inv_W_crump * inv_W_crump;
 
     out_vel   = sum_v * inv_W_crump;
     out_J_vel = (J_sum_v - outerProduct(out_vel, grad_w_crump)) * inv_W_crump;
 
-    // grad_I1 = d(trace(J_vel))/d(P_geo). trace(J_vel) = k_crumple*sum_w2v_dot*inv_W_crump -
-    // dot(sum_v,grad_w_crump)*inv_W_crump^2 (an algebraic identity, since trace(outerProduct(a,b))
-    // = dot(a,b)); differentiating that closed form once more via the product/quotient rule gives
-    // the expression below. H_grad_w_crump is symmetric (built from outerProduct(S,S) terms), so
-    // transpose(H_grad_w_crump)*sum_v below is interchangeable with H_grad_w_crump*sum_v.
     float B_quantity = dot(sum_v, grad_w_crump);
-    vec3  grad_B = transpose(J_sum_v) * grad_w_crump + H_grad_w_crump * sum_v;
+    vec3  grad_B     = transpose(J_sum_v) * grad_w_crump + H_grad_w_crump * sum_v;
 
     out_grad_I1 = k_crumple * inv_W_crump * grad_sum_w2v_dot
                 - grad_B * inv_W_crump2
                 + (2.0 * B_quantity * inv_W_crump2 * inv_W_crump - k_crumple * sum_w2v_dot * inv_W_crump2) * grad_w_crump;
 
-    float sum_N2_crump = sum_w2_crump * inv_W_crump2;
-    float raw_fault = 1.0 - sum_N2_crump;
-    float max_fault_expected = 0.55;
+    float sum_N2_crump  = sum_w2_crump * inv_W_crump2;
+    float raw_fault     = 1.0 - sum_N2_crump;
+    float max_fault_exp = 0.55;
+    float t_fault       = clamp(raw_fault / max_fault_exp, 0.0, 1.0);
+    out_fault           = t_fault * t_fault * (3.0 - 2.0 * t_fault);
 
-    float t_fault = clamp(raw_fault / max_fault_expected, 0.0, 1.0);
-    out_fault = t_fault * t_fault * (3.0 - 2.0 * t_fault);
-
-    float d_smooth_fault = 6.0 * t_fault * (1.0 - t_fault) / max_fault_expected;
-    vec3 raw_grad_f = -(grad_w2_crump - 2.0 * sum_N2_crump * sum_w_crump * grad_w_crump) * inv_W_crump2;
-    out_grad_f = raw_grad_f * d_smooth_fault;
+    float d_smooth_fault = 6.0 * t_fault * (1.0 - t_fault) / max_fault_exp;
+    vec3  raw_grad_f     = -(grad_w2_crump - 2.0 * sum_N2_crump * sum_w_crump * grad_w_crump) * inv_W_crump2;
+    out_grad_f           = raw_grad_f * d_smooth_fault;
 }
 
 // -----------------------------------------------------------------------------
@@ -328,6 +333,8 @@ struct TectonicsResult {
     vec3  grad_base_h;
     float fault_mask;
     vec3  grad_fault;
+    float orogeny_belt;
+    vec3  grad_orogeny;
     vec3  vel;
     mat3  J_vel;
     vec3  P_geo;
@@ -336,27 +343,21 @@ struct TectonicsResult {
     float collision_intensity;
 };
 
-// Region 1+2: tectonic plates (base elevation, fault lines, plate velocity field) plus the
-// collision uplift they drive. warpOctaves is the domain-warp fbm run ahead of the per-plate
-// evaluation itself.
 TectonicsResult evaluateTectonics(vec3 p_local, int warpOctaves) {
     mat3 J_tectonicWarp;
-    vec3 tectonicWarp = cross_noise_fbm(16*p_local / FAKE_PLANET_RADIUS, warpOctaves, 0.0, J_tectonicWarp);
+    vec3 tectonicWarp = cross_noise_fbm(16.0 * p_local / FAKE_PLANET_RADIUS, warpOctaves, 0.0, J_tectonicWarp);
     vec3 p_tectonic = p_local + 20000.0 * tectonicWarp;
 
     TectonicsResult result;
-    float k_crumple = 350.0;
+    float k_crumple = 140.0;
     vec3  dP_dx, dP_dz, grad_I1;
 
     evaluate_tectonics_geocentric(p_tectonic, k_crumple,
-        result.base_h, result.grad_base_h, result.fault_mask, result.grad_fault,
+        result.base_h, result.grad_base_h,
+        result.fault_mask, result.grad_fault,
+        result.orogeny_belt, result.grad_orogeny,
         result.vel, result.J_vel, result.P_geo, dP_dx, dP_dz, grad_I1);
 
-    // dP_dx/dP_dz above are d(P_geo)/d(p_tectonic.x/z), but p_tectonic is itself a warped
-    // function of p_local (20000-unit-amplitude cross-noise warp, comparable in scale to a
-    // plate boundary's own width) -- correct them into d(P_geo)/d(p_local.x/z) via the warp's
-    // own Jacobian so downstream slope/normal math differentiates the thing that's actually
-    // being evaluated, not the pre-warp position.
     {
         float warpChain = 20000.0 * 16.0 / FAKE_PLANET_RADIUS;
         vec3  dPTectonic_dLocalX = vec3(1.0, 0.0, 0.0) + warpChain * J_tectonicWarp[0];
@@ -366,20 +367,21 @@ TectonicsResult evaluateTectonics(vec3 p_local, int warpOctaves) {
         result.dP_dz = dP_dx * dPTectonic_dLocalZ.x + dP_dz * dPTectonic_dLocalZ.z;
     }
 
-    // Uplift
-    mat3 S = 0.5 * (result.J_vel + transpose(result.J_vel));
+    // Convergent crustal thickening across both the acute fault spine and broad orogenic belt
+    mat3  S  = 0.5 * (result.J_vel + transpose(result.J_vel));
     float I1 = S[0][0] + S[1][1] + S[2][2];
-    result.collision_intensity = smoothstep(-0.5, -2.0, I1);
-    float uplift = result.collision_intensity * 0.4;
-    result.base_h += uplift;
+    result.collision_intensity = smoothstep(-0.2, -1.5, I1);
 
-    // d(collision_intensity)/dI1, matching GLSL smoothstep's own cubic (edge0=-0.5 > edge1=-2.0,
-    // so this is decreasing in I1; zero outside the transition band, same as smoothstep's clamp).
-    float t_uplift = clamp((I1 - (-0.5)) / (-2.0 - (-0.5)), 0.0, 1.0);
+    float belt_factor = mix(0.35, 1.0, result.orogeny_belt);
+    float uplift      = result.collision_intensity * 0.45 * belt_factor;
+    result.base_h    += uplift;
+
+    float t_uplift = clamp((I1 - (-0.2)) / (-1.5 - (-0.2)), 0.0, 1.0);
     float d_collision_dI1 = (t_uplift > 0.0 && t_uplift < 1.0)
-        ? (6.0 * t_uplift * (1.0 - t_uplift) / (-2.0 - (-0.5)))
+        ? (6.0 * t_uplift * (1.0 - t_uplift) / (-1.5 - (-0.2)))
         : 0.0;
-    result.grad_base_h += (d_collision_dI1 * 0.4) * grad_I1;
+    result.grad_base_h += (d_collision_dI1 * 0.45 * belt_factor) * grad_I1
+                        + (result.collision_intensity * 0.45 * 0.65) * result.grad_orogeny;
 
     return result;
 }
@@ -408,43 +410,48 @@ ContinentResult evaluateContinentAndBiomeRegions(
 ) {
     ContinentResult result;
 
-    vec3 grad_base_noise;
-    float base_noise = dot_noise_fbm(P_noise, continentOctaves, phase+32, grad_base_noise);
-    float base_noise_amp = 0.95;
-    // Evaluate macro biome noise to separate plains from hill country
-    vec3 grad_macro_noise;
-    float macro_noise = dot_noise_fbm(P_noise * 0.1, macroOctaves, phase+123.0, grad_macro_noise);
+    vec3  grad_base_noise;
+    float base_noise     = dot_noise_fbm(P_noise, continentOctaves, phase + 32.0, grad_base_noise);
+    float base_noise_amp = 0.65;
 
-    result.interior_mask = 1.0 - fault_mask;
+    vec3  grad_macro_noise;
+    float macro_noise = dot_noise_fbm(P_noise * 0.1, macroOctaves, phase + 123.0, grad_macro_noise);
+
+    result.interior_mask      = 1.0 - fault_mask;
     result.grad_interior_mask = -grad_fault;
 
+    vec3  grad_raw_hills;
+    float raw_hills = dot_noise_fbm(P_noise, hillsOctaves, phase + 89.0, grad_raw_hills);
 
-    vec3 grad_raw_hills;
-    float raw_hills = dot_noise_fbm(P_noise, hillsOctaves, phase+89, grad_raw_hills);
+    float c_raw             = base_noise * base_noise_amp;
+    result.continent_h      = c_raw + 0.04 * sin(c_raw * 10.0);
+    result.grad_continent_h = grad_base_noise * base_noise_amp * radius_scale * (1.0 + 0.40 * cos(c_raw * 10.0));
 
-// Inside evaluateContinentAndBiomeRegions:
-float c_raw = base_noise * base_noise_amp;
-result.continent_h      = c_raw + 0.055 * sin(c_raw * 10.0);
-result.grad_continent_h = grad_base_noise * base_noise_amp * radius_scale * (1.0 + 0.55 * cos(c_raw * 10.0));
+    // Rolling plains (0.03) to hill country (0.22), leaving headroom for alpine/Himalayan ranges
+    result.t_macro             = clamp((macro_noise - (-0.30)) / 0.70, 0.0, 1.0);
+    float s_macro              = result.t_macro * result.t_macro * (3.0 - 2.0 * result.t_macro);
+    float hill_multiplier      = mix(0.03, 0.22, s_macro);
+    float d_hill_multiplier    = (0.22 - 0.03) * 6.0 * result.t_macro * (1.0 - result.t_macro) / 0.70;
+    vec3  grad_hill_multiplier = d_hill_multiplier * grad_macro_noise * 0.1 * radius_scale;
 
-// Keep a 0.25 rolling-relief floor on plains instead of collapsing to 0.0
-result.t_macro = clamp((macro_noise - (-0.30)) / 0.70, 0.0, 1.0);
-float s_macro  = result.t_macro * result.t_macro * (3.0 - 2.0 * result.t_macro);
-float hill_multiplier   = mix(0.25, 2.5, s_macro);
-float d_hill_multiplier = (2.5 - 0.25) * 6.0 * result.t_macro * (1.0 - result.t_macro) / 0.70;
-vec3  grad_hill_multiplier = d_hill_multiplier * grad_macro_noise * 0.1 * radius_scale;
+    // Smooth V-valleys + convex hilltops
+    const float eps         = 0.08;
+    float s_hill            = sqrt(raw_hills * raw_hills + eps * eps);
+    float hill_profile      = 1.0 - (s_hill - eps);
+    vec3  grad_hill_profile = -(raw_hills / s_hill) * grad_raw_hills * radius_scale;
 
-// Smooth V-valleys + convex hilltops (branch-free analytical derivative)
-const float eps = 0.08;
-float s_hill       = sqrt(raw_hills * raw_hills + eps * eps);
-float hill_profile = 1.0 - (s_hill - eps);
-vec3  grad_hill_profile = -(raw_hills / s_hill) * grad_raw_hills * radius_scale;
+    // Taper hills below sea level so submarine basins stay submerged
+    float t_land      = clamp((result.continent_h - (-0.05)) / 0.20, 0.0, 1.0);
+    float s_land      = t_land * t_land * (3.0 - 2.0 * t_land);
+    vec3  grad_s_land = (6.0 * t_land * (1.0 - t_land) / 0.20) * result.grad_continent_h;
 
-    // Product rule for hills * interior * biome macro mask
-    result.hill_h = hill_profile * result.interior_mask * hill_multiplier;
-    result.grad_hill_h = (grad_hill_profile * result.interior_mask * hill_multiplier) +
-                         (hill_profile * result.grad_interior_mask * hill_multiplier) +
-                         (hill_profile * result.interior_mask * grad_hill_multiplier);
+    float raw_hill_h = hill_profile * result.interior_mask * hill_multiplier;
+    vec3  grad_raw_hill_h = (grad_hill_profile * result.interior_mask * hill_multiplier)
+                          + (hill_profile * result.grad_interior_mask * hill_multiplier)
+                          + (hill_profile * result.interior_mask * grad_hill_multiplier);
+
+    result.hill_h      = raw_hill_h * s_land;
+    result.grad_hill_h = grad_raw_hill_h * s_land + raw_hill_h * grad_s_land;
 
     return result;
 }
@@ -468,6 +475,8 @@ MountainResult evaluateMountains(
     float phase,
     float fault_mask,
     vec3  grad_fault,
+    float orogeny_belt,
+    vec3  grad_orogeny,
     float continent_h,
     vec3  grad_continent_h,
     float hill_h,
@@ -476,31 +485,54 @@ MountainResult evaluateMountains(
 ) {
     MountainResult result;
 
-    float safe_fault     = max(fault_mask, 1e-5);
-    float envelope       = (0.35 * pow(safe_fault, 0.45) + 0.65 * fault_mask) * mix(0.50, 1.35, collision_intensity);
-    vec3  grad_envelope  = (0.35 * 0.45 * pow(safe_fault, -0.55) + 0.65) * grad_fault * mix(0.50, 1.35, collision_intensity);
+    float safe_fault = max(fault_mask, 1e-5);
+    float spine      = 0.35 * pow(safe_fault, 0.45) + 0.65 * fault_mask;
+    vec3  grad_spine = (0.35 * 0.45 * pow(safe_fault, -0.55) + 0.65) * grad_fault;
+
+    float belt       = 0.55 * orogeny_belt + 0.75 * spine;
+    vec3  grad_belt  = 0.55 * grad_orogeny + 0.75 * grad_spine;
+
+    float coll_gain     = mix(0.65, 1.85, collision_intensity);
+    float envelope      = belt * coll_gain;
+    vec3  grad_envelope = grad_belt * coll_gain;
 
     vec3 P_warped = P_noise + vel * warp_strength;
-    mat3 J_warp = mat3(radius_scale) + J_vel * warp_strength;
+    mat3 J_warp   = mat3(radius_scale) + J_vel * warp_strength;
 
-    vec3 grad_raw_ridge;
-    float raw_ridge = dot_noise_fbm(P_warped, ridgeOctaves, phase + 42.0, grad_raw_ridge);
-    vec3 grad_ridge_warped = transpose(J_warp) * grad_raw_ridge;
+    // 1. Primary mountain chain massifs (sharp alpine arêtes: r_eps = 0.16)
+    vec3  grad_raw_ridge;
+    float raw_ridge         = dot_noise_fbm(P_warped * 1.2, ridgeOctaves, phase + 42.0, grad_raw_ridge);
+    vec3  grad_ridge_warped = transpose(J_warp) * (grad_raw_ridge * 1.2);
 
-    const float r_eps = 0.4;
-    float s_ridge     = sqrt(raw_ridge * raw_ridge + r_eps * r_eps);
-    float crest       = clamp(1.0 - (s_ridge - r_eps), 0.0, 1.0);
-
-    float exponent           = 1.5;
-    float massive_ridge      = pow(crest, exponent);
+    const float r_eps   = 0.16;
+    float s_ridge       = sqrt(raw_ridge * raw_ridge + r_eps * r_eps);
+    float crest         = clamp(1.0 - (s_ridge - r_eps), 0.0, 1.0);
+    float exponent      = 1.35;
+    float massive_ridge = pow(crest, exponent);
     vec3  grad_massive_ridge = exponent * pow(max(crest, 1e-5), exponent - 1.0)
-                            * (-raw_ridge / s_ridge) * grad_ridge_warped;
-    result.massive_ridge = massive_ridge;
+                             * (-raw_ridge / s_ridge) * grad_ridge_warped;
 
-    result.ridge_h    = massive_ridge * envelope;
-    result.grad_ridge = (grad_massive_ridge * envelope) + (massive_ridge * grad_envelope);
+    // 2. High-frequency alpine horns, spires & cirques riding on upper massifs
+    vec3  grad_raw_peak;
+    float raw_peak         = dot_noise_fbm(P_warped * 3.6, ridgeOctaves, phase + 97.0, grad_raw_peak);
+    vec3  grad_peak_warped = transpose(J_warp) * (grad_raw_peak * 3.6);
 
-    result.shelf = smax_quad_deriv(vec4(continent_h, grad_continent_h), vec4(hill_h, grad_hill_h), 0.25);
+    const float p_eps      = 0.12;
+    float s_peak           = sqrt(raw_peak * raw_peak + p_eps * p_eps);
+    float peak_crest       = clamp(1.0 - (s_peak - p_eps), 0.0, 1.0);
+    float alpine_peak      = peak_crest * peak_crest;
+    vec3  grad_alpine_peak = 2.0 * peak_crest * (-raw_peak / s_peak) * grad_peak_warped;
+
+    float combined_ridge      = massive_ridge + 0.42 * massive_ridge * alpine_peak;
+    vec3  grad_combined_ridge = grad_massive_ridge * (1.0 + 0.42 * alpine_peak)
+                              + (0.42 * massive_ridge) * grad_alpine_peak;
+
+    result.massive_ridge = clamp(combined_ridge * 0.85, 0.0, 1.0);
+    result.ridge_h       = combined_ridge * envelope;
+    result.grad_ridge    = (grad_combined_ridge * envelope) + (combined_ridge * grad_envelope);
+
+    // Hills ride directly atop continental elevation instead of flattening plateaus via smax
+    result.shelf = vec4(continent_h + hill_h, grad_continent_h + grad_hill_h);
 
     return result;
 }
@@ -539,6 +571,7 @@ HydrologyResult evaluateHydrology(
     float macro_h,
     vec3  macro_grad_geo,
     vec3  smooth_grad_geo, // grad_base_h + grad_continent_h (no high-octave hill gradients)
+    float height_amplitude,
     int   riverOctaves,
     int   canyonOctaves,
     int   basinOctaves
@@ -546,7 +579,7 @@ HydrologyResult evaluateHydrology(
     HydrologyResult result;
 
     // Suppress rivers, canyons, and lakes on steep mountain walls
-    float physical_slope  = length(smooth_grad_geo) * (2500.0 / FAKE_PLANET_RADIUS);
+    float physical_slope = length(smooth_grad_geo) * (height_amplitude / FAKE_PLANET_RADIUS);
     float river_flatness  = 1.0 - smoothstep(0.12, 0.35, physical_slope);
     float canyon_flatness = 1.0 - smoothstep(0.18, 0.45, physical_slope);
     float basin_flatness  = (1.0 - smoothstep(0.04, 0.14, physical_slope)) * interior_mask;
@@ -660,6 +693,7 @@ ErosionResult applyErosion(
     float texelSize,
     vec3  heightAndSlope, // x = true_height pre-erosion, yz = slope pre-erosion
     float fault_mask,
+    float orogeny_belt,
     float collision_intensity,
     float river_profile,
     float river_mask,
@@ -673,8 +707,9 @@ ErosionResult applyErosion(
 ) {
     float frameworkHeightPeak = maxHeight;
     float elevRatio = clamp(heightAndSlope.x / (frameworkHeightPeak * 0.6), -1.0, 1.0);
+    float mountain_belt = max(fault_mask, orogeny_belt * 0.85);
     float erosionFadeTarget = clamp(
-        mix(elevRatio, 1.0, fault_mask * 0.5) - canyon_mask * 0.6 - river_profile * river_mask * 0.4 + basin_mask * 0.5,
+        mix(elevRatio, 1.0, mountain_belt * 0.65) - canyon_mask * 0.6 - river_profile * river_mask * 0.4 + basin_mask * 0.5,
         -1.0, 1.0
     );
 
@@ -926,6 +961,8 @@ float evaluate_terrain_analytical(
     out float out_substrate,
     out float out_biome
 ) {
+    float height_amplitude = config.max_height - config.min_height;
+
     // 0. Apply polar and seam world coordinate wrapping
     WrappedTerrainCoord wrapped = wrapTerrainCoordinates(p_local);
     p_local = wrapped.p_local;
@@ -963,8 +1000,9 @@ float evaluate_terrain_analytical(
 
     // 4. Mountains
     MountainResult mountains = evaluateMountains(
-        P_noise, radius_scale, tectonics.vel, tectonics.J_vel, tectonics.collision_intensity , warp_strength, phase,
+        P_noise, radius_scale, tectonics.vel, tectonics.J_vel, tectonics.collision_intensity, warp_strength, phase,
         tectonics.fault_mask, tectonics.grad_fault,
+        tectonics.orogeny_belt, tectonics.grad_orogeny,
         continentRegion.continent_h, continentRegion.grad_continent_h,
         continentRegion.hill_h, continentRegion.grad_hill_h,
         6
@@ -979,6 +1017,7 @@ float evaluate_terrain_analytical(
         continentRegion.interior_mask, continentRegion.grad_interior_mask,
         tectonics.base_h, tectonics.grad_base_h,
         macro_h, macro_grad_geo, tectonics.grad_base_h + continentRegion.grad_continent_h,
+        height_amplitude,
         4, 4, 3
     );
 
@@ -998,7 +1037,6 @@ float evaluate_terrain_analytical(
 
     // 7. Resolve Un-eroded Height and Normal
     float true_height = remap(final_h, 0.0, 1.0, config.min_height, config.max_height);
-    float height_amplitude = config.max_height - config.min_height;
 
     final_grad_geo *= height_amplitude;
 
@@ -1015,7 +1053,7 @@ float evaluate_terrain_analytical(
     // 8. Erosion
     ErosionResult erosion = applyErosion(
         p_local.xz, texelSize, heightAndSlope,
-        tectonics.fault_mask, tectonics.collision_intensity,
+        tectonics.fault_mask, tectonics.orogeny_belt, tectonics.collision_intensity,
         hydrology.river_profile, hydrology.river_mask,
         hydrology.canyon_profile, hydrology.canyon_mask,
         hydrology.basin_mask, continentRegion.t_macro,
