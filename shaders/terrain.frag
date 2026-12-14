@@ -552,7 +552,7 @@ void applyDistantGrassCover(
 	}
 
 	float distToCam     = length(worldPos.xz - uCameraPosition.xz);
-	float bladePresence = 1.0 - smoothstep(grassMaxExtent * 0.78, grassMaxExtent, distToCam);
+	float bladePresence = 1.0 - smoothstep(grassMaxExtent * 0.01, 0.1*grassMaxExtent, distToCam);
 	outGrassFade        = bladePresence * coverage;
 
 	// 1. Dark humus/thatch base underneath 3D grass blades
@@ -777,7 +777,9 @@ void main() {
 		float barrenMask  = (1.0 - smoothstep(0.15, 0.55, grassW))
 		                  * (1.0 - smoothstep(0.45, 0.85, rockW))
 		                  * (1.0 - smoothstep(0.55, 0.90, sandW));
-		float inlandMud   = dryClayBand * barrenMask * (0.45 + 0.55 * smoothstep(-0.30, 0.40, macroVal * 0.65 + mediumVal * 0.35));
+
+float mudGrassFade = smoothstep(0.45, 0.10, grassW);
+float inlandMud = smoothstep(0.04, 0.14, moisture) * (1.0 - smoothstep(0.36, 0.52, moisture)) * mudGrassFade;
 		float mudCoverage = clamp(max(inlandMud, shoreMudWeight) * baseSurface, 0.0, 1.0);
 
 		float mudCrackMask = 0.0;
@@ -844,15 +846,25 @@ void main() {
 		}
 
 		// D. Multi-mineral pebbles
+// Section 3D: eliminate pebble floor in dense grass and gate arid overlays by absence of grass
+
+
+
+
+// Match talusApron's flat-ground cutoff so scree only appears on actual slopes
+
 		float slopeSurface    = smoothstep(0.38, 0.72, macroN.y) * (1.0 - smoothstep(0.15, 0.55, snowW)) * microDetailFade;
 		float talusApron      = smoothstep(0.05, 0.65, substrate)
 		                      * smoothstep(0.42, 0.72, macroN.y)
 		                      * (1.0 - smoothstep(0.75, 0.92, macroN.y));
 		float shorePebbleMask = max(shoreRockWeight, shoreSandWeight * 0.28) * baseSurface;
-		float dryAridMask     = smoothstep(0.55, 0.08, moisture) * (0.35 + 0.65 * max(rockW, sandW)) * baseSurface;
-		float screeMask       = max(rockW * smoothstep(0.42, 0.82, macroN.y), talusApron * 0.85) * slopeSurface;
+float nonGrassW = 1.0 - grassW;
+float dryAridMask = smoothstep(0.55, 0.08, moisture) * max(rockW, sandW) * nonGrassW;
+float notFlat = 1.0 - smoothstep(0.75, 0.92, macroN.y);
+float screeMask = smoothstep(0.42, 0.82, macroN.y) * notFlat * slopeSurface;
 		float patchClump      = smoothstep(-0.35, 0.45, macroVal * 0.6 + mediumVal * 0.4);
-		float vegPebbleMask   = vegCoverage * mix(0.14, 0.58, vegBareMask) * smoothstep(-0.15, 0.55, patchClump);
+float vegBareT = smoothstep(0.25, 0.90, vegBareMask);
+float vegPebbleMask = mix(0.0, 0.58, vegBareT) * (1.0 - grassW * 0.85);
 
 		float pebbleCoverage = clamp(
 			max(max(max(shorePebbleMask, dryAridMask), screeMask) * (0.35 + 0.65 * patchClump), vegPebbleMask),
@@ -971,7 +983,8 @@ void main() {
 	float valleyAO = mix(0.42, 1.0, smoothstep(-0.85, 0.20, substrate));
 	finalAlbedo *= valleyAO;
 
-	float ridgeExposure = smoothstep(0.25, 0.85, ridgeMap);
+	float ridgeSlopeMask = 1.0 - smoothstep(0.70, 0.90, macroN.y);
+	float ridgeExposure = smoothstep(0.25, 0.85, ridgeMap) * ridgeSlopeMask;
 	grassW *= (1.0 - ridgeExposure * 0.85);
 	rockW   = clamp(rockW + ridgeExposure * 0.65, 0.0, 1.0);
 

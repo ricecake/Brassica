@@ -163,6 +163,8 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs, float terrainHeight, vec3 terrainN
     float baseSpeed = length(base.xz);
     vec2 forward = (baseSpeed > 1e-4) ? (base.xz / baseSpeed) : vec2(0.0, 1.0);
     vec2 right   = vec2(-forward.y, forward.x);
+    vec3 forward3 = vec3(forward.x, 0.0, forward.y);
+    vec3 right3   = vec3(right.x, 0.0, right.y);
 
     float windAlong = dot(warpPos.xz, forward);
 
@@ -171,18 +173,25 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs, float terrainHeight, vec3 terrainN
     const float waveSpeed  = 28.0;
     const float peakPos    = 0.10;
 
-    float x        = mod(timeSec * waveSpeed - windAlong, wavelength);
+	float crosswind = dot(warpPos.xz, right);
+	float u         = crosswind / 150.0;
+
+	// Zeros occur cleanly at every integer value of u (0, 1, 2, ...)
+	float taper     = 0.5 - 0.5 * cos(6.2831853 * u);
+
+	float cellId    = floor(u);
+	float cellRand  = hash(cellId); // Deterministic 1D hash returning [0.0, 1.0]
+	float jitter    = cellRand * (0.75 * wavelength);
+
+    float x        = mod((jitter)+(timeSec * waveSpeed - windAlong), wavelength);
     float peakDist = peakPos * wavelength;
     float k        = 1.0 / (peakDist * peakDist);
 
     float onset = smoothstep(0.0, 0.05 * wavelength, x);
     float tailT = max(0.0, x - 0.25 * wavelength);
-    float wave  = onset * quaImpulse(k, x) * trunc_fallof(tailT, 0.75 * wavelength);
+    float wave  = taper * onset * quaImpulse(k, x) * trunc_fallof(tailT, 0.75 * wavelength);
 
     // 4. Wave-front normal steering & directional front compression
-    vec3 forward3 = vec3(forward.x, 0.0, forward.y);
-    vec3 right3   = vec3(right.x, 0.0, right.y);
-
     float dWarpFwd_dRight = dot(warpJ * right3, forward3);
     float dWarpFwd_dFwd   = dot(warpJ * forward3, forward3);
 
@@ -199,7 +208,7 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs, float terrainHeight, vec3 terrainN
 
     // 6. Ambient breeze floor + short-wavelength traveling grass ripple
     float gustEnv     = mix(0.22, 1.0, wave);
-    float ripplePhase = dot(warpPos.xz, frontDir) * 0.45 - timeSec * 5.2;
+    float ripplePhase = dot(warpPos.xz*10.0, frontDir) * 0.45 - timeSec * 5.2;
     float grassRipple = 1.0 + 0.18 * gustEnv * sin(ripplePhase);
 
     float forwardScale = max(0.35, 1.0 + 0.35 * turbIntensity * curlAlong) * grassRipple;
