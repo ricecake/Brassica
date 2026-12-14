@@ -51,7 +51,7 @@ namespace brassica {
 		.cullMode = vk::CullModeFlagBits::eNone,
 		.depthTest = true,
 		.depthWrite = false,
-		.depthCompareOp = vk::CompareOp::eLess,
+		.depthCompareOp = vk::CompareOp::eGreater,
 		.blendMode = render::BlendMode::AlphaBlend,
 		.stencilMode = render::StencilMode::Disabled,
 		.enableShadingRate = false,

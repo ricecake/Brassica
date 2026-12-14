@@ -53,7 +53,7 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 			.cullMode = vk::CullModeFlagBits::eBack,
 			.depthTest = true,
 			.depthWrite = true,
-			.depthCompareOp = vk::CompareOp::eLess,
+			.depthCompareOp = vk::CompareOp::eGreater,
 			.enableShadingRate = true,
 		};
 
