@@ -860,8 +860,9 @@ TerrainBaseSurface evaluateTerrainBaseSurface(
 		regionalRockColor
 	);
 
-	float slopeFactor = smoothstep(0.80, 0.30, normal.y);
-	float rockWeight  = max(slopeFactor * 0.85, smoothstep(0.2, 0.8, ridgeMap * 0.5));
+	float slopeFactor   = smoothstep(0.82, 0.44, normal.y);
+	float ridgeExposure = smoothstep(0.25, 0.85, ridgeMap);
+	float rockWeight    = clamp(max(slopeFactor, ridgeExposure * 0.75), 0.0, 1.0);
 	if (rockWeight > 0.0) {
 		baseColor   = mix(baseColor, regionalRockColor, rockWeight);
 		s.roughness = mix(s.roughness, 0.85, rockWeight);

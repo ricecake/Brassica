@@ -14,7 +14,10 @@ layout(push_constant) uniform CanopyProxyPushConstants {
 	uint  leafMaterialIndex;
 	uint  needleMaterialIndex;
 	uint  clipmapIndex;
-	uint  weatherStorageIdx;
+	uint  terrainBiomeIndex;
+	uint  weatherStorageIndex;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
 	uint  terrainTextureDim;
 	uint  terrainNumLods;
 	float tileSize;
@@ -114,7 +117,9 @@ void main() {
 		tileSeed,
 		localIdx,
 		push.clipmapIndex,
-		push.weatherStorageIdx,
+		push.weatherStorageIndex,
+		push.climateBiomeIndex,
+		push.effectStateIndex,
 		push.terrainTextureDim,
 		push.terrainNumLods,
 		push.treeRatio,

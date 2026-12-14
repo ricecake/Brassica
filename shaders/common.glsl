@@ -1299,3 +1299,15 @@ float trunc_fallof( float x, float m )
     x /= m;
     return (x-2.0)*x+1.0;
 }
+
+// L must be normalized.
+// Returns 2D coordinates lying on the plane perpendicular to L.
+vec2 projectToLightPlane(vec3 p, vec3 L) {
+    // Prevent degeneracy when the sun is directly overhead (zenith)
+    vec3 up = abs(L.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+
+    vec3 tangent   = normalize(cross(up, L));
+    vec3 bitangent = cross(L, tangent); // Already normalized since L and tangent are orthogonal unit vectors
+
+    return vec2(dot(p, tangent), dot(p, bitangent));
+}

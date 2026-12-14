@@ -28,7 +28,10 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 		std::uint32_t leafMaterialIndex{0};
 		std::uint32_t needleMaterialIndex{0};
 		std::uint32_t clipmapIndex{0};
+		std::uint32_t terrainBiomeIndex{0};
 		std::uint32_t weatherStorageIndex{0};
+		std::uint32_t climateBiomeIndex{0};
+		std::uint32_t effectStateIndex{0};
 		std::uint32_t terrainTextureDim{0};
 		std::uint32_t terrainNumLods{1};
 		float         tileSize{32.0f};
@@ -46,7 +49,7 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 		float         density{0.65f};
 	};
 
-	static_assert(sizeof(CanopyProxyPushConstants) == 80, "CanopyProxyPushConstants size must be 80 bytes");
+	static_assert(sizeof(CanopyProxyPushConstants) == 92, "CanopyProxyPushConstants size must be 80 bytes");
 
 	struct CanopyProxyRenderNode: render::NodeRegistrar<CanopyProxyRenderNode> {
 		static constexpr render::GraphicsPipelineState kPipelineState{
@@ -57,12 +60,15 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 			.enableShadingRate = true,
 		};
 
+		using Roles = graph::RolePack<BiomeReader>;
+
 		render::PipelineLibrary*               pipelineLibrary = nullptr;
 		TaskShader                              taskShader;
 		MeshShader                              meshShader;
 		FragmentShader                          fragShader;
 		std::uint32_t terrainTextureDim{2048u};
 		std::uint32_t terrainNumLods{1u};
+		CanopyProxyPushConstants push{};
 
 		const brassica::DispatchLoaderDynamic* dls = nullptr;
 
@@ -116,7 +122,6 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 				return;
 			}
 
-			CanopyProxyPushConstants push{};
 			push.materialBufferIndex = ctx.BufferIndex<MaterialBuffer>();
 			push.leafMaterialIndex = archetypeIndices->leafMaterialIndex;
 			push.needleMaterialIndex = archetypeIndices->needleMaterialIndex;

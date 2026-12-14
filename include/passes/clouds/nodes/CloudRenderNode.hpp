@@ -30,6 +30,8 @@ namespace brassica {
 		std::uint32_t transmittanceLUTIndex{0};
 		std::uint32_t skyViewIndex{0};
 		std::uint32_t weatherStorageIndex{0};
+		std::uint32_t  climateBiomeIndex{0};
+		std::uint32_t  effectStateIndex{0};
 		std::uint32_t cloudShadowIndex{0};
 		std::uint32_t volumeIndex{0};
 		std::uint32_t azimuthGuideIndex{0}; // sampled bindless index for CloudAzimuthGuideTexture
@@ -95,6 +97,8 @@ namespace brassica {
 			// GpuLightsBuffer light-slot range -- those are for terrain/fog lighting instead.
 			r.Read<LightningStrikePool>();
 			r.Read<CloudAzimuthGuideTexture>();
+			r.Read<ClimateBiomeTexture>();
+			r.Read<WeatherEffectTexture>();
 			r.Create<CloudColor>();
 			r.Create<CloudTransmittance>();
 			r.Create<CloudDepth>();
@@ -114,6 +118,9 @@ namespace brassica {
 			push.transmittanceStorageIdx = ctx.StorageIndex<CloudTransmittance>();
 			push.depthStorageIdx = ctx.StorageIndex<CloudDepth>();
 			push.velocityStorageIdx = ctx.StorageIndex<CloudVelocity>();
+			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
+			push.effectStateIndex    = ctx.Index<WeatherEffectTexture>();
+
 			push.outputWidth = width;
 			push.outputHeight = height;
 

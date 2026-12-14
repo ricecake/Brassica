@@ -1668,13 +1668,31 @@ namespace brassica {
 
 		uint32_t activeFrame = frameNumber % FRAME_OVERLAP;
 
-		double currentTime = glfwGetTime();
-		// This is where to put some pause logic.  Needs to peg time, delta, and frame index, as well as frame random.
-		float  deltaTime = static_cast<float>(currentTime - lastFrameTime);
-		if (lastFrameTime == 0.0 || deltaTime <= 0.0f || deltaTime > 1.0f) {
-			deltaTime = 1.0f / 60.0f;
+		auto* defaultHandler = dynamic_cast<DefaultInputHandler*>(inputHandler.get());
+
+		if (defaultHandler) {
+			if (defaultHandler->IsKeyJustPressed(GLFW_KEY_P)) {
+				pauseState = !pauseState;
+			}
 		}
-		lastFrameTime = currentTime;
+
+		double currentTime;
+		float deltaTime;
+
+		if (!pauseState) {
+			currentTime = glfwGetTime();
+			// This is where to put some pause logic.  Needs to peg time, delta, and frame index, as well as frame random.
+			deltaTime = static_cast<float>(currentTime - lastFrameTime);
+			if (lastFrameTime == 0.0 || deltaTime <= 0.0f || deltaTime > 1.0f) {
+				deltaTime = 1.0f / 60.0f;
+			}
+			lastFrameTime = currentTime;
+		}
+		else {
+			deltaTime = 0.01f;
+			currentTime = lastFrameTime + deltaTime;
+			lastFrameTime = currentTime;
+		}
 
 		float aspect = 16.0f / 9.0f;
 		if (extent.height > 0) {

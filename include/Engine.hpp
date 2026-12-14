@@ -334,6 +334,7 @@ namespace brassica {
 		double     lastMouseX{0.0};
 		double     lastMouseY{0.0};
 		bool       firstMouse{true};
+		bool       pauseState{false};
 
 		std::shared_ptr<IInputHandler> inputHandler{nullptr};
 

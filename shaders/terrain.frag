@@ -515,6 +515,7 @@ void applyDistantGrassCover(
 	vec3        worldPos,
 	vec3        macroNormal,
 	float       waterLevel,
+	float       grassWeight,
 	vec3        grassTopCol,
 	vec3        grassBotCol,
 	float       grassBaseDensity,
@@ -532,16 +533,14 @@ void applyDistantGrassCover(
 	out float   outGrassFade
 ) {
 	outGrassFade = 0.0;
-	if (grassBaseDensity <= 0.001) {
+	if (grassBaseDensity <= 0.001 || grassWeight <= 0.001) {
 		return;
 	}
 
-	// Use macroNormal so close-range micro-normals don't punch holes in grass coverage
 	float edgeJitter = macroVal * 0.55 + mediumVal * 0.45;
-	float slopeMask  = smoothstep(0.48, 0.64, macroNormal.y + edgeJitter * 0.04);
+	float slopeMask  = smoothstep(0.58, 0.76, macroNormal.y + edgeJitter * 0.04);
 	float waterMask  = smoothstep(waterLevel - 0.15, waterLevel + 0.45, worldPos.y + edgeJitter * 0.15);
-	float heightMask = 1.0;//smoothstep(-55.0, -45.0, worldPos.y);
-	float envMask    = slopeMask * waterMask * heightMask * (1.0 - grassCoverCutout) * (1.0 - shoreSuppress);
+	float envMask    = slopeMask * waterMask * grassWeight * (1.0 - grassCoverCutout) * (1.0 - shoreSuppress);
 	if (envMask <= 0.001) {
 		return;
 	}
@@ -552,9 +551,8 @@ void applyDistantGrassCover(
 		return;
 	}
 
-	float distToCam = length(worldPos.xz - uCameraPosition.xz);
-	// Align humus->canopy crossfade with actual 3D grass blade fadeout ([0.72, 1.00] * grassMaxExtent)
-	float bladePresence = (1.0 - smoothstep(grassMaxExtent * 0.72, grassMaxExtent, distToCam));
+	float distToCam     = length(worldPos.xz - uCameraPosition.xz);
+	float bladePresence = 1.0 - smoothstep(grassMaxExtent * 0.78, grassMaxExtent, distToCam);
 	outGrassFade        = bladePresence * coverage;
 
 	// 1. Dark humus/thatch base underneath 3D grass blades
@@ -563,17 +561,17 @@ void applyDistantGrassCover(
 	vec3  underGrassCol = humusBase * mix(1.0, tuftAO, coverage * 0.85);
 	float underRough    = mix(0.92, 0.98, coverage);
 
-	// 2. Balanced distant canopy color (avoids over-brightened ring at grassMaxExtent)
-	float meadowMottle   = clamp(macroVal * 0.65 + mediumVal * 0.35, -1.0, 1.0);
-	vec3  canopyTop      = clamp(grassTopCol * 0.92 + meadowMottle * (colorVariability * 0.45), 0.0, 1.0);
-	vec3  canopyBase     = mix(grassBotCol * 0.78, canopyTop, 0.65);
+	// 2. Balanced distant canopy color beyond grassMaxExtent
+	float meadowMottle    = clamp(macroVal * 0.65 + mediumVal * 0.35, -1.0, 1.0);
+	vec3  canopyTop       = clamp(grassTopCol * 0.92 + meadowMottle * (colorVariability * 0.45), 0.0, 1.0);
+	vec3  canopyBase      = mix(grassBotCol * 0.78, canopyTop, 0.65);
 
-	float baseLuma       = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
-	float terrainRelief  = clamp(baseLuma / 0.5, 0.70, 1.30);
-	float detailMod      = mix(1.0, terrainRelief * (0.88 + 0.24 * (macroVal * 0.5 + 0.5)), 0.40);
+	float baseLuma        = dot(albedo, vec3(0.2126, 0.7152, 0.0722));
+	float terrainRelief   = clamp(baseLuma / 0.5, 0.70, 1.30);
+	float detailMod       = mix(1.0, terrainRelief * (0.88 + 0.24 * (macroVal * 0.5 + 0.5)), 0.40);
 	vec3  distantGrassCol = canopyBase * detailMod;
 
-	vec3  groundGrass = mix(distantGrassCol, underGrassCol, (dot(macroNormal, normalize(uCameraPosition.xyz-worldPos))));
+	vec3  groundGrass = mix(distantGrassCol, underGrassCol, bladePresence);
 	float targetRough = mix(0.86, underRough, bladePresence);
 	float blendWeight = smoothstep(0.05, 0.5, coverage) * mix(0.84, 0.78, bladePresence);
 
@@ -774,14 +772,13 @@ void main() {
 			perturbedGradSum += sand.gradXZ * (0.48 * sandCoverage * rippleRelief);
 		}
 
-		// B. Cracked mud
-		float dryClayBand  = smoothstep(0.04, 0.16, moisture) * (1.0 - smoothstep(0.32, 0.52, moisture));
-		float siltSoilMask = (1.0 - smoothstep(0.45, 0.85, rockW)) * (1.0 - smoothstep(0.55, 0.90, sandW));
-		float inlandMud    = dryClayBand * siltSoilMask * (0.45 + 0.55 * smoothstep(-0.30, 0.40, macroVal * 0.65 + mediumVal * 0.35));
-		float mudCoverage  = clamp(max(inlandMud, shoreMudWeight) * baseSurface, 0.0, 1.0);
-		if (inWaterLevel <= 0.0 + 0.35 && shoreBand > 0.25) {
-			mudCoverage = 0.0;
-		}
+		// B. Cracked mud (only on barren/unvegetated clay flats & river/lake banks)
+		float dryClayBand = smoothstep(0.04, 0.16, moisture) * (1.0 - smoothstep(0.32, 0.52, moisture));
+		float barrenMask  = (1.0 - smoothstep(0.15, 0.55, grassW))
+		                  * (1.0 - smoothstep(0.45, 0.85, rockW))
+		                  * (1.0 - smoothstep(0.55, 0.90, sandW));
+		float inlandMud   = dryClayBand * barrenMask * (0.45 + 0.55 * smoothstep(-0.30, 0.40, macroVal * 0.65 + mediumVal * 0.35));
+		float mudCoverage = clamp(max(inlandMud, shoreMudWeight) * baseSurface, 0.0, 1.0);
 
 		float mudCrackMask = 0.0;
 		if (mudCoverage > 0.005) {
@@ -847,19 +844,20 @@ void main() {
 		}
 
 		// D. Multi-mineral pebbles
-		float talusApron = smoothstep(0.05, 0.65, substrate)
-						* smoothstep(0.45, 0.72, macroN.y)
-						* (1.0 - smoothstep(0.75, 0.92, macroN.y));
-		float shorePebbleMask = max(shoreRockWeight, shoreSandWeight * 0.28);
-		float dryAridMask     = smoothstep(0.55, 0.08, moisture) * (0.35 + 0.65 * max(rockW, sandW));
-		float screeMask = max(rockW * smoothstep(0.55, 0.85, macroN.y), talusApron * 0.85);
+		float slopeSurface    = smoothstep(0.38, 0.72, macroN.y) * (1.0 - smoothstep(0.15, 0.55, snowW)) * microDetailFade;
+		float talusApron      = smoothstep(0.05, 0.65, substrate)
+		                      * smoothstep(0.42, 0.72, macroN.y)
+		                      * (1.0 - smoothstep(0.75, 0.92, macroN.y));
+		float shorePebbleMask = max(shoreRockWeight, shoreSandWeight * 0.28) * baseSurface;
+		float dryAridMask     = smoothstep(0.55, 0.08, moisture) * (0.35 + 0.65 * max(rockW, sandW)) * baseSurface;
+		float screeMask       = max(rockW * smoothstep(0.42, 0.82, macroN.y), talusApron * 0.85) * slopeSurface;
 		float patchClump      = smoothstep(-0.35, 0.45, macroVal * 0.6 + mediumVal * 0.4);
 		float vegPebbleMask   = vegCoverage * mix(0.14, 0.58, vegBareMask) * smoothstep(-0.15, 0.55, patchClump);
 
 		float pebbleCoverage = clamp(
 			max(max(max(shorePebbleMask, dryAridMask), screeMask) * (0.35 + 0.65 * patchClump), vegPebbleMask),
 			0.0, 1.0
-		) * baseSurface * mix(1.0 - mudCoverage * 0.85, 0.55, mudCrackMask);
+		) * mix(1.0 - mudCoverage * 0.85, 0.55, mudCrackMask);
 
 		if (pebbleCoverage > 0.005) {
 			float angularity = clamp(mix(0.85, 0.14, shoreBand) * (0.5 + 0.5 * rockW), 0.1, 1.0);
@@ -903,6 +901,7 @@ void main() {
 		worldPos,
 		macroN,
 		inWaterLevel,
+		grassW,
 		inGrassTopAndDensity.rgb,
 		inGrassBotAndVar.rgb,
 		inGrassTopAndDensity.a,
@@ -920,15 +919,13 @@ void main() {
 		grassCoverFade
 	);
 
-	// Distant forest canopy proxy
-	float farTreeFade = smoothstep(2000.0, 3000.0, camDist);
-	if (farTreeFade > 0.02 && macroN.y > 0.0 && worldPos.y > inWaterLevel - 0.5) {
-		float treeMask = smoothstep(0.32, 0.68, FbmGrove2D(worldPos.xz));
+	// Distant forest canopy proxy (aligned with CanopyProxyRenderNode fadeout)
+	float farTreeFade = smoothstep(1200.0, 1800.0, camDist);
+	if (farTreeFade > 0.02 && grassW > 0.01 && worldPos.y > inWaterLevel - 0.5) {
+		float treeMask         = smoothstep(0.32, 0.68, FbmGrove2D(worldPos.xz));
 		float effectiveDensity = mix(0.15, 1.35, treeMask);
-		// finalAlbedo = mix(finalAlbedo, vec3(0.0, 1.0, 0.0), treeMask * farTreeFade);
-
-		float forestDensity = effectiveDensity;//smoothstep(0.25, 0.75, moisture) * smoothstep(0.50, 0.88, macroN.y);
-		vec3  leafColor     = vec3(0.18, 0.48, 0.14);
+		float forestDensity    = smoothstep(0.22, 0.68, moisture) * effectiveDensity;
+		vec3  leafColor        = vec3(0.18, 0.48, 0.14);
 
 		if (treeType == 3u) {
 			forestDensity = smoothstep(0.10, 0.35, moisture) * 0.4 * effectiveDensity;
@@ -942,7 +939,7 @@ void main() {
 		}
 
 		if (forestDensity > 0.01) {
-			float proxyAmount  = grassW * forestDensity * farTreeFade;
+			float proxyAmount  = grassW * smoothstep(0.58, 0.78, macroN.y) * forestDensity * farTreeFade;
 			float macroScale   = (treeType == 0u) ? 0.65 : ((treeType == 3u) ? 0.0 : 0.48);
 			vec2  forestGrad   = macroGrad * (macroScale * wMacro) + mediumGrad * (0.35 * wMedium) + microGrad * (0.20 * wMicro);
 			float crownCrevice = smoothstep(-0.4, 0.4, macroVal * 0.65 + mediumVal * 0.35);
