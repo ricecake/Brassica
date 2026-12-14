@@ -21,6 +21,7 @@
 #include "Shader.hpp"
 #include "ShaderWatcher.hpp"
 #include "types/CameraData.hpp"
+#include "passes/Roles.hpp"
 
 namespace brassica {
 
@@ -28,15 +29,19 @@ namespace brassica {
 	// declaration, same pattern as ParticleSystemNode.hpp's own After<WaterNode>()/Before<WaterNode>().
 	struct ModelInstanceScatterNode;
 
-	struct DecorGenPushConstants {
+struct DecorGenPushConstants {
 		float         worldOffsetX{0.0f};
 		float         worldOffsetZ{0.0f};
 		std::uint32_t cellSeed{0};
 		std::uint32_t blockBaseSlot{0};
 		std::uint32_t instanceBufIdx{0};
 		std::uint32_t clipmapIndex{0};
+		std::uint32_t terrainBiomeIndex{0};
 		std::uint32_t weatherStorageIndex{0};
+		std::uint32_t climateBiomeIndex{0};
+		std::uint32_t effectStateIndex{0};
 		std::uint32_t terrainTextureDim{2048u};
+		std::uint32_t terrainNumLods{8u};
 		float         tileSize{16.0f};
 		std::uint32_t treeModelBase{0};
 		std::uint32_t bushModelBase{0};
@@ -47,7 +52,7 @@ namespace brassica {
 		float         density{0.65f};
 	};
 
-	static_assert(sizeof(DecorGenPushConstants) == 64, "DecorGenPushConstants size must be 64 bytes");
+	static_assert(sizeof(DecorGenPushConstants) == 80, "DecorGenPushConstants size must be 80 bytes");
 
 	struct DecorClearPushConstants {
 		std::uint32_t blockBaseSlot{0};
@@ -73,10 +78,15 @@ namespace brassica {
 		ComputeShader             genShader;
 		ComputeShader             clearShader;
 		DecorChunkAllocator       allocator;
-		std::uint32_t             terrainTextureDim{2048u};
+		std::uint32_t terrainTextureDim{2048u};
+		std::uint32_t terrainNumLods{8u};
+		DecorGenPushConstants push{};
+
+		using Roles = graph::RolePack<BiomeReader>;
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			terrainTextureDim = p.terrainGridParams.w;
+			terrainNumLods    = p.terrainGridParams.x;
 		}
 
 		void Init(const render::NodeServices& services) {
@@ -121,20 +131,9 @@ namespace brassica {
 
 			r.Domain(graph::ExecutionDomain::Compute);
 			r.Active(totalMeshletCount > 0 && QueryArchetypeIndices() != nullptr);
-			// ModelInstanceScatterNode's Create<>() does ModelInstanceBuffer's one-time zero-clear
-			// on the first frame it's ever provisioned -- without a real edge forcing it before
-			// this node's own writes, the two are "two writers, nothing ordering them," a hard
-			// ambiguity error (RelationalCompiler.hpp), and AnyOrder() would be actively wrong here
-			// (its deterministic tie-break is alphabetical by node name, which picks
-			// DecorPopulationNode before ModelInstanceScatterNode -- the clear would run after this
-			// node's writes and erase them on that first frame). After<>() is a real scheduler edge,
-			// not the design-doc's inert §C/§E shim its own comment describes -- confirmed by
-			// reading RelationalCompiler.hpp directly, not assumed from that stale comment.
 			r.After<ModelInstanceScatterNode>();
 			r.Modify<ModelInstanceBuffer>();
 			r.Read<TerrainClipmapTexture>();
-			r.Read<WeatherTexture>();
-			r.Read<TerrainBiomeTexture>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -163,14 +162,13 @@ namespace brassica {
 
 			std::uint32_t instanceBufIdx = ctx.BufferIndex<ModelInstanceBuffer>();
 			std::uint32_t clipmapIdx = ctx.Index<TerrainClipmapTexture>();
-			std::uint32_t weatherBiomeIdx = ctx.Index<WeatherTexture>();
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
 
 			for (std::uint32_t blockBase : freedBlockBases) {
-				DecorClearPushConstants push{};
-				push.blockBaseSlot = blockBase;
-				push.instanceBufIdx = instanceBufIdx;
-				render::ResolvedPipeline resolved = render::BindCompute(ctx, *pipelineLibrary, clearShader, push);
+				DecorClearPushConstants clearPush{};
+				clearPush.blockBaseSlot = blockBase;
+				clearPush.instanceBufIdx = instanceBufIdx;
+				render::ResolvedPipeline resolved = render::BindCompute(ctx, *pipelineLibrary, clearShader, clearPush);
 				if (!resolved.pipeline) {
 					continue;
 				}
@@ -178,14 +176,12 @@ namespace brassica {
 			}
 
 			for (const DecorGenerateEntry& entry : toGenerate) {
-				DecorGenPushConstants push{};
 				push.worldOffsetX = entry.worldOffset.x;
 				push.worldOffsetZ = entry.worldOffset.z;
 				push.cellSeed = entry.cellSeed;
 				push.blockBaseSlot = entry.blockBaseSlot;
 				push.instanceBufIdx = instanceBufIdx;
 				push.clipmapIndex = clipmapIdx;
-				push.weatherStorageIndex = weatherBiomeIdx;
 				push.terrainTextureDim = terrainTextureDim;
 				push.tileSize = kTileSize;
 				push.treeModelBase = archetypeIndices->treeBase;

@@ -163,9 +163,14 @@ void main() {
 		vec4 bCVE         = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 4u);
 
 		if (bCVE.y >= 0.5) {
+			float vegHealth   = climate.hasClimate ? smoothstep(0.08, 0.65, climate.livingVeg) : 1.0;
+			float fireMask    = 1.0 - smoothstep(0.12, 0.55, max(climate.burnScar, climate.fireIntensity));
+			float snowMask    = 1.0 - smoothstep(0.35, 0.85, climate.snowCover);
+			float ridgeMask   = 1.0 - smoothstep(0.25, 0.85, ridgeMap) * 0.85;
+
 			grassTopCol = bColorTop.rgb;
 			grassBotCol = bColorBottom.rgb;
-			grassDens   = bHWDF.z * params.grassDensityMultiplier;
+			grassDens   = bHWDF.z * params.grassDensityMultiplier * vegHealth * fireMask * snowMask * ridgeMask;
 			grassVar    = bCVE.x;
 		}
 	}

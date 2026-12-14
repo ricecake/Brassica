@@ -82,6 +82,8 @@ DecorClumpEval EvaluateDecorClump(
 	uint  clumpIndex,
 	uint  clipmapIndex,
 	uint  weatherStorageIdx,
+	uint  climateBiomeIndex,
+	uint  effectStateIndex,
 	uint  terrainTextureDim,
 	uint  terrainNumLods,
 	float treeRatio,
@@ -117,23 +119,14 @@ DecorClumpEval EvaluateDecorClump(
 		outEval.anchorNormal
 	);
 
-	float temp     = 0.5;
-	float moisture = 0.5;
-	float severity = 0.0;
-	if (weatherStorageIdx > 0u && weatherStorageIdx != 0xFFFFFFFFu) {
-		vec4 weatherSample = sampleTerrainWeatherBiome(
-			weatherStorageIdx, vec3(outEval.anchorXZ.x, outEval.anchorHeight, outEval.anchorXZ.y)
-		);
-		temp     = weatherSample.g;
-		moisture = weatherSample.b;
-		severity = weatherSample.a;
-	}
+	ClimateState climate = sampleClimateState(
+		weatherStorageIdx, climateBiomeIndex, effectStateIndex, outEval.anchorXZ
+	);
+	float temp       = clamp((climate.tempC + 20.0) / 55.0, 0.0, 1.0);
+	float moisture   = climate.airMoisture;
 	outEval.temp     = temp;
 	outEval.moisture = moisture;
-
-	float          precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
-	WhittakerBiome wb         = evaluateWhittakerBiome(temp, moisture, severity, precipType);
-	outEval.biomeIdx          = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+	outEval.biomeIdx = uint(clamp(climate.biomeIndex, 0.0, 9.0));
 
 	float groveNoise    = FbmGrove2D(outEval.anchorXZ);
 	outEval.groveFactor = smoothstep(0.32, 0.68, groveNoise);
@@ -152,19 +145,21 @@ DecorClumpEval EvaluateDecorClump(
 	}
 
 	if (pcg_hash(clumpSeed) <= effectiveDensity) {
-		float wTree = treeRatio * (1.0 - smoothstep(0.45, 0.95, outEval.anchorSlope));
-		float wBush = bushRatio * (1.0 - smoothstep(0.65, 1.10, outEval.anchorSlope));
+		float vegMask = smoothstep(0.05, 0.55, climate.livingVeg) *
+		                (1.0 - smoothstep(0.15, 0.65, max(climate.burnScar, climate.fireIntensity)));
+		float wTree = treeRatio * vegMask * (1.0 - smoothstep(0.45, 0.95, outEval.anchorSlope));
+		float wBush = bushRatio * vegMask * (1.0 - smoothstep(0.65, 1.10, outEval.anchorSlope));
 		float wRock = rockRatio * (1.0 + smoothstep(0.35, 0.90, outEval.anchorSlope) * 2.5);
 		float wSum  = wTree + wBush + wRock;
 
 		if (wSum > 1e-4) {
 			float r = pcg_hash(clumpSeed ^ 0x9e3779b9u) * wSum;
 			if (r < wTree) {
-				outEval.anchorType  = kDecorAnchorTree;
-				outEval.anchorScale = mix(0.85, 1.25, outEval.groveFactor) * (0.85 + 0.30 * pcg_hash(clumpSeed ^ 0x8da6b343u));
-				uint itemSeed       = hashUint(clumpSeed ^ 0x165667b1u);
-				outEval.treeType    = getWhittakerTreeType(outEval.biomeIdx, temp, moisture);
-				float vRoll         = pcg_hash(itemSeed ^ 0x85ebca6bu);
+				outEval.anchorType   = kDecorAnchorTree;
+				outEval.anchorScale  = mix(0.85, 1.25, outEval.groveFactor) * (0.85 + 0.30 * pcg_hash(clumpSeed ^ 0x8da6b343u));
+				uint itemSeed        = hashUint(clumpSeed ^ 0x165667b1u);
+				outEval.treeType     = getWhittakerTreeType(outEval.biomeIdx, temp, moisture);
+				float vRoll          = pcg_hash(itemSeed ^ 0x85ebca6bu);
 				outEval.decidVariant = (vRoll < 0.25) ? 0u : ((vRoll < 0.70) ? 1u : 2u);
 			} else if (r < wTree + wBush) {
 				outEval.anchorType  = kDecorAnchorBush;

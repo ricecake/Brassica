@@ -59,7 +59,7 @@ void main() {
 	}
 
 	float sweepFrames = float(dim) / max(float(push.cellsPerUpdate), 1.0);
-	float cellDt      = clamp(push.deltaTime * sweepFrames, 0.0, 0.5);
+	float cellDt      = push.deltaTime;//clamp(push.deltaTime * sweepFrames, 0.0, 0.5);
 
 	vec4 me1Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], pos);
 	vec4 me2Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx2)], pos);

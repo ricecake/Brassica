@@ -22,6 +22,8 @@ layout(push_constant) uniform FoliagePushConstants {
 	uint  minMaxIndex;
 	uint  terrainBiomeIndex;
 	uint  weatherStorageIdx;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
 	float windTime;
 	float lodBaseRange;
 	float lodScaleFactor;
@@ -41,8 +43,9 @@ layout(push_constant) uniform FoliagePushConstants {
 	float baseScale;
 	float waterLevel;
 	uint  terrainNumLevels;
-	uint  foliageFlags; // bit 0: terrain occlusion culling, bits 1..2: foliageType (1=Fern, 2=Flower)
+	uint  foliageFlags; // bit 0: terrain occlusion culling
 	uint  hizIndex;
+	float grassMaxExtent;
 }
 params;
 
@@ -199,19 +202,21 @@ void main() {
 					uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
 					uint  sampleLOD       = clamp(max(lodLevel, minValidLOD), 0u, maxTerrainMip);
 
-					vec4  terrainSample = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
-					float terrainHeight = terrainSample.r - dropOff;
-					vec3  terrainNormal = octahedralUVToDirection(terrainSample.ba);
+					vec4  terrainBiomeSample = sampleTerrainBiome(params.terrainBiomeIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
+					vec4  terrainSample      = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
+					float terrainHeight      = terrainSample.r - dropOff;
+					vec3  terrainNormal      = octahedralUVToDirection(terrainSample.ba);
 					if (any(isnan(terrainNormal)) || dot(terrainNormal, terrainNormal) < 0.01) {
 						terrainNormal = vec3(0.0, 1.0, 0.0);
 					} else {
 						terrainNormal = normalize(terrainNormal);
 					}
 
+					float slopeMask = smoothstep(0.60, 0.78, terrainNormal.y);
 					bool validSurface =
 						terrainHeight >= -50.0 &&
-						terrainHeight >= 0.0 + 0.05 &&
-						terrainNormal.y >= 0.60;
+						terrainHeight >= terrainBiomeSample.g - dropOff + 0.05 &&
+						slopeMask > 0.01;
 
 					if (validSurface && distToCam > max(params.lodBaseRange * 2.0, 64.0) && (params.foliageFlags & 1u) != 0u) {
 						float heightHeadroom = max(12.0, patchRadius * 1.5);
@@ -237,16 +242,13 @@ void main() {
 					}
 
 					if (validSurface) {
-						vec4 weatherSample = sampleTerrainWeatherBiome(
+						ClimateState climate = sampleClimateState(
 							params.weatherStorageIdx,
-							vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y)
+							params.climateBiomeIndex,
+							params.effectStateIndex,
+							patchCenterWorld
 						);
-						float temp       = weatherSample.g;
-						float moisture   = weatherSample.b;
-						float severity   = weatherSample.a;
-						float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
-						WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
-						uint biomeIdx    = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+						uint biomeIdx = uint(clamp(climate.biomeIndex, 0.0, 9.0));
 
 						vec4 bColorTop    = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 0u);
 						vec4 bColorBottom = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 1u);
@@ -261,8 +263,16 @@ void main() {
 								? max(bHWDF.w, 0.0)
 								: clamp(bHWDF.z, 0.0, 1.5);
 
-							float effectiveDensity = clamp(typeRatio * biomeMod * params.densityMultiplier * 2.5, 0.0, 1.0);
-							float spawnRoll        = pcg_hash(cellSeed + 59u);
+							float vegHealth = smoothstep(0.08, 0.65, climate.livingVeg);
+							float fireMask  = 1.0 - smoothstep(0.12, 0.55, max(climate.burnScar, climate.fireIntensity));
+							float snowMask  = 1.0 - smoothstep(0.30, 0.80, climate.snowCover);
+
+							float effectiveDensity = clamp(
+								typeRatio * biomeMod * params.densityMultiplier * vegHealth * fireMask * snowMask * 2.5,
+								0.0,
+								1.0
+							);
+							float spawnRoll = pcg_hash(cellSeed + 59u);
 
 							if (fade > 0.01 && spawnRoll < effectiveDensity) {
 								uint  maxInst     = (foliageType == FOLIAGE_TYPE_FLOWER) ? MAX_FLOWERS_PER_PATCH : MAX_FERNS_PER_PATCH;
