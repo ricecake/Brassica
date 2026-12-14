@@ -6,6 +6,7 @@
 
 
 // Computes the quadratic smooth maximum and its analytical derivative weights.
+// Inputs: a/b.x: value.  a/b.yzw: gradient of value.
 // Returns a vec3:
 //   res.x = smoothly blended max value
 //   res.y = weight for derivative of 'a' (da/dx)
@@ -802,20 +803,6 @@ float vnoise(vec2 p) {
                mix(hash12(i + vec2(0.0,1.0)), hash12(i + vec2(1.0,1.0)), u.x), u.y);
 }
 
-// Assumes a period of 1.0 instead of 2 * PI
-vec4 poly_wave(vec4 phase) {
-    vec4 x = fract(phase) * 2.0 - 1.0;
-    vec4 y = 1.0 - (x * x);
-    return (y * y) * 2.0 - 1.0;
-}
-
-// --- Differentiable Polynomial Oscillator ---
-float polyWave(float phase) {
-    phase = fract(phase);
-    float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
-    return t * t * (3.0 - 2.0 * t) * 2.0 - 1.0;
-}
-
 // --- Vector Fields ---
 // 1. Spatial frequency (Direction and tightness of the ridges)
 vec2 getVectorField(vec2 p) {
@@ -913,19 +900,6 @@ vec4 hash43(vec3 p) {
 //     float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
 //     return t * t * (3.0 - 2.0 * t) * 2.0 - 1.0;
 // }
-
-// Differentiable polynomial oscillator returning value and derivative d(polyWave)/d(phase)
-float polyWaveDeriv(float phase, out float dWave) {
-    phase = fract(phase);
-    float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
-    float s = (fract(phase + 0.5) < 0.5) ? -2.0 : 2.0; // derivative of |...| wrt phase
-    // t = |2 * fract(phase + 0.5) - 1|
-    // poly = (t^2 * (3 - 2t)) * 2 - 1 = 6*t^2 - 4*t^3 - 1
-    // d(poly)/dt = 12*t - 12*t^2 = 12 * t * (1 - t)
-    // d(poly)/d(phase) = 12 * t * (1 - t) * s
-    dWave = 12.0 * t * (1.0 - t) * s;
-    return (t * t * (3.0 - 2.0 * t)) * 2.0 - 1.0;
-}
 
 // Internal kernel evaluator
 vec2 evalPhasorKernel3D(vec3 cell, vec3 d, float mask, vec3 F, vec3 W, float phaseJitter, float time) {
@@ -1249,4 +1223,91 @@ vec3 getPeriodicCurlWind3D(
 
     vec3 curlVel = cross(gradPhi1, gradPhi2);
     return prevailingWind + curlVel * turbulenceSpeed;
+}
+
+// p: evaluation point
+// r1: bottom circle radius
+// r2: top tip radius (use 0.0 for a sharp point)
+// h: height between the two circle centers
+float sdTeardrop(vec2 p, float r1, float r2, float h) {
+    // Symmetry along the Y axis
+    p.x = abs(p.x);
+
+    // Tangent angle calculations
+    float b = (r1 - r2) / h;
+    float a = sqrt(1.0 - b * b);
+
+    // Project point onto the slanted tangent segment
+    float k = dot(p, vec2(-b, a));
+
+    // Region 1: Below the bottom circle's tangent point
+    if (k < 0.0) {
+        return length(p) - r1;
+    }
+    // Region 2: Above the top tip's tangent point
+    if (k > a * h) {
+        return length(p - vec2(0.0, h)) - r2;
+    }
+    // Region 3: Along the straight slanted sides
+    return (dot(p, vec2(a, b)) - r1);
+}
+
+vec2 warpAlongDirection(vec2 p, vec2 dir, float wavelength, float amplitude) {
+    vec2 t = normalize(dir);
+    vec2 n = vec2(-t.y, t.x);
+    float along = dot(p, t);
+    float k = 6.28318530718 / wavelength;
+    return p + n * (amplitude * sin(along * k));
+}
+
+// GLSL 2D Curve / SDF Domain Distortion
+vec3 warpAlongDirection(vec3 p, vec3 dir, float wavelength, float amplitude) {
+    vec3 t = normalize(dir);
+    vec3 n = normalize(cross(t, vec3(0,1,0)));
+    float along = dot(p, t);
+    float k = 6.28318530718 / wavelength;
+    return p + n * (amplitude * sin(along * k));
+}
+
+float directionalSine(vec3 p, vec3 dir, float wavelength, float phase) {
+    vec3 d = normalize(dir);
+    float k = 6.28318530718 / wavelength;
+    return sin(dot(p, d) * k + phase);
+}
+
+float cubicPulse( float x, float c, float w )
+{
+    x = abs(x - c);
+    if( x>w ) return 0.0;
+    x /= w;
+    return 1.0 - x*x*(3.0-2.0*x);
+}
+float sinc( float x, float k )
+{
+    float a = PI*(k*x-1.0);
+    return sin(a)/a;
+}
+
+float quaImpulse( float k, float x )
+{
+    return 2.0*sqrt(k)*x/(1.0+k*x*x);
+}
+
+float trunc_fallof( float x, float m )
+{
+    if( x>m ) return 0.0;
+    x /= m;
+    return (x-2.0)*x+1.0;
+}
+
+// L must be normalized.
+// Returns 2D coordinates lying on the plane perpendicular to L.
+vec2 projectToLightPlane(vec3 p, vec3 L) {
+    // Prevent degeneracy when the sun is directly overhead (zenith)
+    vec3 up = abs(L.y) < 0.999 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+
+    vec3 tangent   = normalize(cross(up, L));
+    vec3 bitangent = cross(L, tangent); // Already normalized since L and tangent are orthogonal unit vectors
+
+    return vec2(dot(p, tangent), dot(p, bitangent));
 }

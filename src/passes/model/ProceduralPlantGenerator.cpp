@@ -96,7 +96,7 @@ namespace brassica {
 						glm::vec3 rawDir = pitchRot * parent.direction;
 
 						// Keep the upward pull to shape the canopy
-						float upwardPull = 0.5f * (static_cast<float>(parent.radiusHigh) / params.segmentLength);
+						float upwardPull = std::min(0.45f, 0.5f * (parent.radiusHigh / params.segmentLength));
 						childDir = glm::normalize(rawDir + glm::vec3(0.0f, 1.0f, 0.0f) * upwardPull);
 					} else {
 						float jitterYaw = unit(rng) * glm::two_pi<float>();
@@ -287,8 +287,6 @@ std::vector<ManifoldJointSpec> BuildPlantJoints(const PlantGenParams& params) {
 		AddFlowers(ir, params, rng);
 	}
 
-	// REMOVED: AddLeaves(ir, params, rng);
-
 	ProceduralPlantOptimizer::Optimize(ir);
 
 	std::vector<ManifoldJointSpec> joints;
@@ -308,13 +306,19 @@ std::vector<ManifoldJointSpec> BuildPlantJoints(const PlantGenParams& params) {
 			maxTreeHeight = std::max(maxTreeHeight, joints[i].end.y);
 
 			bool isParent = false;
+			bool isRigid = false;
 			for (const auto& j : joints) {
 				if (j.parentIndex == i) {
 					isParent = true;
 					break;
 				}
+				// if (j.rigidity > 0.99f) {
+				// 	isRigid = true;
+				// 	break;
+				// }
 			}
-			if (!isParent) {
+
+			if (!(isParent || isRigid)) {
 				terminalJoints.push_back(i);
 				terminalPoints.push_back(joints[i].end);
 			}

@@ -5,12 +5,12 @@
 #include "../bindless.glsl"
 
 const float kEarthRadius = FAKE_PLANET_RADIUS / 1000.0; // 600.0 km
+const float kMultiScatMinCosSun = -0.57;
+const float kMultiScatHorizonU  = 0.30;
+const float kSkyViewAzimuthWarp = 6.0;
+const float kFroxelExpAlpha     = 3.5;
+const float kFroxelCascadeRanges[3] = float[3](300.0, 3000.0, 100000.0);
 
-// Real, globally-bound tuning data -- not a per-node push constant, so any shader that includes
-// this file gets it for free, and it's the hook for editing these values via an interface later
-// without touching a single call site. Mirrors AtmospherePushConstants (types/AtmospherePushConstants.hpp)
-// field-for-field; keep the two in sync by hand, same convention as every other *PushConstants
-// mirror in this codebase.
 layout(std140, set = 0, binding = 4) uniform AtmosphereUBO {
 	vec3  rayleighScatteringBase;
 	float rayleighScaleHeight;
@@ -30,23 +30,12 @@ layout(std140, set = 0, binding = 4) uniform AtmosphereUBO {
 	vec3  waterScatteringBase;
 	float waterScale;
 	vec3  waterExtinctionBase;
-	// 0..1. How strongly aerial_perspective.glsl's sky-color convergence pulls distant fogged
-	// geometry toward the real SkyViewLUT radiance for that view direction, weighted by fog
-	// opacity -- see marchAtmosphereSegment's caller in composite.frag. 1.0 = fully physically
-	// motivated blend; 0.0 = old behavior (pure single/multi-scatter march, no convergence).
 	float skyConvergenceStrength;
 
-	// Cloud lighting settings (CloudLightingManager) -- previously threaded per-frame through
-	// NodeFrameParams into CloudRenderPushConstants/CirrusPushConstants, which kept pushing
-	// those structs toward the 128-byte guaranteed-safe push-constant ceiling for data that
-	// only changes when a UI slider moves, not per-draw.
 	float cloudPhaseG1;
 	float cloudPhaseG2;
 	float cloudPhaseAlpha;
 	float cloudPhaseIsotropic;
-	// ambientBeerPowderScale: Brassica's own ambient-glow term (cloud_render.frag). The other
-	// 3 are beerPowder()'s own terms (shaders/common.glsl's beerPowder function), previously
-	// hardcoded literals -- not the same quantity as ambientBeerPowderScale.
 	float ambientBeerPowderScale;
 	float directBeerPowderScale;
 	float cloudPowderMultiplier;
@@ -59,41 +48,21 @@ layout(std140, set = 0, binding = 4) uniform AtmosphereUBO {
 	float cloudFlowSpeed;
 	float cloudFlowDirection;
 	float cloudFlowHeightScale;
-	// Final flat tint on the cloud march's accumulated light -- applied as the very last step
-	// before marchClouds() returns (cloud_render.frag).
 	vec3  cloudColor;
-	// Per-channel extinction: rgbExtinction = cloudExtinctionColor * cloudExtinctionScale,
-	// multiplied into the density->optical-depth->transmittance chain throughout
-	// marchClouds() (stepDensity/stepOpticalDepth/cloudTransmittance, all vec3 for this).
 	float cloudExtinctionScale;
 	vec3  cloudExtinctionColor;
-	// Scales the cloud's reflected light (direct + ambient, NOT the lightning emissive glow).
 	vec3  cloudAlbedo;
-	// GPU-driven lightning (LightningManager; climate_ca.comp's trigger, lightning_age.comp's
-	// reserved-light-slot write) -- lightningFrequencyScale multiplies the per-cell trigger
-	// probability; lightningIntensityScale scales bolt brightness, the reserved uLights[]
-	// range's intensity, and cloud glow strength together.
 	float lightningFrequencyScale;
 	float lightningIntensityScale;
-	// Sun aureole (SkyBackgroundNode's sky.frag) -- previously a hardcoded 0.5f push-constant
-	// literal with no settings surface.
 	float sunAureoleStrength;
-	// Time-animated shimmer on sky_view_lut.comp's rayleigh/mie scattering coefficients --
-	// previously had no GLSL consumer in Brassica at all.
 	float colorVarianceScale;
 	float colorVarianceStrength;
 
-	// Volumetric fog settings (VolumetricLightingManager) -- same rationale, previously in
-	// VolumetricFroxelGenPushConstants (fogParams.xyz plus mieHumidityBoost bit-cast through a
-	// spare uint slot to avoid growing that struct past 128 bytes).
 	float fogDensity;
 	float fogHeightFalloff;
 	float fogBaseHeight;
 	float mieHumidityBoost;
 
-	// More GPU-driven lightning settings -- see AtmospherePushConstants.hpp's identical comment
-	// on each field for why these are appended here instead of next to
-	// lightningFrequencyScale/lightningIntensityScale above.
 	float lightningSpawnRadius;
 	float lightningStormThreshold;
 	float lightningCloudGlowRadius;
@@ -114,9 +83,6 @@ u_atmosphere;
 #define kOzoneAbsorption u_atmosphere.ozoneAbsorptionBase
 #define kMieScaleHeight u_atmosphere.mieScaleHeight
 #define hazeColor u_atmosphere.hazeColor
-// mieScatteringBase/mieExtinctionBase are scalars (uniform across wavelengths) on the C++ side;
-// every consumer here wants a vec3, so broadcast explicitly at the alias site rather than at every
-// use site.
 #define kMieScattering vec3(u_atmosphere.mieScatteringBase)
 #define kMieExtinction vec3(u_atmosphere.mieExtinctionBase)
 #define u_rayleighScale u_atmosphere.rayleighScale
@@ -133,13 +99,6 @@ u_atmosphere;
 #define u_skyConvergence u_atmosphere.skyConvergenceStrength
 #define kTopRadius (kEarthRadius + kAtmosphereHeight)
 
-// Cloud/volumetric settings aliases -- deliberately `u_`-prefixed, NOT bare field names: the
-// bare names (fogDensity, mieHumidityBoost, ...) still collide with existing push-constant
-// struct members/locals of the exact same name in volumetric_froxel_gen.comp (Stage C,
-// pending), which hasn't been migrated off push constants onto this UBO yet. cloud_render.frag
-// and cirrus.frag have already been migrated (CloudRenderPushConstants/CirrusPushConstants no
-// longer declare these fields) but the aliases stay `u_`-prefixed regardless, so this section
-// doesn't need touching again once volumetric_froxel_gen.comp's migration lands.
 #define u_cloudPhaseG1 u_atmosphere.cloudPhaseG1
 #define u_cloudPhaseG2 u_atmosphere.cloudPhaseG2
 #define u_cloudPhaseAlpha u_atmosphere.cloudPhaseAlpha
@@ -182,6 +141,36 @@ u_atmosphere;
 #define u_lightningDustyColor u_atmosphere.lightningDustyColor
 #define u_lightningColorVariance u_atmosphere.lightningColorVariance
 
+bool isValidAtmosphereTexture(uint index) {
+	return index > 0u && index != 0xFFFFu && index != 0xFFFFFFFFu;
+}
+
+vec3 getPlanetCenter() {
+	return vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
+}
+
+float getCameraPlanetRadiusKM() {
+	return kEarthRadius + max(0.0, uCameraPosition.y * 0.001);
+}
+
+vec2 worldToWeatherUV(vec2 worldXZ) {
+	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * PI;
+	return fract((worldXZ / worldExtent) + 0.5);
+}
+
+vec3 evaluateTerrainBounceAlbedo(float snowFraction) {
+	return mix(vec3(0.18, 0.16, 0.12), vec3(0.85, 0.88, 0.92), clamp(snowFraction, 0.0, 1.0));
+}
+
+float froxelNormToDist(float zNorm, float maxDist, float alpha) {
+	return maxDist * (exp(alpha * zNorm) - 1.0) / (exp(alpha) - 1.0);
+}
+
+float froxelDistToNorm(float dist, float maxDist, float alpha) {
+	float normDist = clamp(dist / maxDist, 0.0, 1.0);
+	return log(1.0 + normDist * (exp(alpha) - 1.0)) / alpha;
+}
+
 bool intersectSphere(vec3 ro, vec3 rd, float radius, out float t0, out float t1) {
 	float b = dot(ro, rd);
 	float rLen = length(ro);
@@ -213,7 +202,6 @@ bool intersectCloudShell(vec3 ro, vec3 rd, float radius, float height, float thi
 		return false;
 	}
 
-	// An intersection with the Earth sphere stops the ray
 	float t_e0, t_e1;
 	bool hits_earth = intersectSphere(relRo, rd, R_earth, t_e0, t_e1) && (t_e0 > 0.0);
 	float t_max = hits_earth ? t_e0 : t_out1;
@@ -228,7 +216,6 @@ bool intersectCloudShell(vec3 ro, vec3 rd, float radius, float height, float thi
 	float t_in0, t_in1;
 	if (intersectSphere(relRo, rd, R_floor, t_in0, t_in1)) {
 		if (t_in0 < 0.0) {
-			// Ray origin is inside R_floor (e.g., ground looking up into the sky)
 			float ts = max(t_c_entry, t_in1);
 			float te = t_c_exit;
 			if (ts < te) {
@@ -238,8 +225,6 @@ bool intersectCloudShell(vec3 ro, vec3 rd, float radius, float height, float thi
 			}
 			return false;
 		} else {
-			// Ray enters R_floor at t_in0 > 0.0
-			// Segment 1: from entry into atmosphere ceiling up to entering R_floor
 			float ts1 = t_c_entry;
 			float te1 = min(t_c_exit, t_in0);
 			if (ts1 < te1) {
@@ -247,7 +232,6 @@ bool intersectCloudShell(vec3 ro, vec3 rd, float radius, float height, float thi
 				t_end1 = te1;
 			}
 
-			// Segment 2: from exiting R_floor at t_in1 up to exiting R_ceiling (if not blocked by Earth)
 			float ts2 = max(t_c_entry, t_in1);
 			float te2 = t_c_exit;
 			if (ts2 < te2) {
@@ -263,7 +247,6 @@ bool intersectCloudShell(vec3 ro, vec3 rd, float radius, float height, float thi
 			return (t_start1 < t_end1) || (t_start2 < t_end2);
 		}
 	} else {
-		// Does not intersect R_floor (grazes cloud layer without reaching floor)
 		t_start1 = t_c_entry;
 		t_end1 = t_c_exit;
 		return t_start1 < t_end1;
@@ -288,7 +271,6 @@ bool intersectCloudShell(vec3 ro, vec3 rd, float radius, float height, float thi
 	return false;
 }
 
-
 float getRayleighDensity(float h) {
 	return exp(-max(0.0, h) / kRayleighScaleHeight);
 }
@@ -310,10 +292,6 @@ struct Sampling {
 	vec3  mie;
 	vec3  extinction;
 	vec3  fogScattering;
-	// 0 = pure air, 1 = fully water. Exposed so a multi-scattering LUT precomputed for air's
-	// (three-orders-of-magnitude smaller) scattering coefficients can fade its own contribution
-	// out rather than being reused unchanged against water's -- see aerial_perspective.glsl's
-	// marchAtmosphereSegment.
 	float waterBlend;
 };
 
@@ -329,9 +307,6 @@ Sampling getAtmosphereProperties(float h) {
 	s.fogScattering = hazeColor * fd;
 	vec3 airExtinction = s.rayleigh + hazeColor * (kMieExtinction * md * u_mieScale) + kOzoneAbsorption * od + s.fogScattering;
 
-	// Underwater: if h is below sea level, transition smoothly to water scattering/extinction.
-	// wFactor's width (u_waterBlendDepth, metres) used to be a hardcoded depth*10.0, saturating at
-	// 100m -- a camera 2m underwater got ~98% air optics regardless of the coefficients below.
 	float waterLevelKM = u_waterLevel / 1000.0;
 	if (h < waterLevelKM) {
 		float depth = waterLevelKM - h;
@@ -340,10 +315,6 @@ Sampling getAtmosphereProperties(float h) {
 		vec3  wScat = kWaterScattering * u_waterScale;
 		vec3  wExt = kWaterExtinction * u_waterScale;
 
-		// All water scattering routed through the single forward (Mie-phase) lobe, total exactly
-		// wScat -- summing scattering across rayleigh+mie+fog terms independently would break the
-		// scattering/extinction == shallowWaterTint identity waterScatteringBase's default is
-		// derived from (see AtmospherePushConstants.hpp).
 		s.rayleigh = mix(s.rayleigh, vec3(0.0), wFactor);
 		s.mie = mix(s.mie, wScat, wFactor);
 		s.fogScattering = mix(s.fogScattering, vec3(0.0), wFactor);
@@ -361,10 +332,18 @@ float rayleighPhase(float cosTheta) {
 	return 3.0 / (16.0 * PI) * (1.0 + cosTheta * cosTheta);
 }
 
+float henyeyGreensteinPhase(float cosTheta, float g) {
+	float gClamped = clamp(g, -0.99, 0.99);
+	float g2 = gClamped * gClamped;
+	return (1.0 - g2) / (4.0 * PI * pow(max(1e-4, 1.0 + g2 - 2.0 * gClamped * cosTheta), 1.5));
+}
+
 float miePhase(float cosTheta) {
-	float g = u_mieAnisotropy;
-	float g2 = g * g;
-	return (1.0 - g2) / (4.0 * PI * pow(max(1e-4, 1.0 + g2 - 2.0 * g * cosTheta), 1.5));
+	return henyeyGreensteinPhase(cosTheta, u_mieAnisotropy);
+}
+
+float dualLobePhase(float cosTheta, float gFwd, float gBack, float lobeMix) {
+	return mix(henyeyGreensteinPhase(cosTheta, gBack), henyeyGreensteinPhase(cosTheta, gFwd), lobeMix);
 }
 
 float getPlanetHorizonMu(float r) {
@@ -373,12 +352,13 @@ float getPlanetHorizonMu(float r) {
 }
 
 void worldPosToPlanetRadiusMu(vec3 worldPos, vec3 sunDir, out float r_km, out float mu) {
-	vec3 earthCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
-	vec3 toPoint = worldPos - earthCenter;
+	vec3 toPoint = worldPos - getPlanetCenter();
 	float r_m = length(toPoint);
 	r_km = r_m * 0.001;
 	mu = dot(toPoint / max(r_m, 1e-4), sunDir);
 }
+
+// --- 1. Transmittance LUT Parameterization ---
 
 vec2 transmittanceToUV(float r, float mu) {
 	float rClamped = clamp(r, kEarthRadius, kTopRadius);
@@ -412,7 +392,7 @@ void UVToTransmittance(vec2 uv, out float r, out float mu) {
 }
 
 vec3 sampleAtmosphereTransmittance(uint index, float r, float mu) {
-	if (index == 0u || index == 0xFFFFu || index == 0xFFFFFFFFu) {
+	if (!isValidAtmosphereTexture(index)) {
 		return vec3(1.0);
 	}
 	float muHorizon = getPlanetHorizonMu(r);
@@ -421,45 +401,116 @@ vec3 sampleAtmosphereTransmittance(uint index, float r, float mu) {
 	if (limbVisibility <= 0.0) {
 		return vec3(0.0);
 	}
-	vec2 uv = transmittanceToUV(r, max(mu, muHorizon));
+	vec2 uv = transmittanceToUV(r, max(mu, muHorizon + 1e-5));
 	return SAMPLE_LINEAR(index, uv).rgb * limbVisibility;
 }
 
-// Inverts sky_view_lut.comp's own elevation/azimuth parameterization of its output texture.
-// Shared by SkyBackgroundNode's full-screen sky draw and aerial_perspective.glsl's sky-color
-// convergence -- both need "what does the sky look like along this world-space ray," just for
-// different pixels (empty-background vs. real fogged geometry).
-vec3 sampleSkyView(uint index, vec3 rd) {
-	float elevation = asin(clamp(rd.y, -1.0, 1.0));
-	float azimuth = atan(rd.x, -rd.z);
-	if (azimuth < 0.0)
-		azimuth += 2.0 * PI;
+// --- 2. Multi-Scattering LUT Parameterization (Horizon-Concentrated) ---
 
-	float v = (elevation < 0.0) ? (0.5 - 0.5 * sqrt(-elevation / (PI * 0.5)))
-								: (0.5 + 0.5 * sqrt(elevation / (PI * 0.5)));
-	vec2 uv = vec2(azimuth / (2.0 * PI), v);
+vec2 multiScatteringToUV(float r, float mu_s) {
+	float u;
+	if (mu_s < 0.0) {
+		float s = clamp(mu_s / kMultiScatMinCosSun, 0.0, 1.0);
+		u = kMultiScatHorizonU * (1.0 - sqrt(s));
+	} else {
+		float s = clamp(mu_s, 0.0, 1.0);
+		u = kMultiScatHorizonU + (1.0 - kMultiScatHorizonU) * sqrt(s);
+	}
+	float v = sqrt(clamp((r - kEarthRadius) / max(kAtmosphereHeight, 1e-4), 0.0, 1.0));
+	return clamp(vec2(u, v), 0.0, 1.0);
+}
+
+void UVToMultiScattering(vec2 uv, out float r, out float mu_s) {
+	float u = clamp(uv.x, 0.0, 1.0);
+	float v = clamp(uv.y, 0.0, 1.0);
+
+	if (u < kMultiScatHorizonU) {
+		float s = pow(clamp(1.0 - u / kMultiScatHorizonU, 0.0, 1.0), 2.0);
+		mu_s = kMultiScatMinCosSun * s;
+	} else {
+		float s = pow(clamp((u - kMultiScatHorizonU) / (1.0 - kMultiScatHorizonU), 0.0, 1.0), 2.0);
+		mu_s = s;
+	}
+	r = kEarthRadius + (v * v) * kAtmosphereHeight;
+}
+
+vec3 sampleMultiScattering(uint index, float r, float mu_s) {
+	if (!isValidAtmosphereTexture(index)) {
+		return vec3(0.0);
+	}
+	vec2 uv = multiScatteringToUV(r, mu_s);
 	return SAMPLE_LINEAR(index, uv).rgb;
 }
 
-/**
- * Scaffolding / Hook: Raymarched Volumetric Clouds
- *
- * Integration Point for Raymarched Clouds:
- * Future passes will sample 3D noise weather maps (Perlin-Worley / erosion noise) between cloud
- * base altitude (~1.5 km) and cloud top altitude (~4.0 km) to render volumetric cloud layers with
- * multiple scattering and shadow mapping.
- *
- * @param rayOrigin   - World ray origin (km)
- * @param rayDir      - Normalized world ray direction
- * @param maxDistance - Maximum ray distance (km)
- * @param sunDir      - Direction to sun
- * @param sunRadiance - Direct sun radiance
- * @return vec4(rgb = cloud radiance, a = cloud transmittance / opacity)
- */
+// --- 3. Sky-View LUT Parameterization (Horizon-Anchored & Sun-Concentrated) ---
+
+float warpSkyAzimuth(float signedNormAz) {
+	float a = abs(signedNormAz);
+	return sign(signedNormAz) * log(1.0 + kSkyViewAzimuthWarp * a) / log(1.0 + kSkyViewAzimuthWarp);
+}
+
+float invWarpSkyAzimuth(float warped) {
+	float a = abs(warped);
+	return sign(warped) * (pow(1.0 + kSkyViewAzimuthWarp, a) - 1.0) / kSkyViewAzimuthWarp;
+}
+
+vec2 skyViewToUV(vec3 rd, vec3 sunDir, float r_km) {
+	float elevation = asin(clamp(rd.y, -1.0, 1.0));
+	float horizonElev = asin(clamp(getPlanetHorizonMu(r_km), -1.0, 1.0));
+
+	float v;
+	if (elevation >= horizonElev) {
+		float aboveSpan = max(PI * 0.5 - horizonElev, 1e-4);
+		v = 0.5 + 0.5 * sqrt(clamp((elevation - horizonElev) / aboveSpan, 0.0, 1.0));
+	} else {
+		float belowSpan = max(abs(horizonElev) + 0.15, 0.25);
+		v = 0.5 - 0.5 * sqrt(clamp((horizonElev - elevation) / belowSpan, 0.0, 1.0));
+	}
+
+	float azimuth = atan(rd.x, -rd.z);
+	float sunHorizLen = length(sunDir.xz);
+	float sunAzimuth = (sunHorizLen > 1e-5) ? atan(sunDir.x, -sunDir.z) : 0.0;
+	float deltaAz = mod(azimuth - sunAzimuth + PI, 2.0 * PI) - PI;
+	float u = 0.5 + 0.5 * warpSkyAzimuth(clamp(deltaAz / PI, -1.0, 1.0));
+
+	return clamp(vec2(u, v), 0.0, 1.0);
+}
+
+vec3 UVToSkyView(vec2 uv, vec3 sunDir, float r_km) {
+	float horizonElev = asin(clamp(getPlanetHorizonMu(r_km), -1.0, 1.0));
+
+	float elevation;
+	if (uv.y >= 0.5) {
+		float t = (uv.y - 0.5) * 2.0;
+		float aboveSpan = max(PI * 0.5 - horizonElev, 1e-4);
+		elevation = horizonElev + (t * t) * aboveSpan;
+	} else {
+		float t = 1.0 - 2.0 * uv.y;
+		float belowSpan = max(abs(horizonElev) + 0.15, 0.25);
+		elevation = max(-PI * 0.5, horizonElev - (t * t) * belowSpan);
+	}
+
+	float sunHorizLen = length(sunDir.xz);
+	float sunAzimuth = (sunHorizLen > 1e-5) ? atan(sunDir.x, -sunDir.z) : 0.0;
+	float deltaAz = invWarpSkyAzimuth(clamp(uv.x * 2.0 - 1.0, -1.0, 1.0)) * PI;
+	float azimuth = sunAzimuth + deltaAz;
+
+	return vec3(cos(elevation) * sin(azimuth), sin(elevation), -cos(elevation) * cos(azimuth));
+}
+
+vec3 sampleSkyView(uint index, vec3 rd, vec3 sunDir, float r_km) {
+	if (!isValidAtmosphereTexture(index)) {
+		return vec3(0.0);
+	}
+	vec2 uv = skyViewToUV(rd, sunDir, r_km);
+	return SAMPLE_LINEAR(index, uv).rgb;
+}
+
+vec3 sampleSkyView(uint index, vec3 rd) {
+	return sampleSkyView(index, rd, vec3(0.0, 0.0, -1.0), getCameraPlanetRadiusKM());
+}
+
 vec4 evaluateRaymarchedClouds(vec3 rayOrigin, vec3 rayDir, float maxDistance, vec3 sunDir, vec3 sunRadiance) {
-	// SCAFFOLD: Default returns transparent clouds (0 opacity).
-	// Future implementation will march between cloud bottom (~1.5km) and cloud top (~4.0km)
-	// sampling weather textures, calculating powder effect & Henyey-Greenstein phase scattering.
 	return vec4(0.0, 0.0, 0.0, 0.0);
 }
 

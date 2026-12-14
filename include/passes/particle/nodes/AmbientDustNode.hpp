@@ -101,7 +101,7 @@ namespace brassica {
 			r.Modify<GBufferDepth>().AnyOrder();
 			r.Modify<HdrColor>();
 			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			r.Read<VolumetricCascade0Scattering>();
 			r.Read<VolumetricCascade0Extinction>();
 			r.After<WaterNode>();
@@ -114,7 +114,7 @@ namespace brassica {
 			froxelExt0Index  = ctx.Index<VolumetricCascade0Extinction>();
 
 			push.indicesAndViewport = glm::uvec4(
-				PackIndices16(ctx.Index<TerrainClipmapTexture>(), ctx.Index<TerrainWeatherBiomeTexture>()),
+				PackIndices16(ctx.Index<TerrainClipmapTexture>(), ctx.Index<WeatherTexture>()),
 				PackIndices16(froxelScat0Index, froxelExt0Index),
 				PackTerrainDimsAndFlags(terrainTextureDim, terrainNumLevels, emitterFlags),
 				PackViewportSize(ctx.width, ctx.height)

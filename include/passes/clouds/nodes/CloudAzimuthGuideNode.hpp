@@ -22,7 +22,7 @@ namespace brassica {
 
 	struct alignas(16) CloudAzimuthGuidePushConstants {
 		alignas(8) glm::vec2 cellCenterXZ{0.0f, 0.0f};
-		std::uint32_t weatherBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t guideOutStorageIdx{0};
 		std::uint32_t weatherDim{constants::Weather::kCoverageTextureDim};
 		float         minCoverage{0.01f};
@@ -59,7 +59,7 @@ namespace brassica {
 
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Compute);
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			r.Modify<CloudAzimuthGuideTexture>();
 		}
 
@@ -87,7 +87,7 @@ namespace brassica {
 			}
 
 			push.cellCenterXZ       = cellCenter;
-			push.weatherBiomeIndex  = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.weatherStorageIndex  = ctx.Index<WeatherTexture>();
 			push.guideOutStorageIdx = ctx.StorageIndex<CloudAzimuthGuideTexture>();
 			push.weatherDim         = kDim;
 			push.minCoverage        = 0.01f;

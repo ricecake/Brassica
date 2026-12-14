@@ -36,7 +36,7 @@ push;
 // Distance threshold and bounds-padding factor are genuinely unspecified by the plan (it names
 // "distance" and "conservative cull bounds, padded by max bend x branch extent" without pinning
 // down numbers) -- these are first-cut concrete values, not a cut feature; tune freely.
-const float kModelLiveDistanceThreshold = 50.0;
+const float kModelLiveDistanceThreshold = 30.0;
 // 2.5, up from an earlier 1.5: that value was never actually checked against this file's own
 // stated goal ("padded by max bend x branch extent") for any real registered preset. A CPU-side
 // replica of model_live_eval.comp's exact wind-bend math (kModelWindStrength=0.6, gustVal=1,
@@ -51,6 +51,29 @@ const float kModelLiveDistanceThreshold = 50.0;
 // negative elsewhere, only a marginally looser (cheaper to satisfy, not cheaper to compute) cull
 // test for everything else.
 const float kModelLiveBoundsPaddingFactor = 2.5; // live-eligible instances get a bigger cull volume to cover wind bend
+
+// Set to 0..3 to inspect a single LOD level across all distances; 0xFFFFFFFFu = automatic.
+const uint kModelForceLod = 0xFFFFFFFFu;
+
+// Projected vertical radius fraction: (R_world * |P[1][1]|) / distance
+const vec3 kModelLodScreenThresholds = vec3(0.28, 0.14, 0.065);
+
+uint SelectModelLod(float rawBoundsRadius, float dist) {
+	if (kModelForceLod <= 3u) {
+		return kModelForceLod;
+	}
+	float screenCoverage = (rawBoundsRadius * abs(uProjMatrix[1][1])) / max(dist, 1e-3);
+	if (screenCoverage >= kModelLodScreenThresholds.x) {
+		return 0u;
+	}
+	if (screenCoverage >= kModelLodScreenThresholds.y) {
+		return 1u;
+	}
+	if (screenCoverage >= kModelLodScreenThresholds.z) {
+		return 2u;
+	}
+	return 3u;
+}
 
 void main() {
 	uint slot = gl_GlobalInvocationID.x;
@@ -85,8 +108,10 @@ void main() {
 	// Conservative cull bounds for a live-eligible instance (whether or not its claim below
 	// actually succeeds): a wind-bent branch can swing further than its rest/clip bounds alone
 	// would suggest.
+	float rawBoundsRadius = boundsRadius;
 	if (liveEligible) {
-		boundsRadius *= kModelLiveBoundsPaddingFactor;
+		float padFactor = (rawBoundsRadius < 2.2) ? 2.1 : 1.3;
+		boundsRadius *= padFactor;
 	}
 
 	mat4 viewRel = mat4(mat3(uViewMatrix));
@@ -98,6 +123,8 @@ void main() {
 	if (!isAABBVisible(relMinB, relMaxB, viewProjRel, margin, -boundsRadius)) {
 		return;
 	}
+
+	uint lod = SelectModelLod(rawBoundsRadius, length(relPosition));
 
 	uint  paletteBaseA, paletteBaseB;
 	float blend;
@@ -129,6 +156,6 @@ void main() {
 	entry.paletteBaseA = paletteBaseA;
 	entry.paletteBaseB = paletteBaseB;
 	entry.blend = blend;
-	entry.mode = mode;
+	entry.mode = PackModelVisibleMode(mode, lod);
 	uModelVisibleListBuffers[nonuniformEXT(push.visibleListBufIdx)].entries[idx] = entry;
 }

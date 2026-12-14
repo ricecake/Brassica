@@ -68,6 +68,14 @@ layout(location = 0) out struct ParticleVertexOutput {
 } OUT[];
 
 layout(location = 4) flat out uint outParticleType[];
+layout(location = 5) flat out vec4 outBirdPoseA[];    // xy = nose2D, zw = tail2D
+layout(location = 6) flat out vec4 outBirdPoseB[];    // xy = tipL2D, zw = tipR2D
+layout(location = 7) flat out vec4 outBirdPoseC[];    // xy = midL2D, zw = midR2D
+layout(location = 8) flat out vec4 outBirdShading[];  // x = fwdDotCam, y = rightDotCam, z = upDotCam, w = bank
+
+vec2 projectToBillboard(vec3 v, vec3 camRight, vec3 camUp) {
+	return vec2(dot(v, camRight), dot(v, camUp));
+}
 
 void main() {
 	uint liveIdx = gl_WorkGroupID.x;
@@ -97,7 +105,7 @@ void main() {
 	vec3 right = normalize(cross(up, forward));
 	up = cross(forward, right);
 
-	float size = (pType.size > 0.0) ? pType.size : ((p.type == 0u) ? 3.0 : ((p.type == 1u) ? 2.0 : 1.2));
+	float size = (pType.size > 0.0) ? pType.size : ((p.type == 0u) ? 3.4 : ((p.type == 1u) ? 2.0 : 1.2));
 	float halfSize = size * 0.5;
 
 	vec3 offsets[4] = vec3[4](
@@ -112,15 +120,56 @@ void main() {
 	SetMeshOutputsEXT(4, 2);
 
 	vec4 baseColor = p.color;
-	if (pType.color.a > 0.0) {
+	if (p.type != 2u && pType.color.a > 0.0) {
 		baseColor = pType.color;
 	}
 
 	float lifeRatio = clamp(p.lifetime / max(p.maxLifetime, 0.0001), 0.0, 1.0);
-	float lifeFade = smoothstep(0.0, 0.15, lifeRatio) * smoothstep(1.0, 0.85, lifeRatio);
+	float lifeFade = smoothstep(0.0, 0.12, lifeRatio) * smoothstep(1.0, 0.88, lifeRatio);
 	float distToCam = length(pos - camPos);
-	float distFade = smoothstep(300.0, 220.0, distToCam);
+	float distFade = (p.type == 0u) ? smoothstep(450.0, 320.0, distToCam) : smoothstep(300.0, 220.0, distToCam);
 	baseColor.a *= (lifeFade * distFade);
+
+	// 3D Bird pose -> 2D billboard-projected skeleton
+	vec4 birdPoseA = vec4(0.0);
+	vec4 birdPoseB = vec4(0.0);
+	vec4 birdPoseC = vec4(0.0);
+	vec4 birdShading = vec4(0.0);
+
+	if (p.type == 0u) {
+		float speed = length(p.velocity.xyz);
+		vec3 birdFwd = speed > 0.01 ? p.velocity.xyz / speed : vec3(0.0, 0.0, -1.0);
+		vec3 refUp = abs(birdFwd.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+		vec3 baseRight = normalize(cross(birdFwd, refUp));
+		vec3 baseUp = cross(baseRight, birdFwd);
+
+		float bank = p.misc.z;
+		float cb = cos(bank);
+		float sb = sin(bank);
+		vec3 birdRight = baseRight * cb + baseUp * sb;
+		vec3 birdUp = -baseRight * sb + baseUp * cb;
+
+		float phase = p.misc.x;
+		float amp = p.misc.y;
+		float glide = p.misc.w;
+
+		// Inner wing drives primary stroke; outer primaries lag slightly and tuck on high-speed glides
+		float innerLift = mix(sin(phase) * amp, 0.07 * glide, glide);
+		float outerLift = mix(innerLift + sin(phase - 0.55) * amp * 1.35, -0.04 * glide, glide);
+		float wingSweep = mix(0.06, 0.17, glide);
+
+		vec3 nose3D = birdFwd * 0.42;
+		vec3 tail3D = -birdFwd * 0.44;
+		vec3 midL3D = -birdRight * 0.21 + birdUp * (innerLift * 0.24) + birdFwd * 0.04;
+		vec3 midR3D =  birdRight * 0.21 + birdUp * (innerLift * 0.24) + birdFwd * 0.04;
+		vec3 tipL3D = -birdRight * 0.45 + birdUp * (outerLift * 0.28) - birdFwd * wingSweep;
+		vec3 tipR3D =  birdRight * 0.45 + birdUp * (outerLift * 0.28) - birdFwd * wingSweep;
+
+		birdPoseA = vec4(projectToBillboard(nose3D, right, up), projectToBillboard(tail3D, right, up));
+		birdPoseB = vec4(projectToBillboard(tipL3D, right, up), projectToBillboard(tipR3D, right, up));
+		birdPoseC = vec4(projectToBillboard(midL3D, right, up), projectToBillboard(midR3D, right, up));
+		birdShading = vec4(dot(birdFwd, forward), dot(birdRight, forward), dot(birdUp, forward), bank);
+	}
 
 	for (uint i = 0u; i < 4u; ++i) {
 		vec3 vWorldPos = pos + offsets[i];
@@ -131,6 +180,10 @@ void main() {
 		OUT[i].misc = p.misc;
 		OUT[i].worldPos = vWorldPos;
 		outParticleType[i] = p.type;
+		outBirdPoseA[i] = birdPoseA;
+		outBirdPoseB[i] = birdPoseB;
+		outBirdPoseC[i] = birdPoseC;
+		outBirdShading[i] = birdShading;
 	}
 
 	gl_PrimitiveTriangleIndicesEXT[0] = uvec3(0, 1, 2);

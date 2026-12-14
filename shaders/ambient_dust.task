@@ -35,7 +35,7 @@ void main() {
     uint cellLinearIdx = gl_WorkGroupID.x * SP_TASK_GROUP_SIZE + tid;
 
     uint clipmapIndex      = pc.indicesAndViewport.x & 0xFFFFu;
-    uint weatherBiomeIndex = (pc.indicesAndViewport.x >> 16u) & 0xFFFFu;
+    uint weatherStorageIdx = (pc.indicesAndViewport.x >> 16u) & 0xFFFFu;
     uint terrainTexDim     = pc.indicesAndViewport.z & 0xFFFFu;
     uint terrainNumLevels  = (pc.indicesAndViewport.z >> 16u) & 0xFFu;
 
@@ -102,9 +102,9 @@ void main() {
                     vec3 wind3 = getLocalWind(vec3(cellCenterXZ.x, hC, cellCenterXZ.y), uTimeMs);
                     cellWindXZ = wind3.xz;
 
-                    if (weatherBiomeIndex > 0u) {
+                    if (weatherStorageIdx > 0u) {
                         vec4 weatherSample = sampleTerrainWeatherBiome(
-                            weatherBiomeIndex,
+                            weatherStorageIdx,
                             vec3(cellCenterXZ.x, hC, cellCenterXZ.y)
                         );
                         float temp       = weatherSample.g;

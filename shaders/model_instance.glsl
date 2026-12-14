@@ -16,11 +16,11 @@ const uint kModelClipRestPose = 0xFFFFFFFFu;
 // population -- see include/model/ModelTypes.hpp's own comment. kModelInstanceCapacity mirrors
 // that file's *total* buffer size, not just the manual range.
 const uint kManualInstanceCapacity = 1024u;
-const uint kDecorInstancesPerChunk = 16u;
-const uint kDecorMaxActiveChunks = 96u; // mirrors include/model/ModelTypes.hpp
+const uint kDecorInstancesPerChunk = 64u;
+const uint kDecorMaxActiveChunks = 256u; // mirrors include/model/ModelTypes.hpp
 const uint kDecorCapacity = kDecorInstancesPerChunk * kDecorMaxActiveChunks;
 const uint kDecorSlotBase = kManualInstanceCapacity;
-const uint kModelInstanceCapacity = kManualInstanceCapacity + kDecorCapacity; // mirrors include/model/ModelTypes.hpp
+const uint kModelInstanceCapacity = kManualInstanceCapacity + kDecorCapacity;
 const uint kModelNoSkeletonSentinel = 0xFFFFFFFFu;
 const uint kModelLiveBudget = 256u;
 const uint kModelLiveMaxJointCount = 72u; // mirrors include/model/ModelTypes.hpp
@@ -81,9 +81,9 @@ struct ModelDescEntry {
 	uint  clipTableOffset;
 	uint  clipCount;
 	uint  restPaletteBase;
-	uint  skeletonBase; // kModelNoSkeletonSentinel = this model has no skeleton (Stage 4)
-	uint  _pad1;
-	uint  _pad2;
+	uint  skeletonBase;
+	uint  lodMeshletCounts01;
+	uint  lodMeshletCounts23;
 };
 
 // Stage 4: one joint's rest pose + live-eval parameters, in topological order (parentIndex <
@@ -264,5 +264,45 @@ void ResolveModelPose(
 	paletteBaseA = desc.restPaletteBase + clip.paletteBase + f0 * desc.jointCount;
 	paletteBaseB = desc.restPaletteBase + clip.paletteBase + (f0 + 1u) * desc.jointCount;
 }
+
+
+uint PackModelVisibleMode(uint mode, uint lod) {
+	return (mode & 0xFFu) | ((lod & 0xFFu) << 8u);
+}
+
+uint UnpackModelVisibleMode(uint packedMode) {
+	return packedMode & 0xFFu;
+}
+
+uint UnpackModelVisibleLod(uint packedMode) {
+	return (packedMode >> 8u) & 0xFFu;
+}
+
+// Resolves a desired LOD [0..3] to a contiguous meshlet sub-range relative to desc.meshletBase.
+// Automatically falls back to the coarsest populated LOD for non-LOD assets (e.g. disk glTFs).
+void ResolveModelLodRange(ModelDescEntry desc, uint desiredLod, out uint outMeshletOffset, out uint outMeshletCount) {
+	uint counts[4];
+	counts[0] = desc.lodMeshletCounts01 & 0xFFFFu;
+	counts[1] = (desc.lodMeshletCounts01 >> 16u) & 0xFFFFu;
+	counts[2] = desc.lodMeshletCounts23 & 0xFFFFu;
+	counts[3] = (desc.lodMeshletCounts23 >> 16u) & 0xFFFFu;
+
+	if (counts[0] == 0u) {
+		counts[0] = desc.meshletCount;
+	}
+
+	uint lod = min(desiredLod, 3u);
+	while (lod > 0u && counts[lod] == 0u) {
+		--lod;
+	}
+
+	uint offset = 0u;
+	for (uint i = 0u; i < lod; ++i) {
+		offset += counts[i];
+	}
+	outMeshletOffset = offset;
+	outMeshletCount = counts[lod];
+}
+
 
 #endif // BRASSICA_MODEL_INSTANCE_GLSL

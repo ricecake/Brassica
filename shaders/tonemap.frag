@@ -370,7 +370,7 @@ void main() {
 	if (params.depthTextureIndex > 0u) {
 		rawDepth = SAMPLE_NEAREST(params.depthTextureIndex, inUV).r;
 	}
-	bool  isSkyPixel = rawDepth >= 1.0;
+	bool  isSkyPixel = rawDepth <= 0.0;
 	float linearZ = linearizeDepth(rawDepth, uNearPlane, uFarPlane);
 
 	vec3  cloudTransmittance = SAMPLE_LINEAR(params.cloudTransmittanceIndex, inUV).rgb;

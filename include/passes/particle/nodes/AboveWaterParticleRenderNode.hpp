@@ -28,10 +28,6 @@
 namespace brassica {
 
 	struct AboveWaterParticleRenderNode: render::NodeRegistrar<AboveWaterParticleRenderNode> {
-		// S3: see UnderwaterParticleRenderNode's identical comment -- same GBufferDepth version
-		// chain, same fix (plain Modify<GBufferDepth>() + After<WaterNode>() instead of
-		// Modify<GBufferDepth,2>). S4: no kPhase -- see UnderwaterParticleRenderNode's identical
-		// comment on why keeping it became an active bug, not just redundant.
 		static constexpr render::GraphicsPipelineState kPipelineState{
 			.cullMode = vk::CullModeFlagBits::eNone,
 			.depthTest = true,

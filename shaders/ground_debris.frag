@@ -18,8 +18,8 @@ layout(push_constant) uniform GroundDebrisPushConstants {
 	float tileSize;          // world size per tile
 	float heightOffset;      // height offset above terrain
 	float time;
-	uint  biomeIndex;
-	uint  weatherBiomeIndex;
+	uint  terrainBiomeIndex;
+	uint  weatherStorageIdx;
 } push;
 
 layout(location = 0) out vec4 outPosition;
@@ -221,8 +221,8 @@ void main() {
 	float moisture = 0.5;
 	vec3 biomeBaseTint = vec3(0.14, 0.22, 0.08);
 
-	if (push.weatherBiomeIndex > 0u && push.weatherBiomeIndex != 0xFFFFFFFFu) {
-		vec4 weatherData = sampleTerrainWeatherBiome(push.weatherBiomeIndex, inWorldPos);
+	if (push.weatherStorageIdx > 0u && push.weatherStorageIdx != 0xFFFFFFFFu) {
+		vec4 weatherData = sampleTerrainWeatherBiome(push.weatherStorageIdx, inWorldPos);
 		temp = weatherData.g;
 		moisture = weatherData.b;
 		severity = weatherData.a;
@@ -232,8 +232,8 @@ void main() {
 		biomeBaseTint = evalCosinePalette(wb.palA, wb.palB, wb.palC, wb.palD, 0.45);
 	}
 
-	if (push.biomeIndex > 0u && push.biomeIndex != 0xFFFFFFFFu) {
-		vec4 biomeData = sampleTerrainBiome(push.biomeIndex, p, 0u, push.gridParams.w);
+	if (push.terrainBiomeIndex > 0u && push.terrainBiomeIndex != 0xFFFFFFFFu) {
+		vec4 biomeData = sampleTerrainBiome(push.terrainBiomeIndex, p, 0u, push.gridParams.w);
 		waterLevel = biomeData.g;
 		substrateSand = biomeData.a; // substrate map (sand/gravel vs soil)
 	}

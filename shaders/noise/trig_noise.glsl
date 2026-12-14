@@ -7,12 +7,198 @@ float poly_wave(float phase) {
     float y = 1.0 - (x * x);
     return (y * y) * 2.0 - 1.0;
 }
-
+// Assumes a period of 1.0 instead of 2 * PI
 vec3 poly_wave(vec3 phase) {
     vec3 x = fract(phase) * 2.0 - 1.0;
     vec3 y = 1.0 - (x * x);
     return (y * y) * 2.0 - 1.0;
 }
+
+vec4 poly_wave(vec4 phase) {
+    vec4 x = fract(phase) * 2.0 - 1.0;
+    vec4 y = 1.0 - (x * x);
+    return (y * y) * 2.0 - 1.0;
+}
+
+// --- Differentiable Polynomial Oscillator ---
+float polyWave(float phase) {
+    phase = fract(phase);
+    float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
+    return t * t * (3.0 - 2.0 * t) * 2.0 - 1.0;
+}
+
+
+
+// Differentiable polynomial oscillator returning value and derivative d(polyWave)/d(phase)
+float polyWaveDeriv(float phase, out float dWave) {
+    phase = fract(phase);
+    float t = abs(fract(phase + 0.5) * 2.0 - 1.0);
+    float s = (fract(phase + 0.5) < 0.5) ? -2.0 : 2.0; // derivative of |...| wrt phase
+    // t = |2 * fract(phase + 0.5) - 1|
+    // poly = (t^2 * (3 - 2t)) * 2 - 1 = 6*t^2 - 4*t^3 - 1
+    // d(poly)/dt = 12*t - 12*t^2 = 12 * t * (1 - t)
+    // d(poly)/d(phase) = 12 * t * (1 - t) * s
+    dWave = 12.0 * t * (1.0 - t) * s;
+    return (t * t * (3.0 - 2.0 * t)) * 2.0 - 1.0;
+}
+
+// float dotGyroid(vec3 p, float phase) {
+// 	float sx = sin(p.x);
+// 	float cx = cos(p.x);
+// 	float sy = sin(p.y);
+// 	float cy = cos(p.y);
+// 	float sz = sin(p.z);
+// 	float cz = cos(p.z);
+
+// 	vec3 sp = sin(p);
+// 	vec3 cp = cos(p);
+
+// 	vec3 prox = sp.xyz*cp.yzx;
+// 	return prox.x+prox.y+prox.z;
+
+// 	return sx*cy+sy*cz+sz*cx;
+// }
+
+float dotGyroid(vec3 p, float phase) {
+	vec3 sp = sin(p);
+	vec3 cp = cos(p);
+	vec3 prox = sp.xyz*cp.yzx;
+	return prox.x+prox.y+prox.z;
+}
+
+float gyroid(vec3 p, float phase) {
+	vec4 sp = sin(vec4(p, phase));
+	vec4 cp = cos(vec4(p, phase));
+    return dot(sp,cp.yzwx);
+}
+
+vec4 quatMul(vec4 q1, vec4 q2) {
+    return vec4(
+        cross(q1.xyz, q2.xyz) + q1.w * q2.xyz + q2.w * q1.xyz,
+        q1.w * q2.w - dot(q1.xyz, q2.xyz)
+    );
+}
+
+vec4 crossGyroidLite(vec3 p, float phase) {
+	vec4 sp = poly_wave(vec4(p, phase));
+	vec4 cp = poly_wave(vec4(p, phase)+vec4(0.25));
+	return vec4(
+        cross(sp.xyz, cp.xyz) + sp.w * cp.xyz + cp.w * sp.xyz,
+        sp.w * cp.w - dot(sp.xyz, cp.xyz)
+    );
+}
+
+void crossGyroidWithDeriv(
+    vec3 p, float phase,
+    out vec4 val,
+    out vec4 dFdx,
+    out vec4 dFdy,
+    out vec4 dFdz,
+    out vec4 dFdw
+) {
+    vec4 sp = sin(vec4(p, phase));
+    vec4 cp = cos(vec4(p, phase));
+
+    // Original value
+    val = vec4(
+        cross(sp.xyz, cp.xyz) + sp.w * cp.xyz + cp.w * sp.xyz,
+        sp.w * cp.w - dot(sp.xyz, cp.xyz)
+    );
+
+    // Precompute trig identities using existing sp & cp:
+    // cos(a + b) = ca*cb - sa*sb
+    // sin(a + b) = sa*cb + ca*sb
+    // cos(2a)    = ca*ca - sa*sa
+    vec3 cos_pw = cp.xyz * cp.w - sp.xyz * sp.w; // cos(x+w), cos(y+w), cos(z+w)
+    vec3 cos_pp = cp.xyz * cp.yzx - sp.xyz * sp.yzx; // cos(x+y), cos(y+z), cos(z+x)
+    vec3 sin_pp = sp.xyz * cp.yzx + cp.xyz * sp.yzx; // sin(x+y), sin(y+z), sin(z+x)
+    vec4 cos_2  = cp * cp - sp * sp; // cos(2x), cos(2y), cos(2z), cos(2w)
+
+    // Spatial Jacobian columns
+    dFdx = vec4( cos_pw.x, -sin_pp.z,  cos_pp.x, -cos_2.x);
+    dFdy = vec4(-sin_pp.x,  cos_pw.y, -sin_pp.y, -cos_2.y);
+    dFdz = vec4( cos_pp.z, -sin_pp.y,  cos_pw.z, -cos_2.z);
+
+    // Phase derivative
+    dFdw = vec4(cos_pw, -2.0 * sp.w * cp.w);
+}
+
+// Returns a mat4 packing the value and spatial Jacobian:
+// result[0]    = crossGyroid(p, phase)  (vec4 value)
+// result[1..3] = dF/dx, dF/dy, dF/dz    (spatial Jacobian columns)
+mat4 crossGyroidWithSpatialDeriv(vec3 p, float phase) {
+    vec4 sp = sin(vec4(p, phase));
+    vec4 cp = cos(vec4(p, phase));
+
+    vec4 val = vec4(
+        cross(sp.xyz, cp.xyz) + sp.w * cp.xyz + cp.w * sp.xyz,
+        sp.w * cp.w - dot(sp.xyz, cp.xyz)
+    );
+
+    // diff = vec3(cos(y - z), cos(z - x), cos(x - y))
+    vec3 diff = cp.yzx * cp.zxy + sp.yzx * sp.zxy;
+    // diag = vec3(cos(w + x), cos(w + y), cos(w + z))
+    vec3 diag = cp.w * cp.xyz - sp.w * sp.xyz;
+    // c2   = vec3(cos(2x), cos(2y), cos(2z))
+    vec3 c2 = cp.xyz * cp.xyz - sp.xyz * sp.xyz;
+
+    return mat4(
+        val,
+        vec4( diag.x, -diff.y,  diff.z, -c2.x), // dF/dx
+        vec4( diff.x,  diag.y, -diff.z, -c2.y), // dF/dy
+        vec4(-diff.x,  diff.y,  diag.z, -c2.z)  // dF/dz
+    );
+}
+
+// Extracts the curl (∇ × F.xyz) from the packed Jacobian matrix
+vec3 getCrossGyroidCurl(mat4 m) {
+    // General formula for column-major Jacobian in m[1..3]:
+    // curl = vec3(dFz/dy - dFy/dz, dFx/dz - dFz/dx, dFy/dx - dFx/dy)
+    return vec3(
+        m[2].z - m[3].y,
+        m[3].x - m[1].z,
+        m[1].y - m[2].x
+    );
+}
+
+
+
+vec4 crossGyroid(vec3 p, float phase) {
+	vec4 sp = sin(vec4(p, phase));
+	vec4 cp = cos(vec4(p, phase));
+	return vec4(
+        cross(sp.xyz, cp.xyz) + sp.w * cp.xyz + cp.w * sp.xyz,
+        sp.w * cp.w - dot(sp.xyz, cp.xyz)
+    );
+}
+
+// Returns a smooth, zero-mean vec3 mixing all 4 components of a and b
+vec3 gyroidVec3(vec4 p) {
+    vec4 a = sin(p);
+    vec4 b = cos(p.yzwx); // Or your chosen 4D gyroid swizzle
+
+    return cross(a.xyz, b.xyz) + a.w * b.xyz + b.w * a.xyz;
+}
+
+vec4 gyroidVec4(vec4 p) {
+    vec4 a = sin(p);
+    vec4 b = cos(p.yzwx);
+
+    return vec4(
+        cross(a.xyz, b.xyz) + a.w * b.xyz + b.w * a.xyz,
+        a.x * b.w - a.w * b.x // Keeps w zero-mean and antisymmetric like cross()
+    );
+}
+
+vec4 gyroidWedge4(vec4 p) {
+    vec4 a = sin(p);
+    vec4 b = cos(p.yzwx);
+
+    // Antisymmetric 4D pair products (all 4 components influence the result)
+    return a.yzwx * b.zwxy - a.zwxy * b.yzwx;
+}
+
+
 
 float dnoise(vec3 p, vec3 dir, float phase) {
 	vec3 axis = cross(p, dir);
@@ -532,4 +718,125 @@ vec3 cross_noise_fbm(vec3 p, vec3 dir, int oct, float phase, out mat3 out_jacobi
 
 	out_jacobian = jacobian / max_amp;
 	return val / max_amp;
+}
+
+vec3 trigNoiseGrad(vec3 p, out mat3 grad) {
+    vec3 s = sin(p);
+    vec3 c = cos(p.yzx);
+    vec3 v = cross(s, c);
+
+    vec3 col0 = vec3(-s.y * s.x, -cos(2.0 * p.x),  c.z * c.y);
+    vec3 col1 = vec3( c.z * c.x, -s.z * s.y,      -cos(2.0 * p.y));
+    vec3 col2 = vec3(-cos(2.0 * p.z), c.y * c.x,  -s.x * s.z);
+    grad = mat3(col0, col1, col2);
+
+    return v;
+}
+
+vec3 trigNoiseFbmGrad(vec3 p, float time, out mat3 grad) {
+    const mat3 rot = mat3(
+         0.00,  0.80,  0.60,
+        -0.80,  0.36, -0.48,
+        -0.60, -0.48,  0.64
+    );
+
+    mat3 g0, g1;
+    vec3 p0 = p + vec3(0.0, time, 0.0);
+    vec3 n0 = trigNoiseGrad(p0, g0);
+
+    mat3 m1 = rot * 2.03;
+    vec3 p1 = m1 * p + vec3(17.3, -time * 1.3, 9.1);
+    vec3 n1 = trigNoiseGrad(p1, g1);
+
+    grad = 0.65 * g0 + 0.35 * (g1 * m1);
+    return 0.65 * n0 + 0.35 * n1;
+}
+
+#define FBMY(func, p, gain, lac, oct, phase, res) \
+{\
+	float amp = 1.0;\
+	float freq = 1.0;\
+	for (int i = 0; i < oct; i++) {\
+		res += func(p*freq, phase);\
+		p = p.zxy;\
+		amp *= gain;\
+		freq *= lac;\
+	}\
+}
+
+vec4 crossGyroidFBM(vec3 p, int oct, float phase) {
+	vec4 value = vec4(0.0);
+	FBMY(crossGyroid, p, 0.5, 2.0, oct, phase, value);
+	return value;
+}
+
+
+
+const float GP_AMP   = 1.2247449;                   // sqrt(3/2)
+const float GP_EPS   = 1.0;
+const float GP_OMEGA = 0.50;
+
+const vec4  ABC_AMP  = vec4(1.7320508, 1.4142136, 1.0, 2.2360679775); // sqrt(3), sqrt(2), 1
+vec4 abcVelAndTrig(vec3 x, float phase) {
+    vec4 s = sin(vec4(x, phase));
+    vec4 c = cos(vec4(x, phase));
+    return vec4(
+        ABC_AMP.x * s.w + ABC_AMP.w * c.z,
+        ABC_AMP.y * s.x + ABC_AMP.x * c.w,
+        ABC_AMP.z * s.y + ABC_AMP.y * c.x,
+        ABC_AMP.w * s.z + ABC_AMP.z * c.y
+    );
+}
+
+// -----------------------------------------------------------------------------
+// Galloway-Proctor velocity & rank-2 variational Jacobian
+// -----------------------------------------------------------------------------
+vec3 gpVelAndTrig(vec3 x, float t) {
+    vec2 phase = GP_EPS * vec2(cos(GP_OMEGA * t), sin(GP_OMEGA * t));
+    vec2 theta = x.xy + phase;
+    vec2 s = sin(theta);
+    vec2 c = cos(theta);
+    return GP_AMP * vec3(c.y, s.x, c.x + s.y);
+}
+
+
+// Instantaneous 3x3 velocity gradient G = grad(u) for 3D ABC flow
+mat3 abcVelocityGradient(vec3 p, vec3 amp, out vec3 vel) {
+    vec3 s = sin(p);
+    vec3 c = cos(p);
+    vel = vec3(
+        amp.x * s.z + amp.z * c.y,
+        amp.y * s.x + amp.x * c.z,
+        amp.z * s.y + amp.y * c.x
+    );
+    // GLSL mat3 is column-major: columns are d(vel)/dx, d(vel)/dy, d(vel)/dz
+    return mat3(
+        vec3(0.0,          amp.y * c.x, -amp.y * s.x),
+        vec3(-amp.z * s.y, 0.0,          amp.z * c.y),
+        vec3(amp.x * c.z, -amp.x * s.z,  0.0)
+    );
+}
+
+// Instantaneous 3x3 velocity gradient G = grad(u) for Galloway-Proctor flow
+mat3 gpVelocityGradient(vec3 p, vec2 phaseOffset, float k, float amp, out vec3 vel) {
+    vec2 theta = k * p.xy + phaseOffset;
+    vec2 s = sin(theta);
+    vec2 c = cos(theta);
+    float ka = k * amp;
+    float kc = k * ka;
+    vel = ka * vec3(c.y, s.x, c.x + s.y);
+    return mat3(
+        kc * vec3(0.0,  c.x, -s.x),
+        kc * vec3(-s.y, 0.0,  c.y),
+        vec3(0.0)
+    );
+}
+
+vec3 gpVelocity2D(vec2 xz, float timeSec, float amp) {
+    vec2 phase = 0.85 * vec2(cos(0.35 * timeSec), sin(0.35 * timeSec));
+    vec2 theta = xz + phase;
+    vec2 s = sin(theta);
+    vec2 c = cos(theta);
+    // Swizzled to Y-up: (x, z) is 2D divergence-free, y is correlated lift
+    return amp * vec3(c.y, c.x + s.y, s.x);
 }

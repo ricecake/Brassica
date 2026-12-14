@@ -126,24 +126,19 @@ namespace brassica {
 			r.Create<VolumetricCascade2Extinction>();
 			r.Read<SkyViewLUT>();
 			r.Read<CloudShadowMap>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
+			r.Read<ClimateBiomeTexture>();
+			r.Read<WeatherEffectTexture>();
 			r.Read<TerrainClipmapTexture>();
 			r.Read<TerrainMinMaxTexture>();
-			// shaders/volumetric_froxel_gen.comp reads both light buffers for the Light data
-			// itself, indexed via ClusteredLighting's per-cluster lists -- Read<ClusteredLighting>()
-			// gives the real RAW edge against ClusterLightAssignmentNode's Modify<>() (same
-			// pattern as that node's own Read<CpuLightsBuffer>()/Read<GpuLightsBuffer>() against
-			// LightManager's CPU upload and ParticleBehaviorNode/LightningAgeNode's GPU writes).
 			r.Read<CpuLightsBuffer>();
 			r.Read<GpuLightsBuffer>();
 			r.Read<ClusteredLighting>();
 			r.Read<TerrainShadowMap>();
-			// S3: this frame's HiZ, not ReadPrevious -- unlike FoliageNode's genuine chicken-and-
-			// egg case (culling happens before this frame's opaque draws exist), nothing this node
-			// produces is consumed until CloudCompositeNode's fog-compositing half, well after HiZDownsampleNode has
-			// already built this frame's real pyramid from this frame's GBufferDepth.
 			r.Read<HiZTexture>();
 			r.Read<TransmittanceLUT>();
+			r.Read<MultiScatteringLUT>();
+			r.Read<TerrainBiomeTexture>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -161,28 +156,34 @@ namespace brassica {
 			std::uint32_t ext1 = ctx.StorageIndex<VolumetricCascade1Extinction>();
 			std::uint32_t ext2 = ctx.StorageIndex<VolumetricCascade2Extinction>();
 
-			std::uint32_t skyViewIndex = ctx.Index<SkyViewLUT>();
-			std::uint32_t clipmapIndex = ctx.Index<TerrainClipmapTexture>();
-			std::uint32_t minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			std::uint32_t cloudShadowIndex = ctx.Index<CloudShadowMap>();
-			std::uint32_t weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
-			std::uint32_t shadowMapIndex = ctx.Index<TerrainShadowMap>();
-			std::uint32_t cpuLightsIndex = ctx.BufferIndex<CpuLightsBuffer>();
-			std::uint32_t gpuLightsIndex = ctx.BufferIndex<GpuLightsBuffer>();
-			std::uint32_t hizIndex = ctx.Index<HiZTexture>();
+			std::uint32_t skyViewIndex          = ctx.Index<SkyViewLUT>();
+			std::uint32_t clipmapIndex          = ctx.Index<TerrainClipmapTexture>();
+			std::uint32_t minMaxIndex           = ctx.Index<TerrainMinMaxTexture>();
+			std::uint32_t cloudShadowIndex      = ctx.Index<CloudShadowMap>();
+			std::uint32_t weatherStorageIndex   = ctx.Index<WeatherTexture>();
+			std::uint32_t climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
+			std::uint32_t weatherEffectIndex    = ctx.Index<WeatherEffectTexture>();
+			std::uint32_t shadowMapIndex        = ctx.Index<TerrainShadowMap>();
+			std::uint32_t cpuLightsIndex        = ctx.BufferIndex<CpuLightsBuffer>();
+			std::uint32_t gpuLightsIndex        = ctx.BufferIndex<GpuLightsBuffer>();
+			std::uint32_t hizIndex              = ctx.Index<HiZTexture>();
 			std::uint32_t transmittanceLUTIndex = ctx.Index<TransmittanceLUT>();
-
+			std::uint32_t multiScatteringIndex  = ctx.Index<MultiScatteringLUT>();
+			std::uint32_t terrainBiomeTexture   = ctx.Index<TerrainBiomeTexture>();
 
 			genPush.indices0.x = pack16(scat0, scat1);
 			genPush.indices0.y = pack16(scat2, ext0);
 			genPush.indices0.z = pack16(ext1, ext2);
 			genPush.indices0.w = pack16(numTerrainLevels, skyViewIndex);
-			genPush.indices2.x = pack16(hizIndex, transmittanceLUTIndex);
 
 			genPush.indices1.x = pack16(clipmapIndex, minMaxIndex);
-			genPush.indices1.y = pack16(cloudShadowIndex, weatherBiomeIndex);
+			genPush.indices1.y = pack16(cloudShadowIndex, weatherStorageIndex);
 			genPush.indices1.z = pack16(shadowMapIndex, gridTextureDim);
 			genPush.indices1.w = pack16(cpuLightsIndex, gpuLightsIndex);
+
+			genPush.indices2.x = pack16(hizIndex, transmittanceLUTIndex);
+			genPush.indices2.y = pack16(multiScatteringIndex, climateBiomeIndex);
+			genPush.indices2.z = pack16(weatherEffectIndex, terrainBiomeTexture);
 
 			render::ResolvedPipeline genResolved = render::BindCompute(ctx, *pipelineLibrary, genShader, genPush);
 			if (genResolved.pipeline) {

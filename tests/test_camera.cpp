@@ -53,6 +53,37 @@ TEST_CASE("CameraData Matrix and Frustum Plane Updates") {
 	}
 }
 
+TEST_CASE("CameraData Reverse-Z Projection and Frustum Planes") {
+	brassica::CameraData cam;
+	cam.nearPlane = 0.1f;
+	cam.farPlane = 1000.0f;
+	cam.UpdateMatrices(16.0f / 9.0f);
+
+	const glm::vec3 fwd = cam.GetForward();
+	auto projectZ = [&](float dist) {
+		glm::vec4 clip = cam.viewProjMatrix * glm::vec4(cam.position + fwd * dist, 1.0f);
+		return clip.z / clip.w;
+	};
+
+	CHECK(projectZ(cam.nearPlane) == doctest::Approx(1.0f).epsilon(1e-4f));
+	CHECK(projectZ(cam.farPlane) == doctest::Approx(0.0f).epsilon(1e-4f));
+	CHECK(projectZ(10.0f) > projectZ(100.0f));
+	CHECK(projectZ(100.0f) > 0.0f);
+	CHECK(projectZ(10.0f) < 1.0f);
+
+	auto signedDist = [&](int planeIdx, const glm::vec3& p) {
+		const glm::vec4& pl = cam.frustumPlanes[planeIdx];
+		return glm::dot(glm::vec3(pl), p) + pl.w;
+	};
+
+	const glm::vec3 insidePt = cam.position + fwd * 50.0f;
+	for (int i = 0; i < 6; ++i) {
+		CHECK(signedDist(i, insidePt) > 0.0f);
+	}
+	CHECK(signedDist(4, cam.position + fwd * (cam.nearPlane * 0.5f)) < 0.0f); // Behind Near
+	CHECK(signedDist(5, cam.position + fwd * (cam.farPlane + 50.0f)) < 0.0f); // Beyond Far
+}
+
 TEST_CASE("Engine GetCamera Access and Uniform Configuration") {
 	brassica::Engine engine;
 	auto& cam = engine.GetCamera();

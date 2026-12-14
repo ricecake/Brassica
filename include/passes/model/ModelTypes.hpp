@@ -52,12 +52,8 @@ namespace brassica {
 	// model_instance.glsl all need) -- ModelInstanceManager's own capacity is a separate, smaller
 	// constant specifically so its free-list can never wander into the decor range.
 	inline constexpr std::uint32_t kManualInstanceCapacity = 1024u;
-	inline constexpr std::uint32_t kDecorInstancesPerChunk = 16u;
-	// A 9x9 grid of FoliageNode's own LOD-0 tiles (baseTileSize=16 -- include/passes/
-	// FoliageNode.hpp's FoliagePushConstants) centered on the camera's current tile, +margin for
-	// boundary churn -- roughly a 70-unit radius, in the same ballpark as the existing foliage
-	// LOD falloff range (lodBaseRange=20). Not an arbitrary number: DecorChunkAllocator's own
-	// candidate generation targets this same 9x9 coverage.
+	// 16 clumps per tile (4x4 grid) x 4 slots per clump (1 anchor + 3 satellites).
+	inline constexpr std::uint32_t kDecorInstancesPerChunk = 64u;
 	inline constexpr std::uint32_t kDecorMaxActiveChunks = 256u;
 	inline constexpr std::uint32_t kDecorCapacity = kDecorInstancesPerChunk * kDecorMaxActiveChunks;
 	inline constexpr std::uint32_t kDecorSlotBase = kManualInstanceCapacity;
@@ -110,29 +106,22 @@ namespace brassica {
 	// per-element CPU-side rewriting): the shader adds the relevant base once at the point of
 	// lookup (model_render.task/mesh), so a model's own vertexOffset/triangleOffset/paletteBase
 	// fields stay exactly as its producer authored them (0-based, model-local).
+	inline constexpr std::uint32_t kModelMaxLods = 4u;
 	struct ModelDescEntry {
-		glm::vec3     restBoundsCenter{0.0f}; // model-local, union of every rest-pose skinned vertex
+		glm::vec3     restBoundsCenter{0.0f};
 		float         restBoundsRadius{0.0f};
-		std::uint32_t vertexBase{0};             // into the shared GltfVertexBuffer, in GltfVertex units
-		std::uint32_t meshletVertexBase{0};       // into the shared GltfMeshletVertexBuffer, in uint32 units
-		std::uint32_t meshletTriangleWordBase{0}; // into the shared GltfMeshletTriangleBuffer, in uint32 (word) units
-		std::uint32_t meshletBase{0};              // into the shared GltfMeshletBuffer, in GltfMeshlet units
-		std::uint32_t meshletCount{0};
+		std::uint32_t vertexBase{0};
+		std::uint32_t meshletVertexBase{0};
+		std::uint32_t meshletTriangleWordBase{0};
+		std::uint32_t meshletBase{0};
+		std::uint32_t meshletCount{0}; // LOD 0 meshlet count
 		std::uint32_t jointCount{0};
-		std::uint32_t clipTableOffset{0};  // into the shared ModelClipTableBuffer, in ModelClipEntry units
+		std::uint32_t clipTableOffset{0};
 		std::uint32_t clipCount{0};
-		std::uint32_t restPaletteBase{0};  // into the shared ModelClipPaletteBuffer -- this model's rest pose, jointCount matrices
-		// Stage 4: into the shared ModelSkeletonBuffer, in ModelSkeletonJoint units; jointCount
-		// above doubles as this range's length. kModelNoSkeletonSentinel (not 0 -- 0 is a valid
-		// real base for whichever model registers first) means this model has no skeleton data at
-		// all (e.g. GltfModelManager's cow producer never fills ModelAsset::skeleton) -- guards a
-		// live-capable instance of a non-skeletal model from reading another model's skeleton
-		// range or an uninitialized one. Was _pad0; repurposed rather than appended since this is
-		// a genuinely new field occupying reserved padding, not a mid-struct insertion that would
-		// shift _pad1/_pad2's offsets.
+		std::uint32_t restPaletteBase{0};
 		std::uint32_t skeletonBase{0};
-		std::uint32_t _pad1{0};
-		std::uint32_t _pad2{0};
+		std::uint32_t lodMeshletCounts01{0}; // low 16: LOD 0 count, high 16: LOD 1 count
+		std::uint32_t lodMeshletCounts23{0}; // low 16: LOD 2 count, high 16: LOD 3 count
 	};
 
 	static_assert(sizeof(ModelDescEntry) == 64, "ModelDescEntry must match model_instance.glsl's 64-byte stride");

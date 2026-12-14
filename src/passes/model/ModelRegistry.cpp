@@ -13,7 +13,14 @@ namespace brassica {
 		desc.meshletVertexBase = static_cast<std::uint32_t>(m_meshletVertices.size());
 		desc.meshletTriangleWordBase = static_cast<std::uint32_t>(m_meshletTrianglesPacked.size());
 		desc.meshletBase = static_cast<std::uint32_t>(m_meshlets.size());
-		desc.meshletCount = static_cast<std::uint32_t>(asset.meshlets.size());
+
+		auto clampU16 = [](std::uint32_t v) -> std::uint32_t { return std::min<std::uint32_t>(v, 0xFFFFu); };
+		const std::uint32_t c0 =
+			asset.lodMeshletCounts[0] > 0u ? asset.lodMeshletCounts[0] : static_cast<std::uint32_t>(asset.meshlets.size());
+		desc.meshletCount = c0;
+		desc.lodMeshletCounts01 = clampU16(c0) | (clampU16(asset.lodMeshletCounts[1]) << 16u);
+		desc.lodMeshletCounts23 = clampU16(asset.lodMeshletCounts[2]) | (clampU16(asset.lodMeshletCounts[3]) << 16u);
+
 		desc.jointCount = asset.jointCount;
 		desc.clipTableOffset = static_cast<std::uint32_t>(m_clipTable.size());
 		desc.clipCount = static_cast<std::uint32_t>(asset.clipTable.size());
@@ -70,7 +77,9 @@ namespace brassica {
 		std::uint32_t oldTriangleWordCount = hasNext
 			? m_descs[index + 1].meshletTriangleWordBase - oldDesc.meshletTriangleWordBase
 			: static_cast<std::uint32_t>(m_meshletTrianglesPacked.size()) - oldDesc.meshletTriangleWordBase;
-		std::uint32_t oldMeshletCount = oldDesc.meshletCount;
+		std::uint32_t oldMeshletCount = hasNext
+			? m_descs[index + 1].meshletBase - oldDesc.meshletBase
+			: static_cast<std::uint32_t>(m_meshlets.size()) - oldDesc.meshletBase;
 		std::uint32_t oldClipCount = oldDesc.clipCount;
 		std::uint32_t oldPaletteCount = hasNext ? m_descs[index + 1].restPaletteBase - oldDesc.restPaletteBase
 												 : static_cast<std::uint32_t>(m_palette.size()) - oldDesc.restPaletteBase;
@@ -132,7 +141,12 @@ namespace brassica {
 		newDesc.meshletVertexBase = oldDesc.meshletVertexBase;
 		newDesc.meshletTriangleWordBase = oldDesc.meshletTriangleWordBase;
 		newDesc.meshletBase = oldDesc.meshletBase;
-		newDesc.meshletCount = static_cast<std::uint32_t>(asset.meshlets.size());
+		auto clampU16 = [](std::uint32_t v) -> std::uint32_t { return std::min<std::uint32_t>(v, 0xFFFFu); };
+		const std::uint32_t c0 =
+			asset.lodMeshletCounts[0] > 0u ? asset.lodMeshletCounts[0] : static_cast<std::uint32_t>(asset.meshlets.size());
+		newDesc.meshletCount = c0;
+		newDesc.lodMeshletCounts01 = clampU16(c0) | (clampU16(asset.lodMeshletCounts[1]) << 16u);
+		newDesc.lodMeshletCounts23 = clampU16(asset.lodMeshletCounts[2]) | (clampU16(asset.lodMeshletCounts[3]) << 16u);
 		newDesc.jointCount = asset.jointCount;
 		newDesc.clipTableOffset = oldDesc.clipTableOffset;
 		newDesc.clipCount = static_cast<std::uint32_t>(asset.clipTable.size());

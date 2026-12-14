@@ -29,7 +29,9 @@ namespace brassica {
 		std::uint32_t gAlbedoIndex{0};
 		std::uint32_t transmittanceLUTIndex{0};
 		std::uint32_t skyViewIndex{0};
-		std::uint32_t weatherBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
+		std::uint32_t  climateBiomeIndex{0};
+		std::uint32_t  effectStateIndex{0};
 		std::uint32_t cloudShadowIndex{0};
 		std::uint32_t volumeIndex{0};
 		std::uint32_t azimuthGuideIndex{0}; // sampled bindless index for CloudAzimuthGuideTexture
@@ -89,12 +91,14 @@ namespace brassica {
 			r.Read<TransmittanceLUT>();
 			r.Read<SkyViewLUT>();
 			r.Read<CloudShadowMap>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			// Reads shaders/lighting.glsl's LightningStrikePool directly now (ray-distance-based
 			// glow localization, climate_ca.comp/cloud_raymarch.comp), not the reserved
 			// GpuLightsBuffer light-slot range -- those are for terrain/fog lighting instead.
 			r.Read<LightningStrikePool>();
 			r.Read<CloudAzimuthGuideTexture>();
+			r.Read<ClimateBiomeTexture>();
+			r.Read<WeatherEffectTexture>();
 			r.Create<CloudColor>();
 			r.Create<CloudTransmittance>();
 			r.Create<CloudDepth>();
@@ -107,13 +111,16 @@ namespace brassica {
 			push.volumeIndex = ctx.Index<CloudDetailVolume>();
 			push.transmittanceLUTIndex = ctx.Index<TransmittanceLUT>();
 			push.skyViewIndex = ctx.Index<SkyViewLUT>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 			push.cloudShadowIndex = ctx.Index<CloudShadowMap>();
 			push.azimuthGuideIndex = ctx.Index<CloudAzimuthGuideTexture>();
 			push.colorStorageIdx = ctx.StorageIndex<CloudColor>();
 			push.transmittanceStorageIdx = ctx.StorageIndex<CloudTransmittance>();
 			push.depthStorageIdx = ctx.StorageIndex<CloudDepth>();
 			push.velocityStorageIdx = ctx.StorageIndex<CloudVelocity>();
+			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
+			push.effectStateIndex    = ctx.Index<WeatherEffectTexture>();
+
 			push.outputWidth = width;
 			push.outputHeight = height;
 

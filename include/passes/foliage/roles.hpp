@@ -27,19 +27,21 @@
 namespace brassica {
 
 	struct FoliageBiomeTableRole {
-		static void Setup(graph::SetupBuilder& r) { r.Read<FoliageBiomeTableTexture>(); }
+		static void Setup(graph::SetupBuilder& r) {
+			r.Read<FoliageBiomeTableTexture>();
+		}
 
 		template <typename PushT>
 			requires requires(PushT& p) {
-				{ p.biomeTableIndex } -> std::same_as<std::uint32_t&>;
+				{ p.foliageBiomeTableIndex } -> std::same_as<std::uint32_t&>;
 			}
 		static void Populate(graph::NodeContext& ctx, PushT& push) {
-			push.biomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
+			push.foliageBiomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
 		}
 	};
 
 	using FoliageRenderRoles =
-		graph::RolePack<render::GBuffer4Role, HiZHistoryRole, TerrainSamplingRole, FoliageBiomeTableRole>;
+		graph::RolePack<render::GBuffer4Role, HiZHistoryRole, TerrainSamplingRole, FoliageBiomeTableRole, BiomeReader>;
 
 	struct FoliageGlobalParamsRole {
 		template <typename NodeT>
@@ -75,6 +77,12 @@ namespace brassica {
 			node.push.windMultiplier = props.windMultiplier;
 			node.push.rigidityMultiplier = props.rigidityMultiplier;
 			node.push.baseScale = props.baseScale;
+
+			const float maxHalfExtent = std::min(props.baseTileSize, 6.0f) *
+					std::exp2(static_cast<float>(std::max(props.maxLODs, 1u) - 1u)) *
+					static_cast<float>(props.tilesPerRow) * 0.5f;
+			node.push.grassMaxExtent = std::min(maxHalfExtent, 1500.0f);
+
 
 			node.push.gridParams.x = props.maxLODs;
 			node.push.gridParams.y = props.tilesPerRow;

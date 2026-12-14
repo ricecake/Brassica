@@ -173,30 +173,31 @@ namespace brassica {
 		PlantGenParams BushVariantA() {
 			PlantGenParams p;
 			p.seed = 201;
-			p.maxSegments = 20;
-			p.segmentLength = 0.05f;
-			p.directionJitterDegrees = 16.0f;
-			p.branchChance = 0.35f;
+			p.maxSegments = 12;
+			p.segmentLength = 0.16f;
+			p.directionJitterDegrees = 15.0f;
+			p.branchChance = 0.42f;
 			p.minBranchesPerNode = 2;
 			p.maxBranchesPerNode = 3;
-			p.branchPitchMinDegrees = 45.0f;
-			p.branchPitchMaxDegrees = 85.0f;
-			p.trunkRadiusLow = 0.2f;
-			p.trunkRadiusHigh = 0.1f;
-			p.radiusFalloffPerSegment = 0.85f;
-			p.baseRigidity = 0.99f; // bushes sway more overall than a tree's own rigid trunk
-			p.rigidityFalloffPerSegment = 0.05f;
+			p.branchPitchMinDegrees = 42.0f;
+			p.branchPitchMaxDegrees = 82.0f;
+			p.trunkRadiusLow = 0.07f;
+			p.trunkRadiusHigh = 0.04f;
+			p.radiusFalloffPerSegment = 0.88f;
+			p.baseRigidity = 0.95f;
+			p.rigidityFalloffPerSegment = 0.045f;
 			p.circularSegments = 8;
-			p.maxJoints = 64;
+			p.maxJoints = 48;
 			return p;
 		}
 
 		PlantGenParams BushVariantB() {
 			PlantGenParams p = BushVariantA();
 			p.seed = 202;
-			p.maxSegments = 24;
+			p.maxSegments = 14;
+			p.segmentLength = 0.18f;
 			p.maxBranchesPerNode = 4;
-			p.maxJoints = 64;
+			p.maxJoints = 56;
 			return p;
 		}
 
@@ -421,7 +422,7 @@ namespace brassica {
 		bushA.enableLeaves = true;
 		bushA.enableFlowers = true;
 		bushA.leafChance = 0.85f;
-		bushA.leafSize = 1.25f;
+		bushA.leafSize = 0.55f;
 		bushA.leafCount = 4;
 		bushA.baseRigidity = 0.99f;
 		bushA.leafMaterialIndex = leafMaterialIndex;
@@ -430,7 +431,7 @@ namespace brassica {
 		bushB.enableLeaves = true;
 		bushB.enableFlowers = true;
 		bushB.leafChance = 0.85f;
-		bushB.leafSize = 1.75f;
+		bushB.leafSize = 0.7f;
 		bushB.leafCount = 4;
 		bushB.baseRigidity = 0.99f;
 		bushB.leafMaterialIndex = leafMaterialIndex;

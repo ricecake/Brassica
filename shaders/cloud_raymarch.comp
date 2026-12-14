@@ -11,6 +11,7 @@
 #include "helpers/ambient.glsl"
 #include "lygia/generative/psrdnoise.glsl"
 #include "common.glsl"
+#include "terrain.glsl"
 #include "helpers/cloud_azimuth_guide.glsl"
 
 // Stage A of the tile-based temporal pipeline (see the "Tile-based temporal accumulation for
@@ -28,7 +29,9 @@ layout(push_constant) uniform CloudRaymarchPushConstants {
 	uint  gAlbedoIndex;
 	uint  transmittanceLUTIndex;
 	uint  skyViewIndex;
-	uint  weatherBiomeIndex;
+	uint  weatherStorageIdx;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
 	uint  cloudShadowIndex;
 	uint  volumeIndex; // sampled bindless index for CloudDetailVolume
 	uint  azimuthGuideIndex;
@@ -46,8 +49,7 @@ vec4 sampleCloudShadow(vec3 p) {
 }
 
 vec3 getTransmittance(float r, float mu) {
-	vec2 uv = transmittanceToUV(r, mu);
-	return SAMPLE_LINEAR(push.transmittanceLUTIndex, uv).rgb;
+	return sampleAtmosphereTransmittance(push.transmittanceLUTIndex, r, mu);
 }
 
 // Bifurcated step sizing, ported from boidish's atmosphere_lowres.comp
@@ -116,7 +118,7 @@ RayHorizProj initRayHorizProj(vec3 worldRay) {
 		return proj;
 	}
 	vec2 horizDir    = worldRay.xz / proj.horizSpeed;
-	vec2 cellCenter  = snapToWeatherCellCenter(uCameraPosition.xz, uint(textureSize(uTextures2D[nonuniformEXT(push.weatherBiomeIndex)], 0).x));
+	vec2 cellCenter  = snapToWeatherCellCenter(uCameraPosition.xz, uint(textureSize(uTextures2D[nonuniformEXT(push.weatherStorageIdx)], 0).x));
 	proj.rOrigin     = dot(uCameraPosition.xz - cellCenter, horizDir);
 	proj.guideMask   = fetchAzimuthGuideMask(push.azimuthGuideIndex, horizDir);
 	proj.hasGuide    = true;
@@ -195,14 +197,29 @@ CloudMarchResult marchClouds(
 	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * 3.14159265359;
 	vec4  weatherSample = vec4(0.0);
 	float weatherCoverage = 0.0;
-	float weatherType = 0.0;
 	float weatherMoisture = 0.0;
-	float lastWeatherT = -1e9;
-	const float kWeatherUpdateInterval = 48.0;
 
 	// Step-invariant halves of the ambient terms (both only depend on sunDir/sunRadiance) --
 	// horizonAmbient/ambientTop below still get recomputed every step since they fold in the
 	// per-step groundUpwelling term.
+	ClimateState climate;
+	climate.cloudCoverage       = 0.0;
+	climate.precipRate          = 0.0;
+	climate.airMoisture         = 0.0;
+	climate.aerosol             = 0.0;
+	climate.tempC               = 15.0;
+	climate.snowCover           = 0.0;
+	climate.livingVeg           = 0.0;
+	climate.biomeIndex          = 0.0;
+	climate.burnScar            = 0.0;
+	climate.fireIntensity       = 0.0;
+	climate.stormFront          = 0.0;
+	climate.lightningPropensity = 0.0;
+
+	float weatherType = 0.0;
+	float lastWeatherT = -1e9;
+	const float kWeatherUpdateInterval = 48.0;
+
 	vec3 skyAmbient = getApproximateSkyAmbient(sunDir, sunRadiance);
 	vec3 groundAmbientBase = getApproximateGroundAmbient(sunDir, sunRadiance);
 	vec3 horizonAmbient = getApproximateHorizonAmbient(sunDir, normalize(-worldRay), sunRadiance);
@@ -211,23 +228,20 @@ CloudMarchResult marchClouds(
 		vec3 p_cloud = uCameraPosition.xyz + worldRay * t;
 		float distFromCam = t;
 
-		vec3 planetCenter = vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
-		vec3 toPlanetCenter = p_cloud - planetCenter;
+		vec3 toPlanetCenter = p_cloud - getPlanetCenter();
 		float r_world = length(toPlanetCenter);
 		vec3 surfaceDir = normalize(toPlanetCenter);
 
 		if (abs(t - lastWeatherT) >= kWeatherUpdateInterval) {
-			vec2 weatherUV = fract((p_cloud.xz / worldExtent) + 0.5);
-			weatherSample = SAMPLE_LINEAR(push.weatherBiomeIndex, weatherUV);
-			weatherCoverage = weatherSample.r;
-			weatherType = weatherSample.g;
-			weatherMoisture = weatherSample.b;
+			climate      = sampleClimateState(push.weatherStorageIdx, push.climateBiomeIndex, push.effectStateIndex, p_cloud.xz);
+			float normT  = clamp((climate.tempC + 20.0) / 55.0, 0.0, 1.0);
+			weatherType  = clamp(max(normT, climate.stormFront), 0.0, 1.0);
 			lastWeatherT = t;
 		}
 
 		float density = 0.0;
 		float cloudHeightFrac = 0.0;
-		if (weatherCoverage > 0.01) {
+		if (climate.cloudCoverage > 0.01) {
 			cloudHeightFrac = heightFraction(p_cloud, distFromCam);
 
 			// Wind advection applies to the fine detail volume only, not the weather-coverage
@@ -262,7 +276,7 @@ CloudMarchResult marchClouds(
 			// Shaping (height gradient, anvil spreading, coverage-threshold erosion) and the
 			// moisture scale all live in helpers/cloud_density.glsl, shared with
 			// cloud_shadow_gen.comp so shadows match what's actually rendered here.
-			density = cloudShapeDensity(baseDensity, cloudHeightFrac, weatherCoverage, weatherType, weatherMoisture);
+			density = cloudShapeDensity(baseDensity, cloudHeightFrac, climate.cloudCoverage, weatherType, climate.airMoisture);
 		}
 
 		float nextStep =
@@ -300,7 +314,7 @@ CloudMarchResult marchClouds(
 			float stepSize = t - tPrev;
 			if (stepSize > 0.0) {
 			if (density > 0.0) {
-				vec3 rgbExtinction = cloudExtinctionCoefficient(cloudHeightFrac, weatherType, weatherMoisture);
+				vec3 rgbExtinction = cloudExtinctionCoefficient(cloudHeightFrac, weatherType, climate.airMoisture);
 				float averageDensity = (prevDensity + density) * 0.5;
 
 				vec3  stepDensity = averageDensity * rgbExtinction;
@@ -352,7 +366,7 @@ CloudMarchResult marchClouds(
 					currentScatChaos *= 0.5;
 				}
 
-				vec3 averageTerrainAlbedo = vec3(0.18, 0.16, 0.12);
+				vec3 averageTerrainAlbedo = evaluateTerrainBounceAlbedo(0.0);
 				vec3 upwellingBase = sunRadiance * atmosphereTransmittance * max(0.0, sunDir.y) * averageTerrainAlbedo * (1.0 / 3.14159265);
 				vec3 upwellingOpticalDepth = stepDensity * clamp(cloudHeightFrac, 0.0, 1.0) * 15000.0;
 				vec3 groundUpwelling = upwellingBase * exp(-upwellingOpticalDepth * 0.1);
@@ -380,15 +394,11 @@ CloudMarchResult marchClouds(
 				vec3  emissiveGlow = vec3(0.0);
 				float lightningPulse = lightningPulseColor.w;
 				if (lightningPulse > 0.001) {
-					// p_cloud and lightningGlowWorldPos are both flat, uncorrected world
-					// positions (p_cloud = uCameraPosition + worldRay*t; strikes are written the
-					// same way by climate_ca.comp) -- no curvature drop needed for this distance,
-					// unlike lightning.mesh's clip-space rasterization of the bolt itself.
 					float glowDist = length(p_cloud - lightningGlowWorldPos);
 					float glowRadius = max(u_lightningCloudGlowRadius, 1.0);
 					float glowFalloff = exp(-(glowDist * glowDist) / (glowRadius * glowRadius));
 
-					float ridge = weatherSample.a;
+					float ridge = clamp(max(climate.lightningPropensity, climate.stormFront), 0.0, 1.0);
 					float wavePos = clamp(1.0 - lightningPulse, 0.0, 1.0);
 					float midHeightEnvelope = exp(-pow((cloudHeightFrac - 0.5) * 4.0, 2.0));
 					float temporalPhase = fract(uTime * 0.7 + ridge * 3.0);
@@ -400,8 +410,9 @@ CloudMarchResult marchClouds(
 					emissiveGlow = lightningPulseColor.rgb * propagationGlow * glowFalloff * u_lightningIntensityScale;
 				}
 
+				vec3 smokeTint = mix(vec3(1.0), vec3(0.72, 0.68, 0.64), clamp(climate.aerosol, 0.0, 1.0));
 				vec3 directLight = sunRadiance * atmosphereTransmittance * msScattering * u_cloudSunLightScale;
-				vec3 reflectedLight = (directLight + ambientGlow + diffuseTopBackscatter * powder) * u_cloudAlbedo;
+				vec3 reflectedLight = (directLight + ambientGlow + diffuseTopBackscatter * powder) * (u_cloudAlbedo * smokeTint);
 				vec3 stepScattering = reflectedLight + emissiveGlow;
 
 				vec3 inscatter = stepScattering * (1.0 - stepTransmittance);
@@ -444,29 +455,13 @@ const ivec2 bayerOffsets[16] = ivec2[](
 );
 
 void main() {
-	ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 groupPixel = ivec2(gl_GlobalInvocationID.xy);
+	ivec2 offset     = bayerOffsets[uFrameIndex & 15u];
+	ivec2 pixel      = groupPixel * 4 + offset;
+
 	if (pixel.x >= int(push.outputWidth) || pixel.y >= int(push.outputHeight)) {
 		return;
 	}
-
-const ivec2 bayer_offsets[16] = ivec2[](
-    ivec2(0,0), ivec2(2,0), ivec2(0,2), ivec2(2,2), // Indices 0-3
-    ivec2(1,1), ivec2(3,1), ivec2(1,3), ivec2(3,3), // Indices 4-7
-    ivec2(2,1), ivec2(0,1), ivec2(2,3), ivec2(0,3), // Indices 8-11
-    ivec2(3,0), ivec2(1,0), ivec2(3,2), ivec2(1,2)  // Indices 12-15
-);
-	ivec2 offset = bayer_offsets[uFrameIndex % 16];
-	pixel = (pixel *4)+offset;
-	// ivec2 fullResPixel = packedPixel * 2 + offset;
-	// ivec2 fullResSize = packedSize * 2;
-
-	// vec2 TexCoords = (vec2(fullResPixel) + 0.5) / vec2(fullResSize);
-
-    // int sampleSequenceIndex = int(uFrameIndex) & 15;
-	// ivec2 offset = bayerOffsets[sampleSequenceIndex];
-
-    // ivec2 alignedBlockOrigin = pixel & ~3;
-    // pixel = alignedBlockOrigin + offset;
 
 	vec2 inUV = (vec2(pixel) + 0.5) / vec2(push.outputWidth, push.outputHeight);
 

@@ -39,7 +39,7 @@ namespace brassica {
 		// Terrain access for occlusion-aware respawn placement (Stage 3) -- wiring only for now.
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
-		std::uint32_t weatherBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t terrainTextureDim{1024};
 		std::uint32_t terrainNumLevels{8};
 	};
@@ -128,7 +128,7 @@ namespace brassica {
 			r.Modify<UnderwaterParticleIndirectBuffer>();
 			r.Read<TerrainClipmapTexture>();
 			r.Read<TerrainMinMaxTexture>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -166,7 +166,7 @@ namespace brassica {
 				.fishCutoff = fishCutoffIdx,
 				.clipmapIndex = ctx.Index<TerrainClipmapTexture>(),
 				.minMaxIndex = ctx.Index<TerrainMinMaxTexture>(),
-				.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>(),
+				.weatherStorageIndex = ctx.Index<WeatherTexture>(),
 				.terrainTextureDim = terrainTextureDim,
 				.terrainNumLevels = terrainNumLevels,
 			};

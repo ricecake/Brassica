@@ -17,6 +17,7 @@
 #include "Shader.hpp"
 #include "ShaderWatcher.hpp"
 #include "VulkanCompat.hpp"
+#include "passes/terrain/nodes/TerrainNode.hpp"
 
 namespace brassica {
 
@@ -25,10 +26,12 @@ namespace brassica {
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
 		// Reserved: TerrainBiomeTexture's per-location value is hardcoded to 0 in
-		// terrain_gen.comp. The real per-location biome signal is weatherBiomeIndex below, via
-		// evaluateWhittakerBiome (helpers/whittaker.glsl) -> biomeTableIndex's per-biome row.
-		std::uint32_t biomeIndex{0};
-		std::uint32_t weatherBiomeIndex{0};
+		// terrain_gen.comp. The real per-location biome signal is weatherStorageIndex below, via
+		// evaluateWhittakerBiome (helpers/whittaker.glsl) -> foliageBiomeTableIndex's per-biome row.
+		std::uint32_t terrainBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
+		std::uint32_t climateBiomeIndex{0};
+		std::uint32_t effectStateIndex{0};
 		float         windTime{0.0f};
 		float         lodBaseRange{20.0f};
 		float         lodScaleFactor{2.0f};
@@ -46,15 +49,16 @@ namespace brassica {
 		float         rigidityMultiplier{1.0f};
 		// Appended, not interleaved -- see feedback_push_constant_struct_editing. These replace
 		// what used to be padding0/padding1 (same offsets, same size) plus a real append after.
-		std::uint32_t biomeTableIndex{0};
+		std::uint32_t foliageBiomeTableIndex{0};
 		float         baseScale{0.5f};
 		float         waterLevel{0.0f};
 		std::uint32_t terrainNumLevels{8};
 		std::uint32_t foliageFlags{0}; // bit 0: terrain occlusion culling
 		std::uint32_t hizIndex{0};     // bindless index for History<HiZTexture>
+		float grassMaxExtent{1024.0f};
 	};
 
-	static_assert(sizeof(FoliagePushConstants) == 116, "FoliagePushConstants size must be 116 bytes");
+	static_assert(sizeof(FoliagePushConstants) == 128, "FoliagePushConstants size must be 116 bytes");
 
 	// S4: no kPhase -- see EntityNode.hpp's identical reasoning (TerrainNode's Create-before-
 	// accessor orders this node after it, and every reader of the shared GBuffer keys gets a
@@ -64,12 +68,7 @@ namespace brassica {
 			.cullMode = vk::CullModeFlagBits::eNone,
 			.depthTest = true,
 			.depthWrite = true,
-			// Engine convention is standard Z (0=near, 1=far; see Engine.cpp's plain
-		    // glm::perspective, no reverse-Z remap), matching TerrainNode/WaterNode/EntityNode's
-		    // eLess (and GraphicsPipelineState's own default) -- eGreaterOrEqual here was backwards,
-		    // so foliage only ever drew where it was farther than or equal to whatever terrain had
-		    // already written, i.e. almost nowhere a normal above-ground camera could see it.
-			.depthCompareOp = vk::CompareOp::eLess,
+			.depthCompareOp = vk::CompareOp::eGreater,
 			.enableShadingRate = false,
 		};
 
@@ -135,6 +134,11 @@ namespace brassica {
 				push.baseScale = props.baseScale;
 				push.foliageFlags = (props.enableOcclusionCulling != 0u) ? 1u : 0u;
 
+				const float maxHalfExtent = std::min(props.baseTileSize, 6.0f) *
+						std::exp2(static_cast<float>(std::max(props.maxLODs, 1u) - 1u)) *
+						static_cast<float>(props.tilesPerRow) * 0.5f;
+				push.grassMaxExtent = std::min(maxHalfExtent, 1500.0f);
+
 				push.gridParams.x = props.maxLODs;
 				push.gridParams.y = props.tilesPerRow;
 				push.gridParams.z = props.maxLODs * props.tilesPerRow * props.tilesPerRow;
@@ -164,6 +168,7 @@ namespace brassica {
 		// compiler (S3) treats as a hard ambiguity error unless both sides opt in.
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Graphics).Active(enabled);
+			r.Before<TerrainNode>();
 			r.Modify<GBufferPosition>().AnyOrder();
 			r.Modify<GBufferNormal>().AnyOrder();
 			r.Modify<GBufferAlbedo>().AnyOrder();
@@ -172,17 +177,21 @@ namespace brassica {
 			r.Read<TerrainClipmapTexture>();
 			r.Read<TerrainMinMaxTexture>();
 			r.Read<TerrainBiomeTexture>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			r.Read<FoliageBiomeTableTexture>();
+			r.Read<ClimateBiomeTexture>();
+			r.Read<WeatherEffectTexture>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
 			push.hizIndex = ctx.Index<graph::History<HiZTexture>>();
 			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			push.biomeIndex = ctx.Index<TerrainBiomeTexture>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
-			push.biomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
+			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
+			push.foliageBiomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
+			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
+			push.effectStateIndex    = ctx.Index<WeatherEffectTexture>();
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};
 			std::array<vk::Format, 3>      colorFormats{

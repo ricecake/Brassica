@@ -40,8 +40,7 @@ void main() {
 	uint idx = gl_GlobalInvocationID.x;
 	vec3 p = pointsBuf.points[idx].xyz;
 
-	TerrainConfig cfg =
-		TerrainConfig(push.spatial_scale, push.min_height, push.max_height, push.ridge_weight, push.biome_bleed);
+	TerrainConfig cfg = terrainConfiguration;
 
 	vec3 tetraNormal = vec3(0.0, 1.0, 0.0);
 	float h = evaluate_terrain_analytical(p, push.phase, push.warp_strength, cfg, tetraNormal);

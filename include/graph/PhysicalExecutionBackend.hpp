@@ -190,7 +190,7 @@ namespace brassica::graph {
 					// involved.
 					depthAttachment.storeOp =
 						isReadOnlyDepthAttachment ? vk::AttachmentStoreOp::eNone : vk::AttachmentStoreOp::eStore;
-					depthAttachment.clearValue = vk::ClearDepthStencilValue{1.0f, 0};
+					depthAttachment.clearValue = vk::ClearDepthStencilValue{0.0f, 0};
 					hasDepth = true;
 
 					if (HasStencilComponent(format)) {
@@ -331,7 +331,7 @@ namespace brassica::graph {
 			cmd.clearDepthStencilImage(
 				tex.GetImage(),
 				vk::ImageLayout::eTransferDstOptimal,
-				vk::ClearDepthStencilValue{1.0f, 0},
+				vk::ClearDepthStencilValue{0.0f, 0},
 				range
 			);
 		} else {

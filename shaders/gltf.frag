@@ -587,10 +587,13 @@ void main() {
 			roughness = mix(roughness, leafRough, distFade);
 			glint     = mix(glint, 0.16 * ls.edgeMask, distFade);
 
-			vec3 leafColor = evaluateCosinePalette(mat, distFade * ls.cellId.x) * mix(1.0, 0.68, ls.midrib);
+			vec3 leafColor = evaluateCosinePalette(mat, round(distFade*2.0) * ls.cellId.x) * mix(1.0, 0.68, ls.midrib);
 			baseColor.rgb  = leafColor;
 		} else {
-			baseColor.rgb = evaluateCosinePalette(mat, 0.0);
+			float hashVal = fastVec3ToFloat(round(vWorldPos*2.0));
+			float modulator = mix(0.05, 1.0, (length(sin(vWorldPos*5.0))));
+			shadingNormal = mix(shadingNormal, vec3(0.0, 1.0, 0.0), hashVal);
+			baseColor.rgb = evaluateCosinePalette(mat, hashVal);
 		}
 
 	} else if (mat.material_role == MATERIAL_ROLE_PROCEDURAL_BARK) {

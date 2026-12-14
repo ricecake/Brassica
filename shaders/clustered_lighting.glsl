@@ -52,26 +52,42 @@ float evaluateDirectionalShadow(
 		return 0.0;
 	}
 
+
 	float shadowMask = softNdotL;
 
-	float cosTheta = clamp(dot(N, L), 0.0, 1.0);
-	float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
-	const float minBias = 0.1;
-	const float maxBias = 0.5;
-	vec3 rayOrigin = fragPos + (L * cosTheta * minBias) + (N * sinTheta * maxBias);
+	vec3  V = normalize(uCameraPosition.xyz - fragPos);
+	float camDist = length(uCameraPosition.xyz - fragPos);
+	// Scales gently with distance so LOD 1-2 chord deviation doesn't self-intersect the LOD 0 BLAS
+	float lodMargin = clamp(camDist * 0.002, 0.0, 0.12);
+	float lightBias = 0.03 + lodMargin;
+	float viewBias  = 0.02 + lodMargin * 0.5;
+	vec3  rayOrigin = fragPos + L * lightBias + V * viewBias;
+
+
+	// float shadowMask = softNdotL;
+
+	// #if defined(dFdx)
+	// N = normalize(cross(dFdx(fragPos), dFdy(fragPos)));
+	// #endif
+
+	// float cosTheta = clamp(dot(N, L), 0.0, 1.0);
+	// float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
+	// const float minBias = 0.01;
+	// const float maxBias = 0.1;
+	// vec3 rayOrigin = fragPos + (L * cosTheta * minBias) + (N * sinTheta * maxBias);
 
 	// Terrain shadow map and cloud Beer shadow map are authored for the primary directional light (index 0).
 	if (lightIndex == 0u) {
-		if (shadowMapIndex > 0u && shadowMapIndex != 0xFFFFFFFFu) {
-			float raySoftShadow = evaluateTerrainShadowFromMap(shadowMapIndex, rayOrigin, L, gridParams.w);
-			// shadowMask = min(shadowMask, raySoftShadow);
-			shadowMask *= raySoftShadow;
-		}
+		// if (shadowMapIndex > 0u && shadowMapIndex != 0xFFFFFFFFu) {
+		// 	float raySoftShadow = evaluateTerrainShadowFromMap(shadowMapIndex, rayOrigin, L, gridParams.w);
+		// 	// shadowMask = min(shadowMask, raySoftShadow);
+		// 	shadowMask *= raySoftShadow;
+		// }
 
 		if (shadowMask > 0.0) {
 			float decorShadow = evaluateDecorShadow(rayOrigin, L, decorTlasIndex);
 			// shadowMask = min(shadowMask, decorShadow);
-			shadowMask = decorShadow;
+			shadowMask *= decorShadow;
 		}
 
 		if (shadowMask > 0.0 && cloudShadowIndex > 0u && cloudShadowIndex != 0xFFFFFFFFu && L.y > 0.001) {
@@ -95,7 +111,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 	vec3  normal,
 	Material material,
 	uint  skyViewIndex,
-	uint  weatherBiomeIndex,
+	uint  weatherStorageIdx,
 	uint  gtaoIndex,
 	vec2  uv,
 	float aoDirectInfluence,
@@ -258,10 +274,10 @@ LightingResult evaluateClusteredLightContributionPBR(
 
 	// 3. Cloud coverage & Weather modulation
 	vec3 biomeColor = vec3(0.2, 0.35, 0.15);
-	if (weatherBiomeIndex > 0u) {
+	if (weatherStorageIdx > 0u) {
 		vec3 planetDir = normalize(frag_pos - vec3(0.0, -FAKE_PLANET_RADIUS, 0.0));
 		vec2 octUV = directionToOctahedralUV(planetDir);
-		vec4 weather = SAMPLE_LINEAR(weatherBiomeIndex, octUV);
+		vec4 weather = SAMPLE_LINEAR(weatherStorageIdx, octUV);
 
 		float cloudCoverage = clamp(weather.r, 0.0, 1.0);
 		float cloudAttenuation = mix(1.0, 0.35, cloudCoverage);
@@ -305,7 +321,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 	vec3  normal,
 	Material material,
 	uint  skyViewIndex,
-	uint  weatherBiomeIndex,
+	uint  weatherStorageIdx,
 	uint  gtaoIndex,
 	vec2  uv,
 	float aoDirectInfluence,
@@ -315,7 +331,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 	uint  gpuLightsIndex
 ) {
 	return evaluateClusteredLightContributionPBR(
-		frag_pos, normal, material, skyViewIndex, weatherBiomeIndex, gtaoIndex, uv,
+		frag_pos, normal, material, skyViewIndex, weatherStorageIdx, gtaoIndex, uv,
 		aoDirectInfluence, minMaxIndex, gridParams, cpuLightsIndex, gpuLightsIndex,
 		0u, 0u, 0u
 	);

@@ -74,18 +74,18 @@ namespace brassica {
 		}
 
 		void Execute(graph::NodeContext& ctx) {
-			push.indices.x = ctx.Index<TerrainMinMaxTexture>();
-			push.indices.y = ctx.Index<TerrainClipmapTexture>();
-			push.indices.z = ctx.StorageIndex<TerrainShadowMap>();
+			// push.indices.x = ctx.Index<TerrainMinMaxTexture>();
+			// push.indices.y = ctx.Index<TerrainClipmapTexture>();
+			// push.indices.z = ctx.StorageIndex<TerrainShadowMap>();
 
-			render::ResolvedPipeline resolved = render::BindCompute(ctx, *pipelineLibrary, genShader, push);
-			if (!resolved.pipeline) {
-				return;
-			}
+			// render::ResolvedPipeline resolved = render::BindCompute(ctx, *pipelineLibrary, genShader, push);
+			// if (!resolved.pipeline) {
+			// 	return;
+			// }
 
-			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
-			// Dispatch 512 / 16 = 32 workgroups in x and y (evaluating 1/4 of 1024x1024 pixels per frame), 3 in z
-			vkCmd.dispatch(32, 32, 3);
+			// vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
+			// // Dispatch 512 / 16 = 32 workgroups in x and y (evaluating 1/4 of 1024x1024 pixels per frame), 3 in z
+			// vkCmd.dispatch(32, 32, 3);
 		}
 	};
 

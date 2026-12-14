@@ -187,4 +187,105 @@ vec3 cloudExtinctionCoefficient(float hFrac, float cloudType, float moisture) {
 	return baseExtinction * u_cloudExtinctionColor * u_cloudExtinctionScale;
 }
 
+// Computes horizontal streamline-wrapping displacement around very tall mountains (>2600m)
+// so 3D cloud volumes curve around peaks rather than slicing straight through rock walls.
+vec3 warpCloudSamplePosAroundTerrain(
+	vec3  worldPos,
+	float terrainHeight, // curved world Y of terrain directly below worldPos
+	vec3  terrainNormal
+) {
+	float hMeters = max(0.0, terrainHeight);
+	float tallPeakFactor = smoothstep(2600.0, 4200.0, hMeters);
+	if (tallPeakFactor <= 1e-4) {
+		return worldPos;
+	}
+
+	vec2  uphillXZ = -terrainNormal.xz;
+	float slopeMag = length(uphillXZ);
+	if (slopeMag <= 1e-4) {
+		return worldPos;
+	}
+
+	vec2 flowDir   = vec2(cos(u_cloudFlowDirection), sin(u_cloudFlowDirection));
+	vec2 uphillDir = uphillXZ / slopeMag;
+	vec2 contourL  = vec2(-uphillDir.y, uphillDir.x);
+
+	float splitSide   = clamp(dot(flowDir, contourL) / 0.25, -1.0, 1.0);
+	float clearance   = max(0.0, worldPos.y - terrainHeight);
+	float heightDecay = exp(-clearance / 3500.0);
+	float wrapAmp     = 2800.0 * tallPeakFactor * smoothstep(0.06, 0.38, slopeMag) * heightDecay;
+
+	// Subtract offset to advect noise coordinates along deflected streamlines around the peak
+	vec2 offsetXZ = contourL * splitSide * wrapAmp;
+	return vec3(worldPos.x - offsetXZ.x, worldPos.y, worldPos.z - offsetXZ.y);
+}
+
+// Samples the 3D cloud detail volume with streamline wrapping around tall peaks.
+float sampleCloudVolumeTerrain(
+	vec3  worldPos,
+	float distFromCam,
+	uint  volumeIndex,
+	float terrainHeight,
+	vec3  terrainNormal
+) {
+	vec3 warpedPos = warpCloudSamplePosAroundTerrain(worldPos, terrainHeight, terrainNormal);
+	return sampleCloudVolume(warpedPos, distFromCam, volumeIndex);
+}
+
+// Computes normalized altitudeOffset [-1, 1] that lifts cloud decks over hills & lower mountains.
+float computeOrographicAltitudeOffset(float terrainHeight, vec3 terrainNormal) {
+	float hMeters = max(0.0, terrainHeight);
+	// Strongest uplift over hills & lower mountains (150m..2800m); fades as tall peaks block flow
+	float overHillFactor = smoothstep(150.0, 1200.0, hMeters) * (1.0 - smoothstep(2600.0, 4200.0, hMeters));
+	if (overHillFactor <= 1e-4) {
+		return 0.0;
+	}
+
+	vec2  flowDir   = vec2(cos(u_cloudFlowDirection), sin(u_cloudFlowDirection));
+	vec2  uphillXZ  = -terrainNormal.xz;
+	float upslope   = max(0.0, dot(flowDir, uphillXZ));
+
+	float liftMeters = hMeters * mix(0.25, 0.65, overHillFactor) + upslope * 950.0 * overHillFactor;
+	// evalHeightProfile scales altitudeOffset by 0.15 * CLOUD_LAYER_THICKNESS (2250m)
+	return clamp(liftMeters / (0.15 * CLOUD_LAYER_THICKNESS), 0.0, 1.0);
+}
+
+// Terrain-aware cloud density: lifts decks over hills/low mountains, banks clouds on windward
+// flanks of tall peaks, clears leeward rain shadows, and prevents hard rock-clipping seams.
+float cloudShapeDensityTerrain(
+	float baseNoise,
+	float hFrac,
+	float coverage,
+	float cloudType,
+	float moisture,
+	float worldY,        // curved world Y of sample point
+	float terrainHeight, // curved world Y of terrain directly below sample point
+	vec3  terrainNormal
+) {
+	float clearance = worldY - terrainHeight;
+	if (clearance <= 25.0) {
+		return 0.0;
+	}
+
+	vec2  flowDir  = vec2(cos(u_cloudFlowDirection), sin(u_cloudFlowDirection));
+	vec2  uphillXZ = -terrainNormal.xz;
+	float upslope  = dot(flowDir, uphillXZ); // > 0 windward, < 0 leeward
+
+	// 1. Lift cloud base/top over hills and lower mountains
+	float orthoOffset = computeOrographicAltitudeOffset(terrainHeight, terrainNormal);
+
+	// 2. Windward flank banking vs. leeward Foehn dissipation on mountain slopes
+	float mountainPresence = smoothstep(900.0, 3200.0, max(0.0, terrainHeight));
+	float proximityMask    = exp(-max(0.0, clearance) / 2200.0) * mountainPresence;
+	float windwardBank     = smoothstep(0.02, 0.35, upslope) * proximityMask * 0.22;
+	float leewardClear     = smoothstep(-0.02, -0.35, upslope) * proximityMask * 0.35;
+	float adjCoverage      = clamp(coverage + windwardBank - leewardClear, 0.0, 1.0);
+
+	float density = cloudShapeDensity(baseNoise, hFrac, adjCoverage, cloudType, moisture, orthoOffset);
+
+	// 3. Smooth boundary-layer fade just above rock surfaces so clouds hug peaks cleanly
+	float surfaceClearance = smoothstep(25.0, 380.0, clearance);
+	return density * surfaceClearance;
+}
+
 #endif // HELPERS_CLOUD_DENSITY_GLSL

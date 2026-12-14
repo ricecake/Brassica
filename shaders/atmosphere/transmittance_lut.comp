@@ -11,41 +11,30 @@ push;
 #include "atmosphere/common.glsl"
 
 vec3 calculateTransmittance(float r, float mu) {
-	vec3  ro = vec3(0, r, 0);
-	float sinTheta = sqrt(max(0.0, 1.0 - mu * mu));
-	vec3  rd = vec3(0, mu, sinTheta);
+	// Keep rays at or infinitesimally above the geometric horizon so the LUT boundary
+	// represents true tangent optical depth instead of zeroing out into bilinear filtering.
+	float muSafe = max(mu, getPlanetHorizonMu(r) + 1e-5);
+	vec3  ro = vec3(0.0, r, 0.0);
+	float sinTheta = sqrt(max(0.0, 1.0 - muSafe * muSafe));
+	vec3  rd = vec3(0.0, muSafe, sinTheta);
 
 	float t0, t1;
-	if (!intersectSphere(ro, rd, kTopRadius, t0, t1))
+	if (!intersectSphere(ro, rd, kTopRadius, t0, t1) || t1 <= 0.0)
 		return vec3(1.0);
 
-	float t_max = t1;
-
-	// Epsilon tolerance on p0, not a strict > 0.0: at texel row y=0, r is exactly kEarthRadius (see
-	// multiscattering_lut.comp's identical fix for the full derivation) -- length(ro) subtracting
-	// a ~600-magnitude radius is exactly the setup for floating-point cancellation, so the near
-	// root can land on either side of 0 for a ray that should read as "the ground is right here."
-	// Left as a strict "> 0.0" here, a downward-looking ray at ground level could fall through to
-	// the p1 (far side of the earth) branch instead, giving a wrong, if less catastrophic, t_max.
-	const float kGroundEpsilonKM = 0.001;
-	float       p0, p1;
-	if (intersectSphere(ro, rd, kEarthRadius, p0, p1)) {
-		if (p0 > -kGroundEpsilonKM || p1 > 0.0) {
-			float t_earth = p0 > -kGroundEpsilonKM ? max(0.0, p0) : p1;
-			if (t_earth > 0.0)
-				t_max = min(t_max, t_earth);
-
-			if (t_earth > 0.0 && t_earth < t1)
-				return vec3(0.0);
-		}
-	}
-
-	const int kSteps = 40;
+	const int kSteps = 64;
 	vec3      opticalDepth = vec3(0.0);
-	float     dt = t_max / float(kSteps);
+	float     prevT = 0.0;
+
+	// Quadratic step distribution concentrates samples near the tangent point / lower atmosphere
 	for (int i = 0; i < kSteps; ++i) {
-		float    t = (float(i) + 0.5) * dt;
-		float    h = length(ro + rd * t) - kEarthRadius;
+		float u1 = float(i + 1) / float(kSteps);
+		float nextT = t1 * u1 * u1;
+		float dt = nextT - prevT;
+		float midT = 0.5 * (prevT + nextT);
+		prevT = nextT;
+
+		float    h = length(ro + rd * midT) - kEarthRadius;
 		Sampling s = getAtmosphereProperties(h);
 		opticalDepth += s.extinction * dt;
 	}

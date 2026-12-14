@@ -17,8 +17,10 @@ layout(push_constant) uniform FoliagePushConstants {
 	uvec4 gridParams; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	uint  biomeIndex;
-	uint  weatherBiomeIndex;
+	uint  terrainBiomeIndex;
+	uint  weatherStorageIdx;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
 	float windTime;
 	float lodBaseRange;
 	float lodScaleFactor;
@@ -34,12 +36,13 @@ layout(push_constant) uniform FoliagePushConstants {
 	float densityMultiplier;
 	float windMultiplier;
 	float rigidityMultiplier;
-	uint  biomeTableIndex;
+	uint  foliageBiomeTableIndex;
 	float baseScale;
 	float waterLevel;
 	uint  terrainNumLevels;
 	uint  foliageFlags; // bit 0: terrain occlusion culling
 	uint  hizIndex;
+	float grassMaxExtent;
 }
 params;
 
@@ -66,9 +69,9 @@ taskPayloadSharedEXT GrassPatchPayload patches[32];
 shared uint s_subgroupOffsets[32];
 shared uint s_totalSurviving;
 
-vec4 fetchBiomeTexel(uint biomeTableIndex, uint biomeIdx, uint texelX) {
+vec4 fetchBiomeTexel(uint foliageBiomeTableIndex, uint biomeIdx, uint texelX) {
 	return texelFetch(
-		sampler2D(uTextures2D[nonuniformEXT(biomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
+		sampler2D(uTextures2D[nonuniformEXT(foliageBiomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
 		ivec2(int(texelX), int(biomeIdx)),
 		0
 	);
@@ -187,6 +190,8 @@ void main() {
 				uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
 				uint  sampleLOD       = clamp(max(lodLevel, minValidLOD), 0u, max(params.terrainNumLevels, 1u) - 1u);
 
+				// uint terrainLod = terrainClipmapLevelFor(patchCenterWorld, textureDim, numLevels);
+				vec4 terrainBiomeSample = sampleTerrainBiome(params.terrainBiomeIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
 				vec4  terrainSample = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
 				float terrainHeight = terrainSample.r - dropOff;
 				vec3  terrainNormal = octahedralUVToDirection(terrainSample.ba);
@@ -196,10 +201,14 @@ void main() {
 					terrainNormal = normalize(terrainNormal);
 				}
 
+				float slopeMask = smoothstep(0.58, 0.76, terrainNormal.y);
+				float ridgeMask = 1.0 - smoothstep(0.25, 0.85, terrainBiomeSample.b) * 0.85;
+
 				bool validSurface =
 					terrainHeight >= -50.0 &&
-					terrainHeight >= params.waterLevel - 0.2 &&
-					terrainNormal.y >= 0.55;
+					terrainHeight >= terrainBiomeSample.g - dropOff &&
+					slopeMask > 0.01 &&
+					ridgeMask > 0.01;
 
 				// 3. Tight AABB occlusion check using sampled terrain height
 				if (validSurface && lodLevel >= 1u && (params.foliageFlags & 1u) != 0u) {
@@ -216,7 +225,7 @@ void main() {
 							params.minMaxIndex,
 							params.gridParams.w,
 							params.terrainNumLevels,
-							params.waterLevel
+							terrainBiomeSample.g - dropOff
 						);
 						float occlusionSlack = patchRadius * 2.0 + 10.0;
 						if (isAABBOccludedByTerrain(occCtx, tightMinB + uCameraPosition.xyz, tightMaxB + uCameraPosition.xyz, occlusionSlack)) {
@@ -227,36 +236,32 @@ void main() {
 
 				// 4. Biome, clump variation & constant-area LOD scaling
 				if (validSurface) {
-					vec4 weatherSample = sampleTerrainWeatherBiome(
-						params.weatherBiomeIndex,
-						vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y)
+					ClimateState climate = sampleClimateState(
+						params.weatherStorageIdx,
+						params.climateBiomeIndex,
+						params.effectStateIndex,
+						patchCenterWorld
 					);
-					float temp       = weatherSample.g;
-					float moisture   = weatherSample.b;
-					float severity   = weatherSample.a;
-					float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
-					WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
-					uint biomeIdx    = uint(clamp(wb.biomeIndex, 0.0, 9.0));
+					uint biomeIdx = uint(clamp(climate.biomeIndex, 0.0, 9.0));
 
-					vec4 bColorTop    = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 0u);
-					vec4 bColorBottom = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 1u);
-					vec4 bHWDF        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 2u); // height, width, density, flowerRatio
-					vec4 bRHWW        = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 3u); // rigidity, heightVar, widthVar, windInfl
-					vec4 bCVE         = fetchBiomeTexel(params.biomeTableIndex, biomeIdx, 4u); // colorVariability, enabled, _, _
+					vec4 bColorTop    = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 0u);
+					vec4 bColorBottom = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 1u);
+					vec4 bHWDF        = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 2u); // height, width, density, flowerRatio
+					vec4 bRHWW        = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 3u); // rigidity, heightVar, widthVar, windInfl
+					vec4 bCVE         = fetchBiomeTexel(params.foliageBiomeTableIndex, biomeIdx, 4u); // colorVariability, enabled, _, _
 
 					if (bCVE.y >= 0.5) {
-						// Outer fade only at the outermost LOD ring boundary so fields stretch across all active LODs
-						uint  maxRingIdx     = max(params.gridParams.x, 1u) - 1u;
-						float maxRingScale   = getLODScale(float(maxRingIdx));
-						float maxHalfExtent  = max(baseSize * maxRingScale * float(max(tilesPerRow, 1u)) * 0.5, 1.0);
-						float fade           = 1.0 - smoothstep(maxGrassExtent * 0.78, maxGrassExtent, distToCam);
-
-						float lodRange       = max(params.lodBaseRange, 1.0);
-						float distFactor     = 1.0 - smoothstep(lodRange * 2.0, maxGrassExtent * 0.85, distToCam);
-						float baseBlades     = mix(6.0, float(MAX_BLADES_PER_PATCH), distFactor);
+						float fade       = 1.0 - smoothstep(maxGrassExtent * 0.78, maxGrassExtent, distToCam);
+						float lodRange   = max(params.lodBaseRange, 1.0);
+						float distFactor = 1.0 - smoothstep(lodRange * 2.0, maxGrassExtent * 0.85, distToCam);
+						float baseBlades = mix(6.0, float(MAX_BLADES_PER_PATCH), distFactor);
 
 						float biomeDensity   = max(bHWDF.z, 0.0);
-						float targetBlades   = clamp(baseBlades * params.densityMultiplier * biomeDensity * fade, 0.0, float(MAX_BLADES_PER_PATCH));
+						float vegHealth      = smoothstep(0.08, 0.65, climate.livingVeg);
+						float fireMask       = 1.0 - smoothstep(0.12, 0.55, max(climate.burnScar, climate.fireIntensity));
+						float snowMask       = 1.0 - smoothstep(0.35, 0.85, climate.snowCover);
+						float climateDensity = biomeDensity * vegHealth * fireMask * snowMask * slopeMask * ridgeMask;
+						float targetBlades   = clamp(baseBlades * params.densityMultiplier * climateDensity * fade, 0.0, float(MAX_BLADES_PER_PATCH));
 
 						if (targetBlades > 0.01) {
 							// Clump-specific coherent variation
@@ -271,7 +276,7 @@ void main() {
 							float widthBoost     = clamp(sqrt(areaScale / densityRatio), 1.0, 14.0);
 
 							vec3  worldPos       = vec3(patchCenterWorld.x, terrainHeight, patchCenterWorld.y);
-							vec3  rawWind        = getLocalWind(worldPos, uTimeMs);
+							vec3 rawWind         = getLocalWind(worldPos, uTimeMs, terrainHeight, terrainNormal);
 							float windInf        = params.windMultiplier * max(bRHWW.w, 0.0);
 							float waveCrest      = 0.0;
 							vec3  rollingWind    = evaluateRollingWind(patchCenterWorld, rawWind, params.windTime, waveCrest) * windInf;

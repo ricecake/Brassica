@@ -67,32 +67,56 @@ namespace brassica {
 		}
 
 		// SkyViewLUT/TransmittanceLUT/AtmosphereRadiance are all catalog-converted -- no .Desc()
-		// needed anywhere. Read<TerrainWeatherBiomeTexture>(): humidity coupling for the sun
+		// needed anywhere. Read<WeatherTexture>(): humidity coupling for the sun
 		// aureole (u_sunAureoleStrength, sky.frag) needs the weather map's moisture channel.
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Graphics);
 			r.Read<SkyViewLUT>();
 			r.Read<TransmittanceLUT>();
-			r.Read<TerrainWeatherBiomeTexture>();
+			r.Read<WeatherTexture>();
 			r.Create<AtmosphereRadiance>();
+			r.Create<GBufferPosition>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
+			r.Create<GBufferNormal>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
+			r.Create<GBufferAlbedo>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
+			r.Create<GBufferMaterial>().Clear({0.0f, 0.0f, 0.0f, 0.0f});
+			r.Create<GBufferDepth>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
 			push.skyViewIndex = ctx.Index<SkyViewLUT>();
 			push.transmittanceIndex = ctx.Index<TransmittanceLUT>();
-			push.weatherBiomeIndex = ctx.Index<TerrainWeatherBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 
 			std::array<GraphicsShader*, 2> stages{&vertShader, &fragShader};
-			std::array<vk::Format, 1>      colorFormats{vk::Format::eR16G16B16A16Sfloat};
-			render::ResolvedPipeline       resolved = render::BindGraphics(
-                ctx,
-                *pipelineLibrary,
-                stages,
-                kPipelineState,
-                colorFormats,
-                push,
-                vk::ShaderStageFlagBits::eFragment
-            );
+
+			std::array<vk::Format, 5>      colorFormats{
+                vk::Format::eR16G16B16A16Sfloat,
+                vk::Format::eR32G32B32A32Sfloat,
+				vk::Format::eR16G16B16A16Sfloat,
+                vk::Format::eR8G8B8A8Srgb,
+                vk::Format::eR8G8B8A8Unorm
+            };
+			render::ResolvedPipeline resolved = render::BindGraphics(
+				ctx,
+				*pipelineLibrary,
+				stages,
+				kPipelineState,
+				colorFormats,
+				push,
+                vk::ShaderStageFlagBits::eFragment,
+				vk::Format::eD32SfloatS8Uint
+			);
+
+			// std::array<vk::Format, 1>      colorFormats{vk::Format::eR16G16B16A16Sfloat};
+			// render::ResolvedPipeline       resolved = render::BindGraphics(
+            //     ctx,
+            //     *pipelineLibrary,
+            //     stages,
+            //     kPipelineState,
+            //     colorFormats,
+            //     push,
+            //     vk::ShaderStageFlagBits::eFragment
+            // );
 			if (!resolved.pipeline) {
 				return;
 			}
