@@ -136,6 +136,18 @@ FroxelIndices unpackFroxelIndices() {
 	return idx;
 }
 
+float froxelHistoryRejection(vec4 curr, vec4 prev) {
+    // Compare luminance for color + extinction directly
+    vec3 lumaWeights = vec3(0.2126, 0.7152, 0.0722);
+    float currLuma = dot(curr.rgb, lumaWeights);
+    float prevLuma = dot(prev.rgb, lumaWeights);
+
+    float lightDiff   = abs(currLuma - prevLuma) / max(currLuma + prevLuma, 1e-5);
+    float densityDiff = abs(curr.a - prev.a)     / max(curr.a + prev.a, 1e-5);
+
+    return max(lightDiff, densityDiff);
+}
+
 // --- Cellular Fog Wave & Weather Helpers ---
 
 float fogSinc(float x) {
@@ -326,7 +338,8 @@ ivec3 reprojectFroxelTexCoord(
 		return ivec3(-1.0);
 	}
 
-	vec2 prevUV   = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
+	// vec2 prevUV   = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
+	vec2 prevUV = prevNDC.xy * 0.5 + 0.5;
 	ivec3 texCoord = ivec3(vec3(prevUV, prevZNorm) * vec3(texDims));
 	return clamp(texCoord, ivec3(0), texDims - ivec3(1));
 }
@@ -336,8 +349,7 @@ vec3 reprojectFroxelUVW(vec3 worldPos, float maxDist, float alpha, float tanHalf
 	if (prevClip.w <= 0.001) return vec3(-1.0);
 
 	vec3 prevNDC = prevClip.xyz / prevClip.w;
-	vec2 prevUV  = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
-
+	vec2 prevUV = prevNDC.xy * 0.5 + 0.5;
 	// Exact Euclidean distance from previous camera position without needing uPreviousCameraPosition
 	float prevRayLen = prevClip.w * length(vec3(prevNDC.x * aspect * tanHalfFov, prevNDC.y * tanHalfFov, 1.0));
 	float prevZNorm  = froxelDistToNorm(prevRayLen, maxDist, alpha);
@@ -790,20 +802,52 @@ void main() {
 			accumulatedScattering    += integratedScattering * accumulatedTransmittance;
 			accumulatedTransmittance *= sliceTransmittance;
 
-			// ivec3 prevVox = reprojectFroxelTexCoord(rawWorldPos, texDims, maxDist, kFroxelExpAlpha, tanHalfFov, aspect);
-			// if (all(greaterThanEqual(prevVox, ivec3(0))) && all(lessThan(prevVox, texDims))) {
-			// 	vec4 lastScat  = imageLoad(uImages3DRGBA16FRead[scatIdx], prevVox);
-			// 	vec4 lastTrans = imageLoad(uImages3DRGBA16FRead[extIdx],  prevVox);
+			ivec3 prevVox = reprojectFroxelTexCoord(rawWorldPos, texDims, maxDist, kFroxelExpAlpha, tanHalfFov, aspect);
 
-			// 	// lastTrans.a < 0.99 indicates the voxel was occluded behind terrain last frame
-			// 	float historyWeight      = 0.90 * smoothstep(0.95, 1.0, lastTrans.a);
-			// 	accumulatedScattering    = mix(accumulatedScattering,    lastScat.rgb,  historyWeight);
-			// 	accumulatedTransmittance = mix(accumulatedTransmittance, lastTrans.rgb, historyWeight);
-			// }
+			bool inBounds = all(greaterThanEqual(prevVox, ivec3(0))) && all(lessThan(prevVox, texDims));
+			if (inBounds) {
+				// 1. Gate BEFORE reading either 3D image
+				const float kMaxFroxelJump = 4.0;
+				float jumpDist = length(vec3(prevVox - vox));
+
+				if (jumpDist < kMaxFroxelJump) {
+					vec4 lastScat  = imageLoad(uImages3DRGBA16FRead[scatIdx], prevVox);
+					vec4 lastTrans = imageLoad(uImages3DRGBA16FRead[extIdx],  prevVox);
+
+					// 2. Occlusion validity (0.0 if occluded behind terrain last frame, 1.0 if valid)
+					float validHistory = smoothstep(0.95, 1.0, lastTrans.a);
+
+					if (validHistory > 0.001) {
+						// 3. Motion rejection (0.0 when stationary, 1.0 at >= kMaxFroxelJump)
+						float motionDiff = jumpDist / kMaxFroxelJump;
+
+						// 4. Value rejection (catches moving shadows/lights even when camera is still)
+						vec3 lumaWeights = vec3(0.2126, 0.7152, 0.0722);
+						float currLuma   = dot(accumulatedScattering, lumaWeights);
+						float prevLuma   = dot(lastScat.rgb,          lumaWeights);
+						float scatDiff   = abs(currLuma - prevLuma) / max(currLuma + prevLuma, 1e-5);
+
+						float currTransLuma = dot(accumulatedTransmittance, lumaWeights);
+						float prevTransLuma = dot(lastTrans.rgb,            lumaWeights);
+						float transDiff     = abs(currTransLuma - prevTransLuma) / max(currTransLuma + prevTransLuma, 1e-5);
+
+						// Soft threshold so minor jitter doesn't wipe history, but real shadow edges do
+						float valueDiff = smoothstep(0.10, 0.50, max(scatDiff, transDiff));
+
+						// 5. Combine all rejection factors
+						float reject        = max(motionDiff, valueDiff);
+						float historyWeight = mix(0.90, 0.0, reject) * validHistory;
+
+						accumulatedScattering    = mix(accumulatedScattering,    lastScat.rgb,  historyWeight);
+						accumulatedTransmittance = mix(accumulatedTransmittance, lastTrans.rgb, historyWeight);
+					}
+				}
+			}
 
 			float scalarEmissivity = dot(medium.emissiveColor, vec3(0.3333));
 			imageStore(uImages3DGenericWrite[scatIdx], vox, vec4(accumulatedScattering, scalarEmissivity));
 			imageStore(uImages3DGenericWrite[extIdx],  vox, vec4(accumulatedTransmittance, 1.0));
+
 		}
 	}
 }
