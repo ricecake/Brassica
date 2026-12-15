@@ -17,10 +17,11 @@
 
 namespace brassica {
 
-	struct ShadingRateComputePushConstants {
+	struct alignas(16) ShadingRateComputePushConstants {
 		std::uint32_t prevShadingRateIndex{0};
 		std::uint32_t outShadingRateIndex{0};
 		std::uint32_t hdrColorIndex{0};
+		std::uint32_t gbufferDepthIndex{0};
 		std::uint32_t frameCounter{0};
 		glm::uvec2    screenSize{0, 0};
 	};
@@ -67,6 +68,7 @@ namespace brassica {
 			// writer this frame, clouds/water/particles included) -- see the class comment for
 			// why that's the signal wanted, not a depth proxy.
 			r.Read<HdrColor>();
+			r.Read<GBufferDepth>();
 			r.Create<ShadingRateMap>();
 		}
 
@@ -79,6 +81,7 @@ namespace brassica {
 				.prevShadingRateIndex = ctx.StorageIndex<graph::History<ShadingRateMap>>(),
 				.outShadingRateIndex = ctx.StorageIndex<ShadingRateMap>(),
 				.hdrColorIndex = ctx.Index<HdrColor>(),
+				.gbufferDepthIndex = ctx.Index<GBufferDepth>(),
 				.frameCounter = static_cast<std::uint32_t>(ctx.frameIndex),
 				.screenSize = glm::uvec2(width, height),
 			};

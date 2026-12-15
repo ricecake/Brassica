@@ -10,6 +10,7 @@ layout(push_constant) uniform ShadingRatePushConstants {
 	uint  prevShadingRateIndex; // bindless STORAGE index, History<ShadingRateMap>
 	uint  outShadingRateIndex;  // bindless STORAGE index, ShadingRateMap (this frame)
 	uint  hdrColorIndex;        // bindless SAMPLED index, HdrColor (this frame, fully composited)
+	uint  gbufferDepthIndex;
 	uint  frameCounter;
 	uvec2 screenSize; // pixels, not tiles
 } push;
@@ -23,31 +24,30 @@ const uint TILE_H = [[SHADING_RATE_TILE_HEIGHT]];
 const uint HALO_W = TILE_W + 2u;
 const uint HALO_H = TILE_H + 2u;
 
-// Perceptual (Y_comp, Cb, Cr) for the tile plus a 1-pixel border on all four sides,
+// Perceptual (Y, Cb, Cr) for the tile plus a 1-pixel border on all four sides,
 // eliminating 2x2 quad blind spots and cross-tile boundary seams.
 shared vec3  sharedPerceptual[HALO_W * HALO_H];
 shared float sharedMaxContrast[TILE_W * TILE_H];
+shared vec3  sharedMinPerceptual[TILE_W * TILE_H];
+shared vec3  sharedMaxPerceptual[TILE_W * TILE_H];
 
-// Maps linear HDR RGB into a highlight-compressed perceptual YCbCr space so shadow and
-// midtone detail isn't crushed while bright HDR highlights don't blow out the metric.
+// Maps linear HDR RGB into a perceptual YCbCr space without pre-compressing highlights,
+// preserving Weber scale-invariance across bright HDR specular and sky values.
 vec3 ToPerceptualYCbCr(vec3 hdr) {
 	hdr = max(hdr, vec3(0.0));
 	float Y = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
-	float Ycomp = Y / (1.0 + 0.5 * Y);
-	float scale = (Y > 1e-6) ? (Ycomp / Y) : 1.0;
-	vec3  c = hdr * scale;
-	return vec3(Ycomp, c.b - Ycomp, c.r - Ycomp);
+	return vec3(Y, hdr.b - Y, hdr.r - Y);
 }
 
 // Weber-Fechner contrast between two perceptual samples, combining luminance contrast
-// with attenuated chrominance contrast to catch isoluminant color edges.
+// with chrominance contrast to catch isoluminant color edges.
 float PairContrast(vec3 a, vec3 b) {
 	// Dark-adaptation floor (~0.03 linear) prevents near-black quantization noise from
 	// firing while preserving sensitivity to subtle shadow and midtone steps.
 	float denom = min(a.x, b.x) + 0.03;
 	float dY = abs(a.x - b.x) / denom;
 	float dC = length(a.yz - b.yz) / denom;
-	return max(dY, 0.5 * dC);
+	return max(dY, 0.75 * dC);
 }
 
 void main() {
@@ -87,11 +87,15 @@ void main() {
 	) * 0.70710678;
 
 	sharedMaxContrast[localIndex] = max(cardinal, diagonal);
+	sharedMinPerceptual[localIndex] = center;
+	sharedMaxPerceptual[localIndex] = center;
 	barrier();
 
 	for (uint stride = totalInvocations / 2u; stride > 0u; stride >>= 1u) {
 		if (localIndex < stride) {
 			sharedMaxContrast[localIndex] = max(sharedMaxContrast[localIndex], sharedMaxContrast[localIndex + stride]);
+			sharedMinPerceptual[localIndex] = min(sharedMinPerceptual[localIndex], sharedMinPerceptual[localIndex + stride]);
+			sharedMaxPerceptual[localIndex] = max(sharedMaxPerceptual[localIndex], sharedMaxPerceptual[localIndex + stride]);
 		}
 		barrier();
 	}
@@ -106,28 +110,50 @@ void main() {
 	}
 
 	uint  prevRate = imageLoad(uImagesR8UI[nonuniformEXT(push.prevShadingRateIndex)], tileCoord).r;
-	float maxContrast = sharedMaxContrast[0];
+	float neighborContrast = sharedMaxContrast[0];
+	float tileSpanContrast = PairContrast(sharedMinPerceptual[0], sharedMaxPerceptual[0]);
 
-	// 8x8 Bayer probe: 8 phases of 8 tiles refresh every tile at 1x1 once every 8 frames.
-	uint ditherIndex = uint(getBayer8x8Dither(tileCoord) * 64.0 + 0.5);
-	uint phase = ditherIndex / 8u;
-	bool isMeasurementTile = (phase == (push.frameCounter % 8u));
+	// Combine 1-pixel edge contrast with attenuated tile-wide min/max span so smooth
+	// gradients that cause Mach banding at 4x4 are caught even when per-pixel steps are small.
+	float effectiveContrast = max(neighborContrast, tileSpanContrast * 0.40);
 
-	// ~4.5% Weber contrast keeps crisp edges at 1x1; <1.5% allows stepping down to 4x4.
+	// 12-frame staggered probe cycle with a 2-frame 1x1 hold:
+	// - probeAge == 0: requests 1x1 while HdrColor is still coarse
+	// - probeAge == 1: holds 1x1 across the first high-res frame so temporal history settles
+	// - probeAge == 2: evaluates the second consecutive 1x1 frame without forcing 1x1
+	const uint PROBE_PERIOD = 12u;
+	uint ditherIndex = uint(floor(getBayer8x8Dither(tileCoord) * 64.0)) & 63u;
+	uint phase = ditherIndex % PROBE_PERIOD;
+	uint probeAge = (push.frameCounter + PROBE_PERIOD - phase) % PROBE_PERIOD;
+	bool isMeasurementTile = (probeAge == 0u) || (probeAge == 1u && prevRate == RATE_1X1);
+
 	const float DETAIL_THRESHOLD = 0.045;
 	const float ULTRA_FLAT_THRESHOLD = 0.015;
 
+	float rawDepth = -1.0;
+	bool foundDepth = false;
+	if (push.gbufferDepthIndex > 0u) {
+		vec2  uv = (vec2(tileCoord) + 0.5) / vec2(push.screenSize);
+
+		rawDepth = SAMPLE_NEAREST(push.gbufferDepthIndex, uv).r;
+		foundDepth = true;
+	}
+
 	uint newRate;
-	if (maxContrast > DETAIL_THRESHOLD || isMeasurementTile) {
-		// Immediate wake-up on any visible edge regardless of previous coarseness,
-		// plus periodic 1x1 probes to catch sub-pixel detail missed while coarse.
+
+	if (foundDepth && rawDepth > 0.9) {
 		newRate = RATE_1X1;
+	} else if (effectiveContrast > DETAIL_THRESHOLD || isMeasurementTile) {
+		newRate = RATE_1X1;
+	} else if (effectiveContrast > ULTRA_FLAT_THRESHOLD) {
+		// Moderate contrast band: hold 2x2, step down from 1x1, or wake up from 4x4.
+		newRate = RATE_2X2;
 	} else if (prevRate == RATE_1X1) {
 		newRate = RATE_2X2;
 	} else if (prevRate == RATE_2X2) {
 		// Dwell at 2x2 for at least one extra frame and require ultra-low contrast before
 		// committing to 4x4.
-		bool canStepTo4x4 = (maxContrast < ULTRA_FLAT_THRESHOLD) && ((phase & 1u) == (push.frameCounter & 1u));
+		bool canStepTo4x4 = ((phase & 1u) == (push.frameCounter & 1u));
 		newRate = canStepTo4x4 ? RATE_4X4 : RATE_2X2;
 	} else {
 		newRate = RATE_4X4;
