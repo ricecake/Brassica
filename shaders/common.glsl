@@ -1311,3 +1311,7 @@ vec2 projectToLightPlane(vec3 p, vec3 L) {
 
     return vec2(dot(p, tangent), dot(p, bitangent));
 }
+
+// float fastTaper(float x) {
+    // 2*sqrt(4)*x/(1+4*x*x) * sin(exp(x))/exp(x)+exp(-x)
+// }

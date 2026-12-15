@@ -840,3 +840,12 @@ vec3 gpVelocity2D(vec2 xz, float timeSec, float amp) {
     // Swizzled to Y-up: (x, z) is 2D divergence-free, y is correlated lift
     return amp * vec3(c.y, c.x + s.y, s.x);
 }
+
+vec3 abcVelocity(vec3 p, vec3 freq, vec3 phase, vec3 amp) {
+    vec3 a = freq * p + phase;
+    return vec3(
+        amp.x * sin(a.z) + amp.z * cos(a.y),
+        amp.y * sin(a.x) + amp.x * cos(a.z),
+        amp.z * sin(a.y) + amp.y * cos(a.x)
+    );
+}

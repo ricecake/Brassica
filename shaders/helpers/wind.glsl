@@ -207,11 +207,11 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs, float terrainHeight, vec3 terrainN
     float curlCross = dot(warp.xz, frontRight);
 
     // 6. Ambient breeze floor + short-wavelength traveling grass ripple
-    float gustEnv     = mix(0.22, 1.0, wave);
-    float ripplePhase = dot(warpPos.xz*10.0, frontDir) * 0.45 - timeSec * 5.2;
-    float grassRipple = 1.0 + 0.18 * gustEnv * sin(ripplePhase);
+    float gustEnv     = mix(0.22, 2.0, wave);
+    float ripplePhase = dot(warpPos.xz*10.0, frontDir) * 0.45 - timeSec * mix(0.4, 1.1, wave);
+    float grassRipple = 1.0 + 0.05 * gustEnv * sin(ripplePhase);
 
-    float forwardScale = max(0.35, 1.0 + 0.35 * turbIntensity * curlAlong) * grassRipple;
+    float forwardScale = max(0.15, 1.0 + 0.35 * turbIntensity * curlAlong) * grassRipple;
     vec2  horizontal   = baseSpeed * (forwardScale * frontDir + (0.60 * turbIntensity * curlCross) * frontRight);
     float vertical     = base.y + baseSpeed * (0.25 * turbIntensity * warp.y);
 

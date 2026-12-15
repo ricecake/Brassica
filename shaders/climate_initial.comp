@@ -34,7 +34,7 @@ void main() {
 
 	// Normalize elevation (0.0 = ocean/sea level, 1.0 = max mountain peak)
 	float elevation = clamp(rawElevation / terrainConfiguration.max_height, 0.0, 1.0);
-	float waterLevelNorm = clamp(waterLevel * 0.001, -1.0, 1.0);
+	float waterLevelNorm = clamp(waterLevel / terrainConfiguration.max_height, -1.0, 1.0);
 
 	// Directionless slope steepness from terrain surface normal
 	float slope = clamp(length(terrainNormal.xz), 0.0, 1.0);

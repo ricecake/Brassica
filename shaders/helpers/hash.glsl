@@ -74,6 +74,14 @@ float hash(float f) {
     return float(x) / 4294967295.0;
 }
 
+vec3 hash1To3(float f) {
+    vec3 result = vec3(0.0);
+    result.x = hash(f);
+    result.y = hash(f+result.x);
+    result.z = hash(f+result.y);
+    return result;
+}
+
 vec3 hash(vec3 v3) {
     uvec3 uv = floatBitsToUint(v3);
     uvec3 res;

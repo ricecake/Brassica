@@ -42,6 +42,16 @@ float sampleCloudExtinction(vec3 p_cloud) {
 	if (weatherCoverage <= 0.0) return 0.0;
 
 	vec3 advectedPos = p_cloud - getCloudAdvectionSpeed(clamp(hFrac, 0.0, 1.0)) * uTime;
+	// bool doCheap = all(lessThan(cloudTransmittance, vec3(0.5)));
+	// vec3 curlOffset = vec3(0.0);
+	// if (!doCheap) {
+	// 	mat3 grad;
+	// 	vec3 x = cross_noise_fbm(advectedPos/(prevDensity+2500), 4, 0.05*uTime, grad);
+	// 	vec3 cross_curl = get_curl(grad);
+	// 	float progress = clamp(t/(t_start-t_end), 0, 1);
+	// 	curlOffset = 250*progress*cross_curl;// * (smoothstep(0.0, 0.5, cloudHeightFrac));
+	// }
+
 	float baseDensity = sampleCloudVolume(advectedPos, distFromCam, push.volumeIndices.x);
 	float density = cloudShapeDensity(baseDensity, hFrac, weatherCoverage, weatherType, weatherMoisture);
 	// if (density <= 0.05) return 0.0;
@@ -52,6 +62,12 @@ float sampleCloudExtinction(vec3 p_cloud) {
 }
 
 void writeShadowTexel(ivec2 vox, vec4 metaLayer0, vec4 momentsLayer1) {
+	// vec4 lastMeta    = imageLoad(uImagesArrayRGBA16FRead[nonuniformEXT(push.shadowMapStorageIdx)], ivec3(vox, 0));
+	// vec4 lastMoment  = imageLoad(uImagesArrayRGBA16FRead[nonuniformEXT(push.shadowMapStorageIdx)], ivec3(vox, 1));
+
+	// imageStore(uImageArraysGenericWrite[nonuniformEXT(push.shadowMapStorageIdx)], ivec3(vox, 0), mix(lastMeta, metaLayer0, 0.50));
+	// imageStore(uImageArraysGenericWrite[nonuniformEXT(push.shadowMapStorageIdx)], ivec3(vox, 1), mix(lastMoment, momentsLayer1, 0.50));
+
 	imageStore(uImageArraysGenericWrite[nonuniformEXT(push.shadowMapStorageIdx)], ivec3(vox, 0), metaLayer0);
 	imageStore(uImageArraysGenericWrite[nonuniformEXT(push.shadowMapStorageIdx)], ivec3(vox, 1), momentsLayer1);
 }

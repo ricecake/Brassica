@@ -25,7 +25,7 @@ float hash13Tile(in vec3 pos, in vec3 period) {
     pos += dot(pos, pos.zyx + 31.32);
     return fract((pos.x + pos.y) * pos.z);
 }
-
+/*
 float alligator(vec3 position, float gridsize, vec3 seed, bool tiling) {
 
     // Only int gridsize if it needs to tile
@@ -35,11 +35,17 @@ float alligator(vec3 position, float gridsize, vec3 seed, bool tiling) {
     position *= gridsize;
     position += hash33(vec3(seed)); // offset so FBM grids do not align
 
+	vec3 check;
+	abcVelocityGradient(position, vec3(1.7320508, 1.4142136, 1.0), check);
+	position+= check;
+
     vec3 id = floor(position);
     vec3 grid = position - id; // fract(position)
 
     float densest = 0.0;
     float secondDensest = 0.0;
+	float f1Dist = gridsize * 10.0;
+	float f2Dist = gridsize * 10.0;
 
     // Search the current cell and its neighbors (3x3x3)
     for (int x = -1; x <= 1; ++x)
@@ -64,7 +70,7 @@ float alligator(vec3 position, float gridsize, vec3 seed, bool tiling) {
         // performance. See: https://www.shadertoy.com/view/MflGWM
 
         // Get random density scaled by the distance to the random point
-        float density = hash13Tile(cell, vec3(gridsize)) * smoothstep(0, 1, 1.0 - dist);
+        float density = hash13Tile(cell, vec3(gridsize)) * max(0.0, 1.0 - dist * dist);
 
         // Keep track of the two largest density values
         if (densest < density) {
@@ -74,11 +80,96 @@ float alligator(vec3 position, float gridsize, vec3 seed, bool tiling) {
         } else if (secondDensest < density) {
             secondDensest = density;
         }
+		if (dist < f1Dist) {
+			f2Dist = f1Dist;
+			f1Dist = dist;
+		} else if (dist < f2Dist) {
+			f2Dist = dist;
+		}
     }
     // The alligator noise is the difference between the two largest densities
-    return densest - secondDensest;
+
+    // return pow(densest - secondDensest,2)/densest;
+
+    // return sqrt(pow(densest,2) - pow(secondDensest,2));
+
+    // return (pow(densest,2) - pow(secondDensest,2));
+
+	// return densest/f2Dist-secondDensest/f1Dist;
+
+	// float avg = (densest+secondDensest)/2.0;
+	// return sqrt(pow(densest-avg, 2.0)+pow(secondDensest-avg, 2.0));
+
+	// float avg = (densest+secondDensest)/2.0;
+	// float avg = mix(densest, secondDensest, distance(f1Dist, f2Dist));
+	// return mix(avg, densest-secondDensest, f2Dist - f1Dist);
+	return smaxCubic(densest, secondDensest, 0.125);
+}
+*/
+
+const float TWO_PI = 6.28318530718;
+
+vec3 warpPeriodicABC(vec3 p, float gridsize, vec3 seed, bool tiling, float warpAmp) {
+    // Integer wave numbers ensure exact periodicity over [0, gridsize)
+    vec3 waveCount = tiling ? vec3(1.0, 2.0, 1.0) : vec3(1.7320508, 1.4142136, 1.0);
+    vec3 freq = waveCount * (TWO_PI / gridsize);
+    vec3 phase = hash33(seed) * TWO_PI;
+    vec3 amp = vec3(warpAmp);
+
+    // 2-step advection prevents trajectory folding at higher amplitudes
+    const int STEPS = 2;
+    float dt = 1.0 / float(STEPS);
+    for (int i = 0; i < STEPS; ++i) {
+        p += dt * abcVelocity(p, freq, phase, amp);
+    }
+    return p;
 }
 
+float alligatorTendrils(vec3 position, float gridsize, vec3 seed, bool tiling) {
+    if (tiling) gridsize = round(gridsize);
+    gridsize = max(1.0, gridsize);
+
+    position *= gridsize;
+    position += hash33(seed);
+
+    // 1. Advect continuous coordinates before cell floor()
+    position = warpPeriodicABC(position, gridsize, seed, tiling, 0.35);
+
+    vec3 id = floor(position);
+    vec3 grid = fract(position);
+
+    const float k = 40.0;
+    float minDist = 1e6;
+    float sumExp = 0.0;
+
+    for (int x = -1; x <= 1; ++x)
+    for (int y = -1; y <= 1; ++y)
+    for (int z = -1; z <= 1; ++z) {
+        vec3 offset = vec3(x, y, z);
+        vec3 cell = id + offset;
+
+        if (tiling) cell = mod(cell, gridsize);
+        cell += seed;
+
+        vec3 center = hash33(cell) + offset;
+        float radius = mix(0.38, 0.56, hash13Tile(cell, vec3(gridsize)));
+
+        float d = distance(grid, center) - radius;
+
+        if (d < minDist) {
+            sumExp = sumExp * exp(-k * (minDist - d)) + 1.0;
+            minDist = d;
+        } else {
+            sumExp += exp(-k * (d - minDist));
+        }
+    }
+
+    float dSmooth = minDist - log(sumExp) / k;
+
+    const float refRadius = 0.55;
+    float u = clamp(-dSmooth / refRadius, 0.0, 1.0);
+    return sqrt(u * (2.0 - u));
+}
 
 void main() {
 	uvec3 vox = gl_GlobalInvocationID;
@@ -87,49 +178,40 @@ void main() {
 		return;
 	}
 
-	// Pure periodic tiling noise: no camera dependency, no altitude curve, no toroidal
-	// windowing. The weather coverage map supplies the big-picture shape and the analytic
-	// height-gradient (sampled in cloud_render.frag/cloud_shadow_gen.comp) supplies vertical
-	// floor/ceiling shaping, so this volume only needs to be isotropic reusable detail noise
-	// that tiles seamlessly in all 3 axes -- hence the gridsize-based `alligator` noise (exact
-	// periodic wrap) rather than a continuous (non-tiling) fbm.
-	//
-	// This was reverted to dot_noise_fbm once before, after alligator's sharp Worley-cell-
-	// boundary value distribution caused a ~10x GPU regression: neighboring raymarch threads in
-	// cloud_shadow_gen.comp/cloud_render.frag's marchClouds() disagreed on threshold branches
-	// (density > 0.0, cloudTransmittance < 0.05) far more often than smooth fbm did -- a classic
-	// warp/SIMD divergence pathology, where the whole warp pays for the slowest-diverging lane.
-	// The root cause was CloudDetailVolume having no mip chain: every sample, at any distance,
-	// read the raw unfiltered noise. It now has one (CloudVolumeDownsampleNode, mips 1-4), and
-	// cloud_render.frag's sampleCloudVolume() picks a distance-based LOD so distant samples read
-	// pre-blurred data instead of hitting alligator's sharp edges directly -- see those two for
-	// the other half of this fix.
 	vec3 uvw = (vec3(vox) + 0.5) / float(dim);
 
+	const float fMin = 2.0;
+	const float minVoxelsPerCell = 3.0;
+	const float targetLacunarity = 1.37;
+	const float hurst = 1.22; // Matches ~0.43 persistence at lacunarity 2.0
+
+	float fMax = max(fMin, float(dim) / minVoxelsPerCell);
+	int octaves = max(1, int(floor(log2(fMax / fMin) / log2(targetLacunarity))) + 1);
+	float lacunarity = (octaves > 1) ? pow(fMax / fMin, 1.0 / float(octaves - 1)) : 1.0;
+
 	float density = 0.0;
-	float gridSize = 2.0;
-	float amplitude = 1.0;
 	float maxAmplitude = 0.0;
+	float prevGridSize = 0.0;
 
-	for (int i = 0; i < 8; i++) {
-		// Nyquist clamp: stop accumulating detail once a noise cell would be smaller than
-		// 2 voxels, faded smoothly so there's no hard cutoff.
-		float voxelsPerCell = float(dim) / gridSize;
-		float fade = clamp((voxelsPerCell - 2.0) / 2.0, 0.0, 1.0);
-		if (fade <= 0.0) break;
+	for (int i = 0; i < octaves; i++) {
+		float rawFreq = fMin * pow(lacunarity, float(i));
+		float gridSize = round(rawFreq);
 
-		float n = alligator(uvw, gridSize, vec3(float(i) * 17.0), true);
+		// Guard against duplicate integer frequencies at low resolutions
+		if (gridSize == prevGridSize) continue;
+		prevGridSize = gridSize;
 
-		density += n * amplitude * fade;
-		maxAmplitude += amplitude * amplitude * fade;
-
-		gridSize *= 2.0;
-		amplitude *= 0.43;
+		// Scale amplitude by actual snapped frequency to preserve spectral slope
+		float amplitude = pow(gridSize / fMin, -hurst);
+		// float n = alligator(uvw, gridSize, vec3(float(i) * 17.0), true);
+		float n = alligatorTendrils(uvw, gridSize, vec3(float(i) * 17.0), true);
+		density += n * amplitude;
+		maxAmplitude += amplitude * amplitude;
 	}
 
 	density = max(0.0, density / sqrt(max(maxAmplitude, 1e-5)));
 	float voxelNormY = float(vox.y) / 256.0;
-	density *= smoothstep(0.0, 0.15, voxelNormY) * (1.0 - smoothstep(0.85, 1.0, voxelNormY));
+	// density *= smoothstep(0.0, 0.15, voxelNormY) * (1.0 - smoothstep(0.85, 1.0, voxelNormY));
 	// density *= smoothstep(0.05, 0.85, density);
 	// density *= smoothstep(0.0, 0.85, density);
 

@@ -141,7 +141,7 @@ CloudMarchResult marchClouds(
 	vec2  pixel,
 	RayHorizProj horizProj
 ) {
-	float baseStepSize = 50.0;
+	float baseStepSize = 25.0;
 	float t = t_start;
 
 	float jitter = InterleavedGradientNoise(pixel, int(uFrameIndex));
@@ -261,14 +261,15 @@ CloudMarchResult marchClouds(
 			// convention (atmosphere_lowres.comp/helpers/clouds.glsl), applied to this specific
 			// noise call rather than ported line-for-line -- boidish's own doCheap hooks around
 			// this exact warp are dead/commented out in its current source.
-			bool doCheap = (t >= mix(t_start, t_end, 0.5)) || all(lessThan(cloudTransmittance, vec3(0.5)));
+			bool doCheap = all(lessThan(cloudTransmittance, vec3(0.5)));
 			vec3 curlOffset = vec3(0.0);
-			if (!doCheap) {
-			// if (true) {
+			// if (!doCheap) {
+			if (false) {
 				mat3 grad;
 				vec3 x = cross_noise_fbm(advectedPos/(prevDensity+2500), 4, 0.05*uTime, grad);
 				vec3 cross_curl = get_curl(grad);
-				curlOffset = 250*cross_curl * (smoothstep(0.0, 0.5, cloudHeightFrac));
+				float progress = clamp(t/(t_start-t_end), 0, 1);
+				curlOffset = 250*progress*cross_curl;// * (smoothstep(0.0, 0.5, cloudHeightFrac));
 			}
 
 			float baseDensity = sampleCloudVolume(advectedPos+curlOffset, distFromCam, push.volumeIndex);

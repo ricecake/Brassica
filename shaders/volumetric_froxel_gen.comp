@@ -803,6 +803,7 @@ void main() {
 			accumulatedTransmittance *= sliceTransmittance;
 
 			ivec3 prevVox = reprojectFroxelTexCoord(rawWorldPos, texDims, maxDist, kFroxelExpAlpha, tanHalfFov, aspect);
+			vec3 prevUV = reprojectFroxelUVW(rawWorldPos, maxDist, kFroxelExpAlpha, tanHalfFov, aspect);
 
 			bool inBounds = all(greaterThanEqual(prevVox, ivec3(0))) && all(lessThan(prevVox, texDims));
 			if (inBounds) {
@@ -811,8 +812,11 @@ void main() {
 				float jumpDist = length(vec3(prevVox - vox));
 
 				if (jumpDist < kMaxFroxelJump) {
-					vec4 lastScat  = imageLoad(uImages3DRGBA16FRead[scatIdx], prevVox);
-					vec4 lastTrans = imageLoad(uImages3DRGBA16FRead[extIdx],  prevVox);
+					vec4 lastScat = textureLod(sampler3D(uTextures3D[nonuniformEXT(scatIdx)], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), prevUV, 0.0);
+					vec4 lastTrans  = textureLod(sampler3D(uTextures3D[nonuniformEXT(extIdx)],  uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), prevUV, 0.0);
+
+					// vec4 lastScat  = imageLoad(uImages3DRGBA16FRead[scatIdx], prevVox);
+					// vec4 lastTrans = imageLoad(uImages3DRGBA16FRead[extIdx],  prevVox);
 
 					// 2. Occlusion validity (0.0 if occluded behind terrain last frame, 1.0 if valid)
 					float validHistory = smoothstep(0.95, 1.0, lastTrans.a);
