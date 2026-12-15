@@ -34,7 +34,20 @@ void main() {
 
 	vec3 relPos = inWorldPos - uCameraPosition.xyz;
 	float roughness = 0.5;
-	if (inMaterialType == 1u) {        // Fern
+	vec3 finalAlbedo = inColor.rgb;
+	vec3 finalNormal = inNormal;
+	if (inMaterialType == 0u) {
+		// finalAlbedo = mix(vec3(0.0), inColor.rgb, 1.0-smoothstep(0.0, 0.99, distance(vec2(0.5), inUV)));
+		// finalAlbedo = mix(0.5+0.5*sin(vec3(inUV.y+inWorldPos*10)+vec3(uTime/2, uTime/3, uTime/5)), inColor.rgb, smoothstep(0, 0.5, 1.0-abs(inUV.x*2.0 - 1.0)));
+		float centerDist = abs(inUV.x*2.0 - 1.0);
+		finalAlbedo = mix(0.5*inColor.rgb, inColor.rgb, smoothstep(0, 0.5, 1.0-centerDist));
+		finalNormal = vec3(sin(centerDist*0.5), 0.15, -cos(centerDist*0.5));
+		roughness *= smoothstep(0.0, 0.5, 1.0-inUV.y);
+		// finalAlbedo = vec3(dFdx(centerDist));
+	} else if (inMaterialType == 1u) {        // Fern
+		float centerDist = abs(inUV.x*2.0 - 1.0);
+		finalAlbedo = mix(0.75*inColor.rgb, inColor.rgb, smoothstep(0, 0.25, 1.0-centerDist));
+		// finalNormal = vec3(sin(centerDist*0.5), 0.15, -cos(centerDist*0.5));
 		roughness = 0.6;
 	} else if (inMaterialType == 2u) { // Flower
 		roughness = 0.3;
@@ -59,8 +72,8 @@ void main() {
 	// shadow and ambient entirely regardless of height -- the reported "foliage always fully lit
 	// even at ground level."
 	outPosition = vec4(relPos, 0.0);
-	vec3 N = normalize(inNormal);
+	vec3 N = normalize(finalNormal);
 	outNormal = vec4(N, roughness);
 		// outAlbedo = vec4(inColor.rgb*smoothstep(0, 0.05, mCell.edgeDist), inColor.a);
-	outAlbedo = vec4(inColor.rgb, 1.0);
+	outAlbedo = vec4(finalAlbedo.rgb, 1.0);
 }
