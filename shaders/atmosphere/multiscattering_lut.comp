@@ -1,7 +1,7 @@
 #version 460 core
 #include "bindless.glsl"
 
-layout(local_size_x = 32, local_size_y = 32) in;
+layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(push_constant) uniform MultiScatteringPushConstants {
 	uint outIndex;
@@ -43,15 +43,21 @@ void main() {
 			if (hitsGround)
 				t_max = max(0.0, p0);
 
-			const int kInnerSteps = 8;
-			float     dt = t_max / float(kInnerSteps);
-			vec3      L_ray = vec3(0.0);
-			vec3      f_ray = vec3(0.0);
-			vec3      T_ray = vec3(1.0);
+			const int   kInnerSteps = 8;
+			const float kInvFourPi = 1.0 / (4.0 * PI);
+			float       prevT = 0.0;
+			vec3        L_ray = vec3(0.0);
+			vec3        f_ray = vec3(0.0);
+			vec3        T_ray = vec3(1.0);
 
 			for (int j = 0; j < kInnerSteps; ++j) {
-				float    t = (float(j) + 0.5) * dt;
-				vec3     p = vec3(0.0, r, 0.0) + rd * t;
+				float    u1 = float(j + 1) / float(kInnerSteps);
+				float    nextT = t_max * u1 * u1;
+				float    dt = nextT - prevT;
+				float    midT = 0.5 * (prevT + nextT);
+				prevT = nextT;
+
+				vec3     p = vec3(0.0, r, 0.0) + rd * midT;
 				float    r_p = length(p);
 				float    h = r_p - kEarthRadius;
 				Sampling s = getAtmosphereProperties(h);
@@ -62,7 +68,7 @@ void main() {
 				vec3 stepTrans = exp(-s.extinction * dt);
 				vec3 stepWeight = (vec3(1.0) - stepTrans) / max(s.extinction, vec3(1e-6));
 
-				L_ray += T_ray * scattering * Ts * stepWeight;
+				L_ray += T_ray * (scattering * kInvFourPi) * Ts * stepWeight;
 				f_ray += T_ray * scattering * stepWeight;
 				T_ray *= stepTrans;
 			}
@@ -78,7 +84,7 @@ void main() {
 		}
 	}
 
-	vec3 L_avg = (totalL / float(nSamples)) / (4.0 * PI);
+	vec3 L_avg = totalL / float(nSamples);
 	vec3 f_avg = totalF / float(nSamples);
 
 	vec3 multiScat = L_avg / max(vec3(0.1), vec3(1.0) - min(f_avg, vec3(0.9)));

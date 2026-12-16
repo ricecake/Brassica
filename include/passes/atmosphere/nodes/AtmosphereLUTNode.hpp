@@ -167,7 +167,7 @@ namespace brassica {
 			// and TransmittanceLUTNode already does it once for both (matching
 			// AtmosphereLUTPass's original behavior exactly: only the transmittance half ever
 			// called MarkRegenerated).
-			vkCmd.dispatch(1, 1, 1);
+			vkCmd.dispatch((MultiScatteringLUT::kWidth + 7) / 8, (MultiScatteringLUT::kHeight + 7) / 8, 1);
 		}
 	};
 

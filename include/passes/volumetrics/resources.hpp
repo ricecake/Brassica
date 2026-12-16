@@ -26,16 +26,22 @@ namespace brassica {
 		};
 	} // namespace detail
 
-	struct VolumetricCascade0Scattering: FixedImage3D<VolumetricCascade0Scattering>, detail::VolumetricFroxelShape {};
+	struct VolumetricCascade0Scattering: FixedImage3D<VolumetricCascade0Scattering, graph::Lifetime::Persistent>,
+										 detail::VolumetricFroxelShape {};
 
-	struct VolumetricCascade0Extinction: FixedImage3D<VolumetricCascade0Extinction>, detail::VolumetricFroxelShape {};
+	struct VolumetricCascade0Extinction: FixedImage3D<VolumetricCascade0Extinction, graph::Lifetime::Persistent>,
+										 detail::VolumetricFroxelShape {};
 
-	struct VolumetricCascade1Scattering: FixedImage3D<VolumetricCascade1Scattering>, detail::VolumetricFroxelShape {};
+	struct VolumetricCascade1Scattering: FixedImage3D<VolumetricCascade1Scattering, graph::Lifetime::Persistent>,
+										 detail::VolumetricFroxelShape {};
 
-	struct VolumetricCascade1Extinction: FixedImage3D<VolumetricCascade1Extinction>, detail::VolumetricFroxelShape {};
+	struct VolumetricCascade1Extinction: FixedImage3D<VolumetricCascade1Extinction, graph::Lifetime::Persistent>,
+										 detail::VolumetricFroxelShape {};
 
-	struct VolumetricCascade2Scattering: FixedImage3D<VolumetricCascade2Scattering>, detail::VolumetricFroxelShape {};
+	struct VolumetricCascade2Scattering: FixedImage3D<VolumetricCascade2Scattering, graph::Lifetime::Persistent>,
+										 detail::VolumetricFroxelShape {};
 
-	struct VolumetricCascade2Extinction: FixedImage3D<VolumetricCascade2Extinction>, detail::VolumetricFroxelShape {};
+	struct VolumetricCascade2Extinction: FixedImage3D<VolumetricCascade2Extinction, graph::Lifetime::Persistent>,
+										 detail::VolumetricFroxelShape {};
 
 } // namespace brassica

@@ -8,6 +8,7 @@ const float kEarthRadius = FAKE_PLANET_RADIUS / 1000.0; // 600.0 km
 const float kMultiScatMinCosSun = -0.57;
 const float kMultiScatHorizonU  = 0.30;
 const float kSkyViewAzimuthWarp = 6.0;
+const float kSkyViewHorizonV    = 0.15;
 const float kFroxelExpAlpha     = 3.5;
 const float kFroxelCascadeRanges[3] = float[3](300.0, 3000.0, 100000.0);
 
@@ -153,6 +154,23 @@ float getCameraPlanetRadiusKM() {
 	return kEarthRadius + max(0.0, uCameraPosition.y * 0.001);
 }
 
+// Parabolic spherical-world curvature drop-off relative to a given camera XZ (metres).
+// Shared by terrain, clouds, and volumetric froxels so curved-space positions and temporal
+// reprojection agree on the same planet curvature.
+float worldCurvatureDropOff(vec2 worldXZ, vec2 camXZ) {
+	vec2 flatXZ = worldXZ - camXZ;
+	return dot(flatXZ, flatXZ) / (2.0 * FAKE_PLANET_RADIUS);
+}
+
+// Converts a current-frame curved-space world position (which has current-camera curvature
+// drop-off baked in) to its corresponding previous-frame curved-space position for projection
+// with uPreviousViewProjMatrix.
+vec3 reprojectCurvedWorldPos(vec3 currCurvedPos) {
+	float currDrop = worldCurvatureDropOff(currCurvedPos.xz, uCameraPosition.xz);
+	float prevDrop = worldCurvatureDropOff(currCurvedPos.xz, uPreviousCameraPosition.xz);
+	return vec3(currCurvedPos.x, currCurvedPos.y + currDrop - prevDrop, currCurvedPos.z);
+}
+
 vec2 worldToWeatherUV(vec2 worldXZ) {
 	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * PI;
 	return fract((worldXZ / worldExtent) + 0.5);
@@ -295,7 +313,15 @@ struct Sampling {
 	float waterBlend;
 };
 
-Sampling getAtmosphereProperties(float h) {
+vec3 getWaterExtinctionPerMeter() {
+	return kWaterExtinction * 0.001 * u_waterScale;
+}
+
+vec3 getWaterScatteringPerMeter() {
+	return kWaterScattering * 0.001 * u_waterScale;
+}
+
+Sampling getAtmosphereProperties(float h, float waterLevelKM) {
 	float rd = getRayleighDensity(h);
 	float md = getMieDensity(h);
 	float od = getOzoneDensity(h);
@@ -307,7 +333,6 @@ Sampling getAtmosphereProperties(float h) {
 	s.fogScattering = hazeColor * fd;
 	vec3 airExtinction = s.rayleigh + hazeColor * (kMieExtinction * md * u_mieScale) + kOzoneAbsorption * od + s.fogScattering;
 
-	float waterLevelKM = u_waterLevel / 1000.0;
 	if (h < waterLevelKM) {
 		float depth = waterLevelKM - h;
 		float blendKM = max(1e-6, u_waterBlendDepth / 1000.0);
@@ -326,6 +351,10 @@ Sampling getAtmosphereProperties(float h) {
 	}
 
 	return s;
+}
+
+Sampling getAtmosphereProperties(float h) {
+	return getAtmosphereProperties(h, u_waterLevel / 1000.0);
 }
 
 float rayleighPhase(float cosTheta) {
@@ -461,10 +490,10 @@ vec2 skyViewToUV(vec3 rd, vec3 sunDir, float r_km) {
 	float v;
 	if (elevation >= horizonElev) {
 		float aboveSpan = max(PI * 0.5 - horizonElev, 1e-4);
-		v = 0.5 + 0.5 * sqrt(clamp((elevation - horizonElev) / aboveSpan, 0.0, 1.0));
+		v = kSkyViewHorizonV + (1.0 - kSkyViewHorizonV) * sqrt(clamp((elevation - horizonElev) / aboveSpan, 0.0, 1.0));
 	} else {
 		float belowSpan = max(abs(horizonElev) + 0.15, 0.25);
-		v = 0.5 - 0.5 * sqrt(clamp((horizonElev - elevation) / belowSpan, 0.0, 1.0));
+		v = kSkyViewHorizonV - kSkyViewHorizonV * sqrt(clamp((horizonElev - elevation) / belowSpan, 0.0, 1.0));
 	}
 
 	float azimuth = atan(rd.x, -rd.z);
@@ -480,12 +509,12 @@ vec3 UVToSkyView(vec2 uv, vec3 sunDir, float r_km) {
 	float horizonElev = asin(clamp(getPlanetHorizonMu(r_km), -1.0, 1.0));
 
 	float elevation;
-	if (uv.y >= 0.5) {
-		float t = (uv.y - 0.5) * 2.0;
+	if (uv.y >= kSkyViewHorizonV) {
+		float t = (uv.y - kSkyViewHorizonV) / max(1.0 - kSkyViewHorizonV, 1e-4);
 		float aboveSpan = max(PI * 0.5 - horizonElev, 1e-4);
 		elevation = horizonElev + (t * t) * aboveSpan;
 	} else {
-		float t = 1.0 - 2.0 * uv.y;
+		float t = (kSkyViewHorizonV - uv.y) / max(kSkyViewHorizonV, 1e-4);
 		float belowSpan = max(abs(horizonElev) + 0.15, 0.25);
 		elevation = max(-PI * 0.5, horizonElev - (t * t) * belowSpan);
 	}
@@ -504,6 +533,10 @@ vec3 sampleSkyView(uint index, vec3 rd, vec3 sunDir, float r_km) {
 	}
 	vec2 uv = skyViewToUV(rd, sunDir, r_km);
 	return SAMPLE_LINEAR(index, uv).rgb;
+}
+
+vec3 sampleSkyView(uint index, vec3 rd, vec3 sunDir) {
+	return sampleSkyView(index, rd, sunDir, getCameraPlanetRadiusKM());
 }
 
 vec3 sampleSkyView(uint index, vec3 rd) {

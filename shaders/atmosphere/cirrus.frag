@@ -142,7 +142,7 @@ void main() {
 
 		vec3 sunDir = normalize(push.sunDir.xyz);
 		vec3 sunRadiance = push.sunRadianceAndSkyExp.xyz;
-		vec3 skyRadiance = sampleSkyView(push.skyViewIndex, worldRay);
+		vec3 skyRadiance = sampleSkyView(push.skyViewIndex, worldRay, sunDir, r);
 
 		// If camera is above the cloud layer (r > cloudRadius), check far intersection (t2) first, then near (t1).
 		// If camera is below or inside, only t2 is forward (t1 <= 0).

@@ -2,6 +2,7 @@
 #extension GL_EXT_nonuniform_qualifier : require
 
 #include "bindless.glsl"
+#include "atmosphere/common.glsl"
 
 // Stage B of the tile-based temporal pipeline: reprojects last frame's accumulated cloud result
 // (History<CloudAccumulatedColor/Transmittance/Moments>, see ResourceKeys.hpp's comment on the
@@ -29,10 +30,6 @@ layout(push_constant) uniform CloudTemporalPushConstants {
 	uint gPositionIndex; // NEW
 	uint gAlbedoIndex;   // NEW
 } push;
-
-float luminance(vec3 c) {
-	return dot(c, vec3(0.2126, 0.7152, 0.0722));
-}
 
 vec3 RGBToYCoCg(vec3 rgb) {
 		return vec3(
@@ -278,14 +275,19 @@ vec2 uv = (vec2(pixel) + 0.5) / vec2(push.outputWidth, push.outputHeight);
 		vec3 freshViewDir = freshViewRay4.xyz / freshViewRay4.w;
 		vec3 freshWorldRay = normalize((uInvViewMatrix * vec4(freshViewDir, 0.0)).xyz);
 		vec3 freshWorldPos = uCameraPosition.xyz + freshWorldRay * reprojDepth;
+		vec3 prevWorldPos = reprojectCurvedWorldPos(freshWorldPos);
 
-		vec4 prevClip = uPreviousViewProjMatrix * vec4(freshWorldPos, 1.0);
-		vec2 prevFreshUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
+		vec4 prevClip = uPreviousViewProjMatrix * vec4(prevWorldPos, 1.0);
+		if (prevClip.w > 0.001) {
+			vec2 prevFreshUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
 
-		vec2 cameraMotion = prevFreshUV - reprojFreshUV;
-		totalMotion = cameraMotion - reprojVelocity;
-		historyUV = uv + totalMotion;
-		inBounds = all(greaterThanEqual(historyUV, vec2(0.0))) && all(lessThanEqual(historyUV, vec2(1.0)));
+			vec2 cameraMotion = prevFreshUV - reprojFreshUV;
+			totalMotion = cameraMotion - reprojVelocity;
+			historyUV = uv + totalMotion;
+			inBounds = all(greaterThanEqual(historyUV, vec2(0.0))) && all(lessThanEqual(historyUV, vec2(1.0)));
+		} else {
+			inBounds = false;
+		}
 	}
 
 	// FIX 2: Treat empty sky as VALID history so fuzzy edges can accumulate!

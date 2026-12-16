@@ -31,21 +31,15 @@ namespace brassica {
 	};
 
 	struct VolumetricFroxelGenPushConstants {
-		alignas(16) glm::vec4 cameraPos{0.0f};                     // xyz = cameraPos, w = time
 		alignas(16) glm::vec4 camForward{0.0f, 0.0f, -1.0f, 1.0f}; // xyz = camForward, w = tanHalfFov
 		alignas(16) glm::vec4 camUp{0.0f, 1.0f, 0.0f, 1.777f};     // xyz = camUp, w = aspect
 		alignas(16) glm::vec4 sunDir{0.0f, 1.0f, 0.0f, 1.0f};      // xyz = sunDir, w = sunIntensity
 		alignas(16) glm::vec4 sunColor{3.0f, 2.94f, 2.76f, 0.6f};  // rgb = sunColor, w = phase anisotropy g
-		// x = scat0|1, y = scat2|ext0, z = ext1|2, w = numTerrainLevels|skyView (low 16 bits used
-		// to be a dead 0xFFFF placeholder -- now carries terrainGridParams.x for
-		// makeTerrainOcclusionContext's early-occlusion trace, S3).
+		// x = scat0|1, y = scat2|ext0, z = ext1|2, w = numTerrainLevels|skyView
 		alignas(16) glm::uvec4 indices0{0xFFFFFFFFu};
-		// x = clipmap|minMax, y = cloudShadow|weatherBiome, z = shadowMap|gridTextureDim, w = unused
-		// (previously held a bit-cast float mieHumidityBoost; that and fogParams's
-		// density/falloff/base now live on VolumetricLightingManager/AtmosphereUBO instead).
+		// x = clipmap|minMax, y = cloudShadow|weatherBiome, z = shadowMap|gridTextureDim, w = cpuLights|gpuLights
 		alignas(16) glm::uvec4 indices1{0xFFFFFFFFu};
-		// Bindless sampled index for HiZTexture (S3's early-occlusion skip) -- a plain unpacked
-		// slot since indices0/1 are already fully packed; y/z/w reserved for now.
+		// x = hiz|transmittanceLUT, y = multiScatteringLUT|climateBiome, z = weatherEffect|terrainBiome
 		alignas(16) glm::uvec4 indices2{0xFFFFFFFFu};
 	};
 
@@ -53,8 +47,8 @@ namespace brassica {
 	// now live on the shared AtmosphereUBO (u_fogDensity etc., shaders/atmosphere/common.glsl),
 	// not here. gridTextureDim moved into indices1.z's previously-unused high 16 bits.
 	static_assert(
-		sizeof(VolumetricFroxelGenPushConstants) == 128,
-		"VolumetricFroxelGenPushConstants must be exactly 128 bytes"
+		sizeof(VolumetricFroxelGenPushConstants) == 112,
+		"VolumetricFroxelGenPushConstants must be exactly 112 bytes"
 	);
 
 	// Manages 3 froxel grid cascades for volumetric fog, scattering, and god rays.
@@ -99,7 +93,6 @@ namespace brassica {
 			cameraPos = p.cameraPosition;
 			time = p.time;
 
-			genPush.cameraPos = glm::vec4(cameraPos, time);
 			genPush.camForward = glm::vec4(p.cameraForward, std::tan(p.fov * 0.5f));
 			genPush.camUp = glm::vec4(p.cameraUp, p.aspectRatio);
 			genPush.sunDir = glm::vec4(p.sunDir, 1.0f);
@@ -124,6 +117,12 @@ namespace brassica {
 			r.Create<VolumetricCascade1Extinction>();
 			r.Create<VolumetricCascade2Scattering>();
 			r.Create<VolumetricCascade2Extinction>();
+			// r.ReadPrevious<VolumetricCascade0Scattering>();
+			// r.ReadPrevious<VolumetricCascade0Extinction>();
+			// r.ReadPrevious<VolumetricCascade1Scattering>();
+			// r.ReadPrevious<VolumetricCascade1Extinction>();
+			// r.ReadPrevious<VolumetricCascade2Scattering>();
+			// r.ReadPrevious<VolumetricCascade2Extinction>();
 			r.Read<SkyViewLUT>();
 			r.Read<CloudShadowMap>();
 			r.Read<WeatherTexture>();
@@ -156,6 +155,14 @@ namespace brassica {
 			std::uint32_t ext1 = ctx.StorageIndex<VolumetricCascade1Extinction>();
 			std::uint32_t ext2 = ctx.StorageIndex<VolumetricCascade2Extinction>();
 
+			// std::uint32_t prevScat0 = ctx.Index<graph::History<VolumetricCascade0Scattering>>();
+			// std::uint32_t prevScat1 = ctx.Index<graph::History<VolumetricCascade1Scattering>>();
+			// std::uint32_t prevScat2 = ctx.Index<graph::History<VolumetricCascade2Scattering>>();
+
+			// std::uint32_t prevExt0 = ctx.Index<graph::History<VolumetricCascade0Extinction>>();
+			// std::uint32_t prevExt1 = ctx.Index<graph::History<VolumetricCascade1Extinction>>();
+			// std::uint32_t prevExt2 = ctx.Index<graph::History<VolumetricCascade2Extinction>>();
+
 			std::uint32_t skyViewIndex          = ctx.Index<SkyViewLUT>();
 			std::uint32_t clipmapIndex          = ctx.Index<TerrainClipmapTexture>();
 			std::uint32_t minMaxIndex           = ctx.Index<TerrainMinMaxTexture>();
@@ -184,6 +191,10 @@ namespace brassica {
 			genPush.indices2.x = pack16(hizIndex, transmittanceLUTIndex);
 			genPush.indices2.y = pack16(multiScatteringIndex, climateBiomeIndex);
 			genPush.indices2.z = pack16(weatherEffectIndex, terrainBiomeTexture);
+			// genPush.indices2.w = pack16(prevScat0, prevScat1);
+
+			// genPush.indices3.x = pack16(prevScat2, prevExt0);
+			// genPush.indices3.y = pack16(prevExt1, prevExt2);
 
 			render::ResolvedPipeline genResolved = render::BindCompute(ctx, *pipelineLibrary, genShader, genPush);
 			if (genResolved.pipeline) {

@@ -11,15 +11,15 @@ namespace brassica {
 		alignas(4) float rayleighScaleHeight{8.0f};
 		alignas(16) glm::vec3 ozoneAbsorptionBase{0.650e-3f, 1.881e-3f, 0.085e-3f};
 		alignas(4) float mieScaleHeight{1.2f};
-		alignas(16) glm::vec3 hazeColor{0.6f, 0.7f, 0.8f};
+		alignas(16) glm::vec3 hazeColor{1.0f, 1.0f, 1.0f};
 		alignas(4) float mieScatteringBase{3.996e-3f};
 		alignas(4) float mieExtinctionBase{4.440e-3f};
-		alignas(4) float rayleighScale{1.1f};
-		alignas(4) float mieScale{0.35f};
+		alignas(4) float rayleighScale{1.8f};
+		alignas(4) float mieScale{0.75f};
 		alignas(4) float mieAnisotropy{0.8f};
 		alignas(4) float atmosphereHeight{100.0f};
-		alignas(4) float hazeDensity{0.015f};
-		alignas(4) float hazeHeight{20.0f};
+		alignas(4) float hazeDensity{0.001f};
+		alignas(4) float hazeHeight{2.0f};
 		alignas(4) float waterLevel{0.0f};
 		// Metres. The air<->water optical transition width (atmosphere/common.glsl's
 		// getAtmosphereProperties): replaces a hardcoded `depth * 10.0` that saturated at 100m,
@@ -100,7 +100,7 @@ namespace brassica {
 		// Time-animated shimmer on sky_view_lut.comp's rayleigh/mie scattering coefficients --
 		// previously had no GLSL consumer in Brassica at all.
 		alignas(4) float colorVarianceScale{1.0f};
-		alignas(4) float colorVarianceStrength{0.5f};
+		alignas(4) float colorVarianceStrength{0.0f};
 
 		// Volumetric fog settings (VolumetricLightingManager) -- same rationale, previously in
 		// VolumetricFroxelGenPushConstants (fogParams.xyz plus mieHumidityBoost bit-cast through

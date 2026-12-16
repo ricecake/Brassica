@@ -23,12 +23,12 @@ namespace brassica {
 	// AtmosphereManager::DrawUI() draws these by hand instead, with the same x1000/0.001
 	// display-scale convention boidish's EnvironmentWidget.cpp uses for ozone specifically.
 	struct AtmosphereManagerState {
-		float     hazeDensity{0.015f};
-		float     hazeHeight{20.0f};
-		glm::vec3 hazeColor{0.6f, 0.7f, 0.8f};
+		float     hazeDensity{0.001f};
+		float     hazeHeight{2.0f};
+		glm::vec3 hazeColor{1.0f, 1.0f, 1.0f};
 
-		float rayleighScale{1.1f};
-		float mieScale{0.35f};
+		float rayleighScale{1.8f};
+		float mieScale{0.75f};
 		float mieAnisotropy{0.8f};
 		float multiScatScale{1.0f};
 		float atmosphereHeight{100.0f};
@@ -41,7 +41,7 @@ namespace brassica {
 		// (sky_view_lut.comp) -- despite boidish grouping this under its cloud-lighting UI
 		// panel, it modulates sky/atmosphere scattering, not cloud density, so it lives here.
 		float colorVarianceScale{1.0f};
-		float colorVarianceStrength{0.5f};
+		float colorVarianceStrength{0.0f};
 
 		glm::vec3 rayleighScattering{5.802e-3f, 13.558e-3f, 33.100e-3f};
 		float     mieScattering{3.996e-3f};
