@@ -10,9 +10,9 @@ layout(push_constant) uniform ShadingRatePushConstants {
 	uint  prevShadingRateIndex; // bindless STORAGE index, History<ShadingRateMap>
 	uint  outShadingRateIndex;  // bindless STORAGE index, ShadingRateMap (this frame)
 	uint  hdrColorIndex;        // bindless SAMPLED index, HdrColor (this frame, fully composited)
-	uint  gbufferDepthIndex;
+	uint  gbufferDepthIndex;    // bindless SAMPLED index, reverse-Z depth (1.0 = near, 0.0 = far)
 	uint  frameCounter;
-	uvec2 screenSize; // pixels, not tiles
+	uvec2 screenSize;           // pixels, not tiles
 } push;
 
 const uint RATE_1X1 = 0u;  // (0 << 2) | 0
@@ -24,30 +24,39 @@ const uint TILE_H = [[SHADING_RATE_TILE_HEIGHT]];
 const uint HALO_W = TILE_W + 2u;
 const uint HALO_H = TILE_H + 2u;
 
-// Perceptual (Y, Cb, Cr) for the tile plus a 1-pixel border on all four sides,
-// eliminating 2x2 quad blind spots and cross-tile boundary seams.
+// Perceptual (Y, Cb, Cr) and linearized view-space depth (< 0.0 indicates sky/far plane)
+// for the tile plus a 1-pixel border on all four sides.
 shared vec3  sharedPerceptual[HALO_W * HALO_H];
+shared float sharedLinearDepth[HALO_W * HALO_H];
 shared float sharedMaxContrast[TILE_W * TILE_H];
+shared float sharedMaxDepthEdge[TILE_W * TILE_H];
+shared float sharedMinDepth[TILE_W * TILE_H];
 shared vec3  sharedMinPerceptual[TILE_W * TILE_H];
 shared vec3  sharedMaxPerceptual[TILE_W * TILE_H];
 
-// Maps linear HDR RGB into a perceptual YCbCr space without pre-compressing highlights,
-// preserving Weber scale-invariance across bright HDR specular and sky values.
 vec3 ToPerceptualYCbCr(vec3 hdr) {
 	hdr = max(hdr, vec3(0.0));
 	float Y = dot(hdr, vec3(0.2126, 0.7152, 0.0722));
 	return vec3(Y, hdr.b - Y, hdr.r - Y);
 }
 
-// Weber-Fechner contrast between two perceptual samples, combining luminance contrast
-// with chrominance contrast to catch isoluminant color edges.
 float PairContrast(vec3 a, vec3 b) {
-	// Dark-adaptation floor (~0.03 linear) prevents near-black quantization noise from
-	// firing while preserving sensitivity to subtle shadow and midtone steps.
 	float denom = min(a.x, b.x) + 0.03;
 	float dY = abs(a.x - b.x) / denom;
 	float dC = length(a.yz - b.yz) / denom;
 	return max(dY, 0.75 * dC);
+}
+
+// Reconstructs positive view-space depth from reverse-Z NDC depth (1.0 at zNear, 0.0 at zFar).
+// Returns -1.0 for sky / cleared background pixels (rawDepth == 0.0).
+float LinearizeReverseZ(float rawDepth) {
+	if (rawDepth <= 1e-7) {
+		return -1.0;
+	}
+	if (uFarPlane <= 0.0) {
+		return uNearPlane / rawDepth;
+	}
+	return (uNearPlane * uFarPlane) / (uNearPlane + rawDepth * (uFarPlane - uNearPlane));
 }
 
 void main() {
@@ -55,20 +64,23 @@ void main() {
 	ivec2 tileOrigin = tileCoord * ivec2(TILE_W, TILE_H);
 	uint  localIndex = gl_LocalInvocationIndex;
 	uint  totalInvocations = TILE_W * TILE_H;
+	bool  hasDepth = (push.gbufferDepthIndex > 0u) && (uNearPlane > 0.0);
 
-	// Populate the (TILE_W + 2) x (TILE_H + 2) perceptual tile + 1px apron uniformly.
+	// Populate the (TILE_W + 2) x (TILE_H + 2) perceptual color and linear depth halo.
 	const uint haloCount = HALO_W * HALO_H;
 	for (uint i = localIndex; i < haloCount; i += totalInvocations) {
 		ivec2 haloOffset = ivec2(i % HALO_W, i / HALO_W) - ivec2(1);
 		ivec2 samplePixel = clamp(tileOrigin + haloOffset, ivec2(0), ivec2(push.screenSize) - 1);
 		vec2  uv = (vec2(samplePixel) + 0.5) / vec2(push.screenSize);
-		vec3  hdr = SAMPLE_NEAREST(push.hdrColorIndex, uv).rgb;
+
+		vec3 hdr = SAMPLE_NEAREST(push.hdrColorIndex, uv).rgb;
 		sharedPerceptual[i] = ToPerceptualYCbCr(hdr);
+
+		float rawDepth = hasDepth ? SAMPLE_NEAREST(push.gbufferDepthIndex, uv).r : 0.0;
+		sharedLinearDepth[i] = hasDepth ? LinearizeReverseZ(rawDepth) : -1.0;
 	}
 	barrier();
 
-	// Evaluate isotropic contrast across all 8 neighbors (every pixel boundary, including
-	// quad seams and tile-to-tile edges).
 	uint centerIdx = (gl_LocalInvocationID.y + 1u) * HALO_W + (gl_LocalInvocationID.x + 1u);
 	vec3 center = sharedPerceptual[centerIdx];
 
@@ -86,7 +98,35 @@ void main() {
 		    PairContrast(center, sharedPerceptual[centerIdx + HALO_W + 1u]))
 	) * 0.70710678;
 
+	// Discrete relative depth Laplacian: cancels smooth planar slopes while firing on
+	// silhouettes, thin geometry, and sky-to-surface boundaries.
+	float depthEdge = 0.0;
+	float minDepth = 1e30;
+	if (hasDepth) {
+		float zC = sharedLinearDepth[centerIdx];
+		float zL = sharedLinearDepth[centerIdx - 1u];
+		float zR = sharedLinearDepth[centerIdx + 1u];
+		float zU = sharedLinearDepth[centerIdx - HALO_W];
+		float zD = sharedLinearDepth[centerIdx + HALO_W];
+
+		if (zC < 0.0) {
+			bool touchesGeometry = (zL > 0.0) || (zR > 0.0) || (zU > 0.0) || (zD > 0.0);
+			depthEdge = touchesGeometry ? 1e6 : 0.0;
+		} else {
+			minDepth = zC;
+			if (zL < 0.0 || zR < 0.0 || zU < 0.0 || zD < 0.0) {
+				depthEdge = 1e6;
+			} else {
+				float lapX = abs(zL + zR - 2.0 * zC) / zC;
+				float lapY = abs(zU + zD - 2.0 * zC) / zC;
+				depthEdge = max(lapX, lapY);
+			}
+		}
+	}
+
 	sharedMaxContrast[localIndex] = max(cardinal, diagonal);
+	sharedMaxDepthEdge[localIndex] = depthEdge;
+	sharedMinDepth[localIndex] = minDepth;
 	sharedMinPerceptual[localIndex] = center;
 	sharedMaxPerceptual[localIndex] = center;
 	barrier();
@@ -94,6 +134,8 @@ void main() {
 	for (uint stride = totalInvocations / 2u; stride > 0u; stride >>= 1u) {
 		if (localIndex < stride) {
 			sharedMaxContrast[localIndex] = max(sharedMaxContrast[localIndex], sharedMaxContrast[localIndex + stride]);
+			sharedMaxDepthEdge[localIndex] = max(sharedMaxDepthEdge[localIndex], sharedMaxDepthEdge[localIndex + stride]);
+			sharedMinDepth[localIndex] = min(sharedMinDepth[localIndex], sharedMinDepth[localIndex + stride]);
 			sharedMinPerceptual[localIndex] = min(sharedMinPerceptual[localIndex], sharedMinPerceptual[localIndex + stride]);
 			sharedMaxPerceptual[localIndex] = max(sharedMaxPerceptual[localIndex], sharedMaxPerceptual[localIndex + stride]);
 		}
@@ -112,15 +154,10 @@ void main() {
 	uint  prevRate = imageLoad(uImagesR8UI[nonuniformEXT(push.prevShadingRateIndex)], tileCoord).r;
 	float neighborContrast = sharedMaxContrast[0];
 	float tileSpanContrast = PairContrast(sharedMinPerceptual[0], sharedMaxPerceptual[0]);
-
-	// Combine 1-pixel edge contrast with attenuated tile-wide min/max span so smooth
-	// gradients that cause Mach banding at 4x4 are caught even when per-pixel steps are small.
 	float effectiveContrast = max(neighborContrast, tileSpanContrast * 0.40);
+	float maxDepthEdge = sharedMaxDepthEdge[0];
+	float tileMinDepth = sharedMinDepth[0];
 
-	// 12-frame staggered probe cycle with a 2-frame 1x1 hold:
-	// - probeAge == 0: requests 1x1 while HdrColor is still coarse
-	// - probeAge == 1: holds 1x1 across the first high-res frame so temporal history settles
-	// - probeAge == 2: evaluates the second consecutive 1x1 frame without forcing 1x1
 	const uint PROBE_PERIOD = 12u;
 	uint ditherIndex = uint(floor(getBayer8x8Dither(tileCoord) * 64.0)) & 63u;
 	uint phase = ditherIndex % PROBE_PERIOD;
@@ -129,30 +166,21 @@ void main() {
 
 	const float DETAIL_THRESHOLD = 0.045;
 	const float ULTRA_FLAT_THRESHOLD = 0.015;
+	const float DEPTH_SILHOUETTE_THRESHOLD = 0.05; // ~5% second-derivative depth jump
+	const float NEAR_1X1_DIST = 25.0;              // keep foreground sharp at 1x1
+	const float MID_2X2_DIST = 150.0;              // cap mid-range at 2x2 for TAA reconstruction
 
-	float rawDepth = -1.0;
-	bool foundDepth = false;
-	if (push.gbufferDepthIndex > 0u) {
-		vec2  uv = (vec2(tileCoord) + 0.5) / vec2(push.screenSize);
-
-		rawDepth = SAMPLE_NEAREST(push.gbufferDepthIndex, uv).r;
-		foundDepth = true;
-	}
+	bool force1x1 = (tileMinDepth < NEAR_1X1_DIST) || (maxDepthEdge > DEPTH_SILHOUETTE_THRESHOLD);
+	bool disallow4x4 = (tileMinDepth < MID_2X2_DIST);
 
 	uint newRate;
-
-	if (foundDepth && rawDepth > 0.9) {
+	if (force1x1 || effectiveContrast > DETAIL_THRESHOLD || isMeasurementTile) {
 		newRate = RATE_1X1;
-	} else if (effectiveContrast > DETAIL_THRESHOLD || isMeasurementTile) {
-		newRate = RATE_1X1;
-	} else if (effectiveContrast > ULTRA_FLAT_THRESHOLD) {
-		// Moderate contrast band: hold 2x2, step down from 1x1, or wake up from 4x4.
+	} else if (effectiveContrast > ULTRA_FLAT_THRESHOLD || disallow4x4) {
 		newRate = RATE_2X2;
 	} else if (prevRate == RATE_1X1) {
 		newRate = RATE_2X2;
 	} else if (prevRate == RATE_2X2) {
-		// Dwell at 2x2 for at least one extra frame and require ultra-low contrast before
-		// committing to 4x4.
 		bool canStepTo4x4 = ((phase & 1u) == (push.frameCounter & 1u));
 		newRate = canStepTo4x4 ? RATE_4X4 : RATE_2X2;
 	} else {
