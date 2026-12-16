@@ -12,7 +12,7 @@
 vec2 sampleToroidalUV(vec2 worldXZ, uint level, uint textureDim) {
     float baseTexelSize = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
     float texelSize = baseTexelSize * getLODScale(float(level));
-    float dim = float((textureDim > 0u) ? textureDim : 1088u);
+    float dim = float((textureDim > 0u) ? textureDim : TerrainTextureDim);
 
     // Remove floor() to preserve continuous sub-texel precision
     vec2 worldGrid = worldXZ / texelSize;
@@ -125,7 +125,7 @@ vec2 sampleTerrainMinMaxMip(
 ) {
 	float baseTexelSize = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
 	float ts = baseTexelSize * getLODScale(float(level));
-	float dim = float((textureDim > 0u) ? textureDim : 1088u);
+	float dim = float((textureDim > 0u) ? textureDim : TerrainTextureDim);
 
 	vec2 worldGrid = floor(worldXZ / ts);
 	vec2 texelCoord = mod(worldGrid + dim * 0.5, dim);
@@ -175,7 +175,7 @@ vec2 sampleTerrainMinMaxMip(
 // level 0's.
 float terrainLevelHalfExtent(uint level, uint textureDim) {
 	const float kClipmapCoverageSafety = 0.9; // leaves slack for snapping/update lag
-	float dim = float((textureDim > 0u) ? textureDim : 1088u);
+	float dim = float((textureDim > 0u) ? textureDim : TerrainTextureDim);
 	return 0.5 * dim * texelSize(level) * kClipmapCoverageSafety;
 }
 

@@ -1329,6 +1329,10 @@ namespace brassica {
 			// rather than waiting for InitGlobalDescriptors' own RegisterDefaultConstants() call.
 			Shader::RegisterConstant("SHADING_RATE_TILE_WIDTH", s_shadingRateTileWidth);
 			Shader::RegisterConstant("SHADING_RATE_TILE_HEIGHT", s_shadingRateTileHeight);
+
+			Shader::RegisterConstant("TERRAIN_TEXTURE_DIMENSION", constants::Class::Terrain::MapDim );
+			Shader::RegisterConstant("TERRAIN_LOD_LEVELS", constants::Class::Terrain::DefaultMaxLODs );
+
 		}
 
 		// 3. Logical Device

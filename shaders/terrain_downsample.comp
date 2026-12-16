@@ -10,6 +10,7 @@
 #define A_GLSL 1
 
 #include "bindless.glsl"
+#include "helpers/constants.glsl"
 #include "terrain_dirty.glsl"
 #include "ffx-spd/ffx_a.h"
 
@@ -60,7 +61,7 @@ vec2 fetchMip0MinMax(ivec2 pix, uint slice) {
 }
 
 vec4 SpdLoadSourceImage(ivec2 pix, uint slice) {
-	uint dim = (cb.textureDim > 0u) ? cb.textureDim : 1088u;
+	uint dim = (cb.textureDim > 0u) ? cb.textureDim : TerrainTextureDim;
 	ivec2 pixNext = ivec2((uvec2(pix) + 1u) % dim);
 
 	vec2 a = fetchMip0MinMax(ivec2(pix.x, pix.y), slice);
@@ -161,7 +162,7 @@ bool tileAxisDirty(uint tileOrigin, uint start, uint count, uint dim) {
 }
 
 void main() {
-	uint dim = (cb.textureDim > 0u) ? cb.textureDim : 1088u;
+	uint dim = (cb.textureDim > 0u) ? cb.textureDim : TerrainTextureDim;
 	uint tilesPerAxis = max(1u, (dim + 63u) / 64u);
 	uint slice = gl_WorkGroupID.z;
 

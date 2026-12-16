@@ -2,6 +2,7 @@
 #define BRASSICA_TERRAIN_DIRTY_GLSL
 
 #include "bindless.glsl"
+#include "helpers/constants.glsl"
 
 // Deliberately split out of terrain.glsl: this header is the camera/texel-size math that
 // terrain_gen.comp (writes mip 0's dirty strips) and terrain_downsample.comp (rebuilds mips
@@ -43,7 +44,7 @@ struct TerrainClipmapUpdate {
 
 TerrainClipmapUpdate terrainClipmapUpdateFor(uint level, uint textureDim, bool forceRegeneration) {
     float ts = texelSize(level);
-    float dim = float((textureDim > 0u) ? textureDim : 1088u);
+    float dim = float((textureDim > 0u) ? textureDim : TerrainTextureDim);
     int   dimInt = int(dim);
 
     // Snap camera to the block grid FIRST, so clipmap only shifts with the mesh
@@ -74,7 +75,7 @@ bool terrainClipmapTexelDirty(TerrainClipmapUpdate u, int colIdx, int rowIdx, ui
 	if (u.isFull) {
 		return true;
 	}
-	int dimInt = int((textureDim > 0u) ? textureDim : 1088u);
+	int dimInt = int((textureDim > 0u) ? textureDim : TerrainTextureDim);
 	int deltaX = u.delta.x;
 	int deltaZ = u.delta.y;
 	bool dirtyX = (deltaX > 0 && colIdx >= dimInt - deltaX) || (deltaX < 0 && colIdx < -deltaX);

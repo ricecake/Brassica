@@ -18,3 +18,5 @@ const mat3 GOLD = mat3(
 	+0.399753815
 );
 
+const uint TerrainTextureDim = [[TERRAIN_TEXTURE_DIMENSION]];
+const uint TerrainLodLevels = [[TERRAIN_LOD_LEVELS]];

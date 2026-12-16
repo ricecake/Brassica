@@ -23,10 +23,10 @@ layout(push_constant) uniform VolumetricFroxelGenPushConstants {
 	uvec4 indices2;    // x = hizIndex|transmittanceLUTIndex, y = multiScatteringLUTIndex|climateBiome, z = weatherEffect|terrainBiome]
 } push;
 
-const int   NUM_FOG_PAIRS = 3;
-const float kInvKmToM     = 0.001;
-const float kInvFourPi    = 1.0 / (4.0 * PI);
-const float kInvPi        = 1.0 / PI;
+const int   NUM_FOG_PAIRS      = 3;
+const float kInvKmToM          = 0.001;
+const float kInvFourPi         = 1.0 / (4.0 * PI);
+const float kInvPi             = 1.0 / PI;
 
 // Orthogonal wave pairs rotated by golden-angle azimuth increments (137.5 deg)
 // so no two normals align mod 180 deg and each basis element forms 3D puffs rather than lines.
@@ -93,7 +93,7 @@ struct MediumSample {
 	vec3  extinction;
 	vec3  emissiveColor;
 	float effectiveG;
-	float waterSunAttenuation;
+	vec3  waterSunAttenuation;
 	float waterBlend;
 };
 
@@ -315,48 +315,35 @@ vec3 froxelCornerRayDir(uint cornerX, uint cornerY, vec3 camRight, vec3 camUp, f
 	return normalize(ndcX * aspect * tanHalfFov * camRight + ndcY * tanHalfFov * camUp + camForward);
 }
 
-ivec3 reprojectFroxelTexCoord(
-	vec3  rawWorldPos,
-	ivec3 texDims,
-	float maxDist,
-	float alpha,
-	float tanHalfFov,
-	float aspect
+bool reprojectFroxelHistory(
+	vec3      rawWorldPos,
+	ivec3     texDims,
+	float     maxDist,
+	float     alpha,
+	float     tanHalfFov,
+	float     aspect,
+	out ivec3 outPrevVox,
+	out vec3  outPrevUV
 ) {
 	vec3 prevWorldPos = reprojectCurvedWorldPos(rawWorldPos);
-	vec4 prevClip = uPreviousViewProjMatrix * vec4(prevWorldPos, 1.0);
-	if (prevClip.w <= 0.001) return ivec3(-1.0);
+	vec4 prevClip     = uPreviousViewProjMatrix * vec4(prevWorldPos, 1.0);
+	if (prevClip.w <= 0.001) return false;
 
 	vec3 prevNDC = prevClip.xyz / prevClip.w;
 	if (any(lessThan(prevNDC.xy, vec2(-1.0))) || any(greaterThan(prevNDC.xy, vec2(1.0)))) {
-		return ivec3(-1.0);
+		return false;
 	}
 
 	float prevRayLen = prevClip.w * length(vec3(prevNDC.x * aspect * tanHalfFov, prevNDC.y * tanHalfFov, 1.0));
 	float prevZNorm  = froxelDistToNorm(prevRayLen, maxDist, alpha);
 	if (prevZNorm < 0.0 || prevZNorm > 1.0) {
-		return ivec3(-1.0);
+		return false;
 	}
 
-	// vec2 prevUV   = vec2(prevNDC.x * 0.5 + 0.5, 0.5 - prevNDC.y * 0.5);
 	vec2 prevUV = prevNDC.xy * 0.5 + 0.5;
-	ivec3 texCoord = ivec3(vec3(prevUV, prevZNorm) * vec3(texDims));
-	return clamp(texCoord, ivec3(0), texDims - ivec3(1));
-}
-
-vec3 reprojectFroxelUVW(vec3 rawWorldPos, float maxDist, float alpha, float tanHalfFov, float aspect) {
-	vec3 prevWorldPos = reprojectCurvedWorldPos(rawWorldPos);
-	vec4 prevClip = uPreviousViewProjMatrix * vec4(prevWorldPos, 1.0);
-	if (prevClip.w <= 0.001) return vec3(-1.0);
-
-	vec3 prevNDC = prevClip.xyz / prevClip.w;
-	vec2 prevUV = prevNDC.xy * 0.5 + 0.5;
-	// Exact Euclidean distance from previous camera position without needing uPreviousCameraPosition
-	float prevRayLen = prevClip.w * length(vec3(prevNDC.x * aspect * tanHalfFov, prevNDC.y * tanHalfFov, 1.0));
-	float prevZNorm  = froxelDistToNorm(prevRayLen, maxDist, alpha);
-	float prevZTex   = (prevZNorm * 63.0 + 0.5) / 64.0;
-
-	return vec3(prevUV, prevZTex);
+	outPrevUV   = vec3(prevUV, prevZNorm);
+	outPrevVox  = clamp(ivec3(outPrevUV * vec3(texDims)), ivec3(0), texDims - ivec3(1));
+	return true;
 }
 
 float computeColumnOpaqueDistance(
@@ -367,12 +354,10 @@ float computeColumnOpaqueDistance(
 	float aspect,
 	vec3  camForward,
 	uint  minMaxIndex,
-	uint  gridTextureDim,
-	uint  numTerrainLevels,
 	float maxRange
 ) {
 	TerrainOcclusionContext terrainOccCtx =
-		makeTerrainOcclusionContext(minMaxIndex, gridTextureDim, numTerrainLevels, 0.0);
+		makeTerrainOcclusionContext(minMaxIndex, TerrainTextureDim, TerrainLodLevels, 0.0);
 
 	vec3 corner00 = froxelCornerRayDir(xy.x,      xy.y,      camRight, camUp, tanHalfFov, aspect, camForward);
 	vec3 corner10 = froxelCornerRayDir(xy.x + 1u, xy.y,      camRight, camUp, tanHalfFov, aspect, camForward);
@@ -417,24 +402,26 @@ float evalMultiScatterMiePhase(float cosTheta, float g, float msOrderWeight) {
 	return p0 * w.x + p1 * w.y + p2 * w.z;
 }
 
-MediumSample evaluateMediumAtVoxel(
+MediumSample evaluateMediumAtPoint(
 	vec3               worldPos,
+	float              sampleFlatY,
 	float              localWaterLevel,
-	float              rawWorldY,
+	bool               isUnderwater,
 	WeatherFogState    fog,
-	float              distNear,
-	float              effectiveVoxelSizeZ,
+	float              segStartDist,
+	float              segLen,
 	FogWaveProjections proj,
 	float              sunAnisotropyG
 ) {
 	MediumSample m;
-	bool  cameraUnderwater = uCameraPosition.y < localWaterLevel;
-	float waterLevelKM     = localWaterLevel * kInvKmToM;
-	float rawHeightKM      = rawWorldY * kInvKmToM;
-	float queryHeightKM    = cameraUnderwater ? rawHeightKM : max(rawHeightKM, waterLevelKM + 1e-4);
 
-	Sampling atm      = getAtmosphereProperties(queryHeightKM);
-	float waterFactor = cameraUnderwater ? atm.waterBlend : 0.0;
+	float waterLevelKM  = localWaterLevel * kInvKmToM;
+	float queryHeightKM = isUnderwater
+		? min(sampleFlatY * kInvKmToM, waterLevelKM - 1e-5)
+		: max(sampleFlatY * kInvKmToM, waterLevelKM + 1e-4);
+
+	Sampling atm      = getAtmosphereProperties(queryHeightKM, waterLevelKM);
+	float waterFactor = isUnderwater ? atm.waterBlend : 0.0;
 	float airWeight   = 1.0 - waterFactor;
 
 	float humidityBoostDelta = fog.moisture * u_mieHumidityBoost * airWeight;
@@ -443,15 +430,14 @@ MediumSample evaluateMediumAtVoxel(
 	vec3  extraMieScatM      = neutralHazeTint * (kMieScattering * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
 	vec3  extraMieExtM       = neutralHazeTint * (kMieExtinction * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
 
-	float cellularDensity       = fog.density * evalFogSliceWave(distNear, effectiveVoxelSizeZ, proj, uTime);
+	float cellularDensity       = fog.density * evalFogSliceWave(segStartDist, segLen, proj, uTime);
 	vec3  baseScatteringCoeff   = vec3(0.90, 0.95, 1.0);
 	vec3  rainScatteringCoeff   = vec3(0.96, 0.98, 1.0);
 	vec3  snowScatteringCoeff   = vec3(1.0, 1.0, 1.0);
 	vec3  precipScatteringCoeff = mix(rainScatteringCoeff, snowScatteringCoeff, fog.snowFraction);
 	vec3  fogScatCoeff          = cellularDensity * mix(baseScatteringCoeff, precipScatteringCoeff, fog.precipFactor) * airWeight;
 
-	// Wildfire smoke and arid dust aerosol (subtle low-altitude warm haze, not opaque brown mud)
-	float aerosolFalloff = exp(-max(0.0, rawWorldY - u_fogBaseHeight) * (u_fogHeightFalloff * 1.35));
+	float aerosolFalloff = exp(-max(0.0, sampleFlatY - u_fogBaseHeight) * (u_fogHeightFalloff * 1.35));
 	float aerosolExt     = fog.aerosol * 0.00015 * aerosolFalloff * airWeight;
 	vec3  aerosolScat    = aerosolExt * vec3(0.88, 0.85, 0.80);
 
@@ -460,23 +446,23 @@ MediumSample evaluateMediumAtVoxel(
 	m.extinction    = atm.extinction * kInvKmToM + extraMieExtM + fogScatCoeff + vec3(aerosolExt);
 	m.emissiveColor = vec3(0.001 * cellularDensity) * airWeight;
 	if (fog.climate.fireIntensity > 0.01) {
-		float firePlumeHeight = exp(-max(0.0, rawWorldY) * 0.035);
+		float firePlumeHeight = exp(-max(0.0, sampleFlatY) * 0.035);
 		m.emissiveColor += vec3(1.0, 0.32, 0.06) * (fog.climate.fireIntensity * 0.035 * firePlumeHeight) * airWeight;
 	}
 	m.waterBlend = waterFactor;
 
 	if (waterFactor > 0.0) {
 		float waveMod = (1.0 + 0.25 * sin(cellularDensity * uTime * 0.1 + length(worldPos))) *
-		                evalFogSliceWave(distNear, effectiveVoxelSizeZ, proj, uTime);
+		                evalFogSliceWave(segStartDist, segLen, proj, uTime);
 		float modBlend   = mix(1.0, waveMod, waterFactor);
 		m.scatMieAndFog *= modBlend;
 		m.extinction    *= modBlend;
 
-		float waterSubmersionDepth = max(0.0, localWaterLevel - rawWorldY);
+		float waterSubmersionDepth = max(0.0, localWaterLevel - sampleFlatY);
 		float pathThroughWater     = waterSubmersionDepth / max(0.08, push.sunDir.y);
-		m.waterSunAttenuation      = exp(-(kWaterExtinction.g * kInvKmToM * u_waterScale) * pathThroughWater);
+		m.waterSunAttenuation      = exp(-(kWaterExtinction * kInvKmToM * u_waterScale) * pathThroughWater);
 	} else {
-		m.waterSunAttenuation = 1.0;
+		m.waterSunAttenuation = vec3(1.0);
 	}
 
 	float rainG   = mix(sunAnisotropyG, 0.88, fog.rainFactor);
@@ -539,7 +525,7 @@ vec3 evaluateAtmosphereMultiScatteringFactor(
 
 // Component-wise diffuse sky-dome + cloud-deck multiple-scattering irradiance (normalized by 1 / 4pi)
 vec3 evaluateSkyAndCloudAmbient(
-	FroxelIndices   idx,
+	vec3            baseSkyDome,
 	vec3            worldPos,
 	vec3            sunDir,
 	vec3            sunRadiance,
@@ -549,12 +535,7 @@ vec3 evaluateSkyAndCloudAmbient(
 	ClimateState    upSunClimate,
 	out vec3        outRawSkyDome
 ) {
-	vec3 skyDome = vec3(0.20, 0.35, 0.55) * max(0.05, sunDir.y) + vec3(0.01, 0.015, 0.025);
-	if (isValidBindlessIndex(idx.skyView)) {
-		vec3 zenithSky  = sampleSkyView(idx.skyView, vec3(0.0, 1.0, 0.0));
-		vec3 horizonSky = sampleSkyView(idx.skyView, normalize(vec3(sunDir.x, 0.1, sunDir.z)));
-		skyDome = mix(zenithSky, horizonSky, 0.35);
-	}
+	vec3 skyDome  = baseSkyDome;
 	outRawSkyDome = skyDome;
 
 	float belowCloudDeck = 1.0 - smoothstep(CLOUD_LAYER_BOTTOM, CLOUD_LAYER_TOP, worldPos.y);
@@ -580,7 +561,7 @@ vec3 evaluateSkyAndCloudAmbient(
 }
 
 vec3 evaluateGroundBounce(
-	vec3            worldPos,
+	float           heightAboveBedM,
 	vec3            viewRayDir,
 	vec3            sunDir,
 	vec3            sunRadiance,
@@ -589,13 +570,12 @@ vec3 evaluateGroundBounce(
 	WeatherFogState fog,
 	MediumSample    medium
 ) {
-	float heightM          = max(0.0, worldPos.y);
-	float groundSnowFactor = clamp(fog.climate.snowCover + fog.snowFactor * 0.35, 0.0, 1.0);
+	float groundSnowFactor = clamp(fog.climate.snowCover + fog.snowFactor * 0.35, 0.0, 1.0) * (1.0 - medium.waterBlend);
 
 	vec3  terrainAlbedo     = evaluateTerrainBounceAlbedo(groundSnowFactor);
-	vec3  groundAttenuation = exp(-medium.extinction * heightM);
+	vec3  groundAttenuation = exp(-medium.extinction * heightAboveBedM);
 	vec3  upwellingEnergy   = sunRadiance * atmTransmittance * max(0.0, sunDir.y) * shadowTerm *
-	                          terrainAlbedo * groundAttenuation * kInvPi;
+	                          medium.waterSunAttenuation * terrainAlbedo * groundAttenuation * kInvPi;
 
 	float upwellingCosTheta = dot(viewRayDir, vec3(0.0, -1.0, 0.0));
 	float upwellingPhase    = dualHenyeyGreenstein(upwellingCosTheta, medium.effectiveG * 0.3);
@@ -655,6 +635,84 @@ vec3 evaluateClusterLocalLights(FroxelIndices idx, vec3 worldPos, vec3 viewRayDi
 	return total;
 }
 
+float integrateFroxelSegment(
+	vec3               segWorldPos,
+	float              segFlatY,
+	float              localWaterLevel,
+	bool               isUnderwater,
+	float              segStartDist,
+	float              segLen,
+	float              opaqueDist,
+	vec3               viewRayDir,
+	vec3               sDir,
+	vec3               sunRadiance,
+	float              cosTheta,
+	float              baseDirectSunScatteringBoost,
+	float              sunAnisotropyG,
+	FroxelIndices      idx,
+	WeatherFogState    fog,
+	FogWaveProjections proj,
+	vec4               cloudShadowData,
+	float              cloudTransmittance,
+	ClimateState       upSunClimate,
+	float              shadowTerm,
+	vec3               atmTransmittance,
+	float              r_km,
+	float              mu,
+	vec3               rawSkyDome,
+	vec3               skyIrradiance,
+	inout vec3         accumulatedScattering,
+	inout vec3         accumulatedTransmittance
+) {
+	if (segLen <= 1e-5) return 0.0;
+
+	MediumSample medium = evaluateMediumAtPoint(
+		segWorldPos, segFlatY, localWaterLevel, isUnderwater, fog, segStartDist, segLen, proj, sunAnisotropyG
+	);
+
+	float msOrderWeight = clamp(
+		0.10 + 0.30 * fog.moisture + 0.25 * fog.rainFactor + 0.35 * fog.snowFactor +
+		0.15 * (1.0 - dot(accumulatedTransmittance, vec3(0.3333))),
+		0.08, 0.80
+	);
+	float finalMiePhase = evalMultiScatterMiePhase(cosTheta, medium.effectiveG, msOrderWeight);
+
+	float sunBoost      = mix(baseDirectSunScatteringBoost, 1.15, medium.waterBlend);
+	vec3  sunIrradiance = atmTransmittance * sunRadiance * shadowTerm * sunBoost * medium.waterSunAttenuation;
+	vec3  directSun     = (medium.scatRayleigh * rayleighPhase(cosTheta) +
+	                       medium.scatMieAndFog * finalMiePhase) * sunIrradiance;
+
+	float multiScatAirWeight = 1.0 - medium.waterBlend;
+	vec3  atmMultiScat       = vec3(0.0);
+	if (multiScatAirWeight > 0.001) {
+		vec3 psiMS   = evaluateAtmosphereMultiScatteringFactor(idx, r_km, mu, rawSkyDome, sunRadiance);
+		atmMultiScat = psiMS * (medium.scatRayleigh + medium.scatMieAndFog) * sunRadiance * multiScatAirWeight;
+	}
+
+	float heightAboveBedM = isUnderwater
+		? max(0.0, (opaqueDist - (segStartDist + 0.5 * segLen)) * max(0.15, abs(viewRayDir.y)))
+		: max(0.0, segFlatY - localWaterLevel);
+
+	vec3 domeAmbientScat = (medium.scatRayleigh + medium.scatMieAndFog) * skyIrradiance * medium.waterSunAttenuation;
+	vec3 groundBounce    = evaluateGroundBounce(
+		heightAboveBedM, viewRayDir, sDir, sunRadiance, atmTransmittance, shadowTerm, fog, medium
+	);
+
+	vec3  localLights    = evaluateClusterLocalLights(idx, segWorldPos, viewRayDir, medium.effectiveG);
+	float dayLightScale  = clamp(dot(rawSkyDome, vec3(0.2126, 0.7152, 0.0722)), 0.002, 1.0);
+	vec3  cellScattering = directSun + atmMultiScat + domeAmbientScat + groundBounce +
+	                       localLights + medium.emissiveColor * dayLightScale;
+
+	vec3 sliceTransmittance   = exp(-medium.extinction * segLen);
+	vec3 integratedScattering = cellScattering * (vec3(1.0) - sliceTransmittance) / max(vec3(1e-7), medium.extinction);
+
+	accumulatedScattering    += integratedScattering * accumulatedTransmittance;
+	accumulatedTransmittance *= sliceTransmittance;
+
+	return dot(medium.emissiveColor, vec3(0.3333));
+}
+
+
 void main() {
 	uvec2 xy = gl_GlobalInvocationID.xy;
 	if (xy.x >= 128u || xy.y >= 96u) return;
@@ -685,8 +743,22 @@ void main() {
 
 	float opaqueDist = computeColumnOpaqueDistance(
 		xy, camRight, push.camUp.xyz, tanHalfFov, aspect, push.camForward.xyz,
-		idx.minMax, idx.gridTextureDim, idx.numTerrainLevels, kFroxelCascadeRanges[2]
+		idx.minMax, kFroxelCascadeRanges[2]
 	);
+
+	float camWaterLevel = u_waterLevel;
+	if (isValidBindlessIndex(idx.terrainBiomeIndex)) {
+		vec4 camBiome = sampleTerrainBiome(idx.terrainBiomeIndex, uCameraPosition.xz, 0u, TerrainTextureDim);
+		camWaterLevel = camBiome.g;
+	}
+	bool cameraUnderwater = uCameraPosition.y < camWaterLevel;
+
+	vec3 baseSkyDome = vec3(0.20, 0.35, 0.55) * max(0.05, sDir.y) + vec3(0.01, 0.015, 0.025);
+	if (isValidBindlessIndex(idx.skyView)) {
+		vec3 zenithSky  = sampleSkyView(idx.skyView, vec3(0.0, 1.0, 0.0));
+		vec3 horizonSky = sampleSkyView(idx.skyView, normalize(vec3(sDir.x, 0.1, sDir.z)));
+		baseSkyDome     = mix(zenithSky, horizonSky, 0.35);
+	}
 
 	FogWaveProjections fogProj = initFogWaveProjections(uCameraPosition.xyz, viewRayDir, sDir);
 
@@ -735,22 +807,23 @@ void main() {
 			}
 
 			float localWaterLevel = u_waterLevel;
-			// if (idx.terrainBiomeIndex > 0u) {
-			// 	uint lodLevel = terrainClipmapLevelFor(worldPos.xz, 1088, 8u);
-			// 	vec4 biomeSample = sampleTerrainBiome(idx.terrainBiomeIndex, worldPos.xz, lodLevel, 11);
-			// 	localWaterLevel = biomeSample.g + terrainDrop;
-			// }
+			if (isValidBindlessIndex(idx.terrainBiomeIndex)) {
+				uint lodLevel   = terrainClipmapLevelFor(worldPos.xz, TerrainTextureDim, TerrainLodLevels);
+				uint clampedLod = min(lodLevel, TerrainLodLevels - 1u);
+				vec4 biomeSample = sampleTerrainBiome(idx.terrainBiomeIndex, worldPos.xz, clampedLod, TerrainTextureDim);
 
-			// 1. Weather & Medium Optics
+				float outerHalfExtent = terrainLevelHalfExtent(TerrainLodLevels - 1u, TerrainTextureDim);
+				vec2  camDeltaXZ      = abs(worldPos.xz - uCameraPosition.xz);
+				float edgeBlend       = smoothstep(outerHalfExtent * 0.85, outerHalfExtent, max(camDeltaXZ.x, camDeltaXZ.y));
+				localWaterLevel       = mix(biomeSample.g, u_waterLevel, edgeBlend);
+			}
+
+			// 1. Weather, Lighting & Planetary Transmittance
 			ClimateState climate = sampleClimateState(
 				idx.weatherStorage, idx.climateBiome, idx.weatherEffect, worldPos.xz
 			);
 			WeatherFogState fog = evalWeatherFogState(climate, worldPos.y);
-			MediumSample    medium = evaluateMediumAtVoxel(
-				worldPos, localWaterLevel, rawWorldPos.y, fog, distNear, effectiveVoxelSizeZ, fogProj, sunAnisotropyG
-			);
 
-			// 2. Shadows & Planetary Transmittance
 			vec4         cloudShadowData;
 			float        cloudTransmittance;
 			ClimateState upSunClimate;
@@ -763,87 +836,133 @@ void main() {
 			worldPosToPlanetRadiusMu(worldPos, sDir, r_km, mu);
 			vec3 atmTransmittance = sampleAtmosphereTransmittance(idx.transmittanceLUT, r_km, mu);
 
-			// 3. Direct Sunlight (Rayleigh lobe + Multi-order Mie/Fog lobe)
-			float msOrderWeight = clamp(
-				0.10 + 0.30 * fog.moisture + 0.25 * fog.rainFactor + 0.35 * fog.snowFactor +
-				0.15 * (1.0 - dot(accumulatedTransmittance, vec3(0.3333))),
-				0.08, 0.80
-			);
-			float finalMiePhase = evalMultiScatterMiePhase(cosTheta, medium.effectiveG, msOrderWeight);
-
-			float sunBoost      = mix(baseDirectSunScatteringBoost, 2.5, medium.waterBlend);
-			vec3  sunIrradiance = atmTransmittance * sunRadiance * shadowTerm * sunBoost * medium.waterSunAttenuation;
-			vec3  directSun     = (medium.scatRayleigh * rayleighPhase(cosTheta) +
-			                       medium.scatMieAndFog * finalMiePhase) * sunIrradiance;
-
-			// 4. Multiple Scattering (Planetary LUT + Diffuse Sky/Cloud Dome + Ground Bounce)
 			vec3 rawSkyDome;
 			vec3 skyIrradiance = evaluateSkyAndCloudAmbient(
-				idx, worldPos, sDir, sunRadiance, fog, cloudShadowData, cloudTransmittance, upSunClimate, rawSkyDome
+				baseSkyDome, worldPos, sDir, sunRadiance, fog, cloudShadowData, cloudTransmittance, upSunClimate, rawSkyDome
 			);
 
-			float multiScatAirWeight = 1.0 - medium.waterBlend;
-			vec3  psiMS              = evaluateAtmosphereMultiScatteringFactor(idx, r_km, mu, rawSkyDome, sunRadiance);
-			vec3  atmMultiScat       = psiMS * (medium.scatRayleigh + medium.scatMieAndFog) * sunRadiance * multiScatAirWeight;
+			// 2. Front-to-Back Slice Integration Across the Air/Water Boundary
+			float distFarEff = distNear + effectiveVoxelSizeZ;
+			vec3  rawNearPos = uCameraPosition.xyz + viewRayDir * distNear;
+			vec3  rawFarPos  = uCameraPosition.xyz + viewRayDir * distFarEff;
+			float yNear      = rawNearPos.y + terrainDropOff(rawNearPos.xz);
+			float yFar       = rawFarPos.y  + terrainDropOff(rawFarPos.xz);
 
-			vec3 domeAmbientScat = (medium.scatRayleigh + medium.scatMieAndFog) * skyIrradiance;
-			vec3 groundBounce    = evaluateGroundBounce(
-				worldPos, viewRayDir, sDir, sunRadiance, atmTransmittance, shadowTerm, fog, medium
-			);
+			float submergedFrac = 0.0;
+			if (cameraUnderwater) {
+				float yMin  = min(yNear, yFar);
+				float yMax  = max(yNear, yFar);
+				float ySpan = yMax - yMin;
+				submergedFrac = (ySpan > 1e-4)
+					? clamp((localWaterLevel - yMin) / ySpan, 0.0, 1.0)
+					: (worldPos.y < localWaterLevel ? 1.0 : 0.0);
+			}
 
-			// 5. Local Lights & Exponential Slice Integration
-			vec3  localLights    = evaluateClusterLocalLights(idx, worldPos, viewRayDir, medium.effectiveG);
-			float dayLightScale  = clamp(dot(rawSkyDome, vec3(0.2126, 0.7152, 0.0722)), 0.002, 1.0);
-			vec3  cellScattering = directSun + atmMultiScat + domeAmbientScat + groundBounce +
-			                       localLights + medium.emissiveColor * dayLightScale;
+			float scalarEmissivity = 0.0;
+			if (submergedFrac <= 0.0) {
+				scalarEmissivity = integrateFroxelSegment(
+					worldPos, worldPos.y, localWaterLevel, false,
+					distNear, effectiveVoxelSizeZ, opaqueDist,
+					viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
+					idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+					shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
+					accumulatedScattering, accumulatedTransmittance
+				);
+			} else if (submergedFrac >= 1.0) {
+				scalarEmissivity = integrateFroxelSegment(
+					worldPos, worldPos.y, localWaterLevel, true,
+					distNear, effectiveVoxelSizeZ, opaqueDist,
+					viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
+					idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+					shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
+					accumulatedScattering, accumulatedTransmittance
+				);
+			} else {
+				float lenWater = effectiveVoxelSizeZ * submergedFrac;
+				float lenAir   = effectiveVoxelSizeZ - lenWater;
+				float yMin     = min(yNear, yFar);
+				float yMax     = max(yNear, yFar);
+				float airMidY  = 0.5 * (yMax + localWaterLevel);
+				float watMidY  = 0.5 * (yMin + localWaterLevel);
 
-			vec3 sliceTransmittance   = exp(-medium.extinction * effectiveVoxelSizeZ);
-			vec3 integratedScattering = cellScattering * (vec3(1.0) - sliceTransmittance) / max(vec3(1e-7), medium.extinction);
+				if (yNear >= localWaterLevel) {
+					float tCross = distNear + lenAir;
+					vec3  airPos = mix(rawNearPos, rawFarPos, 0.5 * (1.0 - submergedFrac));
+					vec3  watPos = mix(rawNearPos, rawFarPos, 1.0 - 0.5 * submergedFrac);
+					airPos.y     = airMidY;
+					watPos.y     = watMidY;
 
-			accumulatedScattering    += integratedScattering * accumulatedTransmittance;
-			accumulatedTransmittance *= sliceTransmittance;
+					float emAir = integrateFroxelSegment(
+						airPos, airMidY, localWaterLevel, false,
+						distNear, lenAir, opaqueDist,
+						viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
+						idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+						shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
+						accumulatedScattering, accumulatedTransmittance
+					);
+					float emWat = integrateFroxelSegment(
+						watPos, watMidY, localWaterLevel, true,
+						tCross, lenWater, opaqueDist,
+						viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
+						idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+						shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
+						accumulatedScattering, accumulatedTransmittance
+					);
+					scalarEmissivity = mix(emAir, emWat, submergedFrac);
+				} else {
+					float tCross = distNear + lenWater;
+					vec3  watPos = mix(rawNearPos, rawFarPos, 0.5 * submergedFrac);
+					vec3  airPos = mix(rawNearPos, rawFarPos, submergedFrac + 0.5 * (1.0 - submergedFrac));
+					watPos.y     = watMidY;
+					airPos.y     = airMidY;
 
-			ivec3 prevVox = reprojectFroxelTexCoord(rawWorldPos, texDims, maxDist, kFroxelExpAlpha, tanHalfFov, aspect);
-			vec3 prevUV = reprojectFroxelUVW(rawWorldPos, maxDist, kFroxelExpAlpha, tanHalfFov, aspect);
+					float emWat = integrateFroxelSegment(
+						watPos, watMidY, localWaterLevel, true,
+						distNear, lenWater, opaqueDist,
+						viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
+						idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+						shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
+						accumulatedScattering, accumulatedTransmittance
+					);
+					float emAir = integrateFroxelSegment(
+						airPos, airMidY, localWaterLevel, false,
+						tCross, lenAir, opaqueDist,
+						viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
+						idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+						shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
+						accumulatedScattering, accumulatedTransmittance
+					);
+					scalarEmissivity = mix(emAir, emWat, submergedFrac);
+				}
+			}
 
-			bool inBounds = all(greaterThanEqual(prevVox, ivec3(0))) && all(lessThan(prevVox, texDims));
-			if (inBounds) {
-				// 1. Gate BEFORE reading either 3D image
+			ivec3 prevVox;
+			vec3  prevUV;
+			if (reprojectFroxelHistory(rawWorldPos, texDims, maxDist, kFroxelExpAlpha, tanHalfFov, aspect, prevVox, prevUV)) {
 				const float kMaxFroxelJump = 2.0;
 				float jumpDist = length(vec3(prevVox - vox));
 
 				if (jumpDist < kMaxFroxelJump) {
-					vec4 lastScat = textureLod(sampler3D(uTextures3D[nonuniformEXT(scatIdx)], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), prevUV, 0.0);
-					vec4 lastTrans  = textureLod(sampler3D(uTextures3D[nonuniformEXT(extIdx)],  uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), prevUV, 0.0);
-					// vec4 lastScat = textureLod(sampler3D(uTextures3D[nonuniformEXT(prevScatIdx)], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), prevUV, 0.0);
-					// vec4 lastTrans  = textureLod(sampler3D(uTextures3D[nonuniformEXT(prevExtIdx)],  uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), prevUV, 0.0);
+					vec4 lastScat  = textureLod(sampler3D(uTextures3D[nonuniformEXT(scatIdx)], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), prevUV, 0.0);
+					vec4 lastTrans = textureLod(sampler3D(uTextures3D[nonuniformEXT(extIdx)],  uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), prevUV, 0.0);
 
-					// vec4 lastScat  = imageLoad(uImages3DRGBA16FRead[scatIdx], prevVox);
-					// vec4 lastTrans = imageLoad(uImages3DRGBA16FRead[extIdx],  prevVox);
-
-					// 2. Occlusion validity (0.0 if occluded behind terrain last frame, 1.0 if valid)
 					float validHistory = smoothstep(0.95, 1.0, lastTrans.a);
-
 					if (validHistory > 0.001) {
-						// 3. Motion rejection (0.0 when stationary, 1.0 at >= kMaxFroxelJump)
 						float motionDiff = jumpDist / kMaxFroxelJump;
 
-						// 4. Value rejection (catches moving shadows/lights even when camera is still)
-						vec3 lumaWeights = vec3(0.2126, 0.7152, 0.0722);
-						float currLuma   = dot(accumulatedScattering, lumaWeights);
-						float prevLuma   = dot(lastScat.rgb,          lumaWeights);
-						float scatDiff   = abs(currLuma - prevLuma) / max(currLuma + prevLuma, 1e-5);
+						vec3  lumaWeights   = vec3(0.2126, 0.7152, 0.0722);
+						float currLuma      = dot(accumulatedScattering, lumaWeights);
+						float prevLuma      = dot(lastScat.rgb,          lumaWeights);
+						float scatDiff      = abs(currLuma - prevLuma) / max(currLuma + prevLuma, 1e-5);
 
 						float currTransLuma = dot(accumulatedTransmittance, lumaWeights);
 						float prevTransLuma = dot(lastTrans.rgb,            lumaWeights);
 						float transDiff     = abs(currTransLuma - prevTransLuma) / max(currTransLuma + prevTransLuma, 1e-5);
 
-						// Soft threshold so minor jitter doesn't wipe history, but real shadow edges do
-						float valueDiff = smoothstep(0.10, 0.50, max(scatDiff, transDiff));
-
-						// 5. Combine all rejection factors
+						float valueDiff     = smoothstep(0.10, 0.50, max(scatDiff, transDiff));
 						float reject        = max(motionDiff, valueDiff);
-						float historyWeight = mix(0.50, 0.0, reject) * validHistory;
+						float boundaryMask  = 1.0 - 4.0 * submergedFrac * (1.0 - submergedFrac);
+						float historyWeight = mix(0.50, 0.0, reject) * validHistory * boundaryMask;
 
 						accumulatedScattering    = mix(accumulatedScattering,    lastScat.rgb,  historyWeight);
 						accumulatedTransmittance = mix(accumulatedTransmittance, lastTrans.rgb, historyWeight);
@@ -851,10 +970,8 @@ void main() {
 				}
 			}
 
-			float scalarEmissivity = dot(medium.emissiveColor, vec3(0.3333));
 			imageStore(uImages3DGenericWrite[scatIdx], vox, vec4(accumulatedScattering, scalarEmissivity));
 			imageStore(uImages3DGenericWrite[extIdx],  vox, vec4(accumulatedTransmittance, 1.0));
-
 		}
 	}
 }

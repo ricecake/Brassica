@@ -107,7 +107,7 @@ void main() {
 
 	float distToTerrain = maxRayDist;
 	if (push.minMaxIndex > 0u && push.minMaxIndex != 0xFFFFFFFFu) {
-		TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(push.minMaxIndex, 1088u, 11u, 0.0);
+		TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(push.minMaxIndex, TerrainTextureDim, 11u, 0.0);
 		traceTerrainOcclusion(occCtx, p_top, -sunDir, maxRayDist, distToTerrain);
 	}
 
