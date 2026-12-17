@@ -169,4 +169,7 @@ layout(set = 1, binding = 7) uniform utexture2D uUTextures2D[];
 #define SAMPLE_2D_NEAREST_FETCH(idx, uvw, lod)                                                                           \
        texelFetch(sampler2D(uTextures2D[idx], uSamplers[BRASSICA_SAMPLER_NEAREST_REPEAT]), uvw, lod)
 
+#define SAMPLE_ARRAY_NEAREST_FETCH(idx, uvw, lod)                                                                      \
+	texelFetch(sampler2DArray(uTextureArrays[nonuniformEXT(idx)], uSamplers[BRASSICA_SAMPLER_NEAREST_REPEAT]), uvw, lod)
+
 #endif // BRASSICA_BINDLESS_GLSL

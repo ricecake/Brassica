@@ -12,16 +12,6 @@
 
 namespace brassica {
 
-	// CloudShadowGenNode now only rewrites 1/4 of texels per frame (Bayer-staggered update,
-	// shaders/cloud_shadow_gen.comp) -- the other 3/4 must survive untouched across frames.
-	// Lifetime::Persistent is what makes that safe: PhysicalRegistry::ProvisionTexture's pooled
-	// allocation never re-Acquires once a desc-match keeps reusing the same handle across frames,
-	// so without it the aliasing pool's lifetime bookkeeping stays frozen at frame 1's window and
-	// will eventually hand this exact memory to an unrelated resource while still in use -- a
-	// real, confirmed-class bug (see Execution.hpp's ResourceDesc::persistent doc comment and the
-	// FoliageBiomeTableTexture precedent it was already fixed for). This was already latently
-	// true before staggering, just invisible, since the old full-rewrite-every-frame behavior
-	// erased any evidence of silent corruption.
 	struct CloudShadowMap: FixedImage2D<CloudShadowMap, graph::Lifetime::Persistent> {
 		static constexpr std::uint32_t kWidth = 1024;
 		static constexpr std::uint32_t kHeight = 1024;
