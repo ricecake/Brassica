@@ -117,12 +117,6 @@ namespace brassica {
 			r.Create<VolumetricCascade1Extinction>();
 			r.Create<VolumetricCascade2Scattering>();
 			r.Create<VolumetricCascade2Extinction>();
-			// r.ReadPrevious<VolumetricCascade0Scattering>();
-			// r.ReadPrevious<VolumetricCascade0Extinction>();
-			// r.ReadPrevious<VolumetricCascade1Scattering>();
-			// r.ReadPrevious<VolumetricCascade1Extinction>();
-			// r.ReadPrevious<VolumetricCascade2Scattering>();
-			// r.ReadPrevious<VolumetricCascade2Extinction>();
 			r.Read<SkyViewLUT>();
 			r.Read<CloudShadowMap>();
 			r.Read<WeatherTexture>();

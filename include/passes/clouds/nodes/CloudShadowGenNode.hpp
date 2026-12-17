@@ -30,6 +30,8 @@ namespace brassica {
 		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t minMaxIndex{0};
 		std::uint32_t shadowMapStorageIdx{0};
+		std::uint32_t  climateBiomeIndex{0};
+		std::uint32_t  effectStateIndex{0};
 	};
 
 	// Evaluates top-down atmospheric and cloud extinction, storing 5 layers per texel along the
@@ -74,6 +76,8 @@ namespace brassica {
 			r.Create<CloudShadowMap>();
 			r.Read<CloudDetailVolume>();
 			r.Read<WeatherTexture>();
+			r.Read<ClimateBiomeTexture>();
+			r.Read<WeatherEffectTexture>();
 			r.Read<TerrainMinMaxTexture>();
 		}
 
@@ -83,6 +87,8 @@ namespace brassica {
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
 			push.shadowMapStorageIdx = ctx.StorageIndex<CloudShadowMap>();
 			push.cameraPos = glm::vec4(cameraPos, 320000.0f);
+			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
+			push.effectStateIndex    = ctx.Index<WeatherEffectTexture>();
 
 			render::ResolvedPipeline resolved = render::BindCompute(ctx, *pipelineLibrary, genShader, push);
 			if (!resolved.pipeline) {

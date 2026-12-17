@@ -41,7 +41,6 @@ layout(push_constant) uniform CloudRaymarchPushConstants {
 	uint  velocityStorageIdx;
 	uint  outputWidth;
 	uint  outputHeight;
-	float deltaTime;
 } push;
 
 vec4 sampleCloudShadow(vec3 p) {
@@ -608,7 +607,7 @@ void main() {
 				// camera motion is reprojected separately in Stage B via uPreviousViewProjMatrix.
 				vec3  worldPos = uCameraPosition.xyz + worldRay * cloudDepth;
 				float hFrac = clamp(heightFraction(worldPos, cloudDepth), 0.0, 1.0);
-				vec3  advectVel = getCloudAdvectionSpeed(hFrac) * push.deltaTime;
+				vec3  advectVel = getCloudAdvectionSpeed(hFrac) * uDeltaTime;
 				vec3  prevWorldPos = worldPos - advectVel;
 
 				vec4 curClip = uViewProjMatrix * vec4(worldPos, 1.0);

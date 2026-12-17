@@ -56,7 +56,6 @@ layout(std430, set = 2, binding = 5) buffer UnderwaterIndirectCommandBuffer {
 
 layout(push_constant) uniform ParticleLivenessPushConstants {
 	uint  maxParticles;
-	float deltaTime;
 	float waterLevel;
 	uint  activeParticles;
 	uint  birdCutoff;
@@ -189,7 +188,7 @@ vec3 toParticle = uParticles[idx].position.xyz - camPos;
 		uParticles[idx].position = vec4(spawnPos, 1.0);
 	}
 
-	uParticles[idx].lifetime -= uPush.deltaTime;
+	uParticles[idx].lifetime -= uDeltaTime;
 
 	if (uParticles[idx].lifetime > 0.0) {
 		bool particleAboveWater = uParticles[idx].position.y > uPush.waterLevel;

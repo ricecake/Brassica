@@ -100,7 +100,7 @@ void main() {
 	float phase     = uintBitsToFloat(meta.z);
 	uint  matIndex  = meta.w;
 
-	float timeSec  = float(uTimeMs) * 0.001;
+	float timeSec  = uTime;
 	vec3  windSway = payload.tileWind * (0.22 * sin(timeSec * 1.4 + phase));
 
 	uint lane = gl_LocalInvocationID.x;

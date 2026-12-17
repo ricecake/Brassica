@@ -267,8 +267,8 @@ LightingResult evaluateClusteredLightContributionPBR(
 	// 2. Sky Light from SkyViewLUT
 	vec3 skyLight = airglow;
 	if (skyViewIndex > 0u) {
-		vec3 skyZenith = sampleSkyView(skyViewIndex, vec3(0.0, 1.0, 0.0));
-		vec3 skyNorm = sampleSkyView(skyViewIndex, max(N, vec3(0.0, 0.01, 0.0)));
+		vec3 skyZenith = sampleSkyView(skyViewIndex, vec3(0.0, 1.0, 0.0), uSunDirAndIntensity.xyz);
+		vec3 skyNorm = sampleSkyView(skyViewIndex, max(N, vec3(0.0, 0.01, 0.0)), uSunDirAndIntensity.xyz);
 		skyLight = mix(skyZenith, skyNorm, 0.5);
 	}
 

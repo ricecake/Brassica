@@ -40,6 +40,8 @@ namespace brassica {
 		// visible animation jitter/drift once compared against a stored startTimeMs. Wraps at
 		// ~49.7 days; comparisons use unsigned subtraction, which is exact across the wrap.
 		std::uint32_t timeMs{0};
+		float deltaTime{0.001f};
+		float realDeltaTime{0.001f};
 	};
 
 	static_assert(sizeof(FrameUBO) == 528, "FrameUBO struct size must be 528 bytes");

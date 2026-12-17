@@ -26,7 +26,6 @@ layout(push_constant) uniform ClimateCAPushConstants {
 	uint cellOffset;            // Row offset for partial update
 	uint cellsPerUpdate;        // Number of rows in partial update
 	uint cpuLightsIndex;        // Bindless index into CpuLightsBuffer -- sun direction only
-	float deltaTime;            // Real per-frame delta (TerrainBiomeNode::SetFrameParams)
 } push;
 
 struct Cell1 {
@@ -59,8 +58,7 @@ void main() {
 	}
 
 	float sweepFrames = float(dim) / max(float(push.cellsPerUpdate), 1.0);
-	// float cellDt      = push.deltaTime;//clamp(push.deltaTime * sweepFrames, 0.0, 0.5);
-	float cellDt      = clamp(push.deltaTime * sweepFrames, 0.0, 0.5);
+	float cellDt      = clamp(uDeltaTime * sweepFrames, 0.0, 0.5);
 
 	vec4 me1Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], pos);
 	vec4 me2Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx2)], pos);
@@ -362,10 +360,9 @@ next2.aerosol     = max(0.0, me2.aerosol + dustGen + fireAerosol - rain * 1.5 - 
 			const float kBaseStrikesPerM2PerSec = 2.0e-11; // ~2.0e-5 per km^2 per sec
 			float       cellSize = worldExtentXZ.x / float(dim);
 			float       cellAreaM2 = cellSize * cellSize;
-			float       sweepFrames = float(push.textureDim) / float(push.cellsPerUpdate);
 
 			float strikeChance = stormFactor * u_lightningFrequencyScale * kBaseStrikesPerM2PerSec *
-				cellAreaM2 * push.deltaTime * sweepFrames;
+				cellAreaM2 * cellDt;
 
 			if (strikeRoll < strikeChance) {
 				uint slot = atomicAdd(uStrikeRingCounter, 1u) % LIGHTNING_MAX_STRIKES;

@@ -331,6 +331,7 @@ namespace brassica {
 		bool       fatalErrorEncountered{false};
 		CameraData camera{};
 		double     lastFrameTime{0.0};
+		double     simulationTime{0.0};
 		double     lastMouseX{0.0};
 		double     lastMouseY{0.0};
 		bool       firstMouse{true};

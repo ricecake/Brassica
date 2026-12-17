@@ -27,7 +27,6 @@ layout(push_constant) uniform DownsamplePushConstants {
 	uint  outWgtMip4Index;
 	int   numMips;
 	float threshold;
-	float deltaTime;
 	float softness;
 	float karisDampening;
 	float maxPoolingFactor;
@@ -204,10 +203,10 @@ void update_layer_ae(int layerIdx) {
 			states[layerIdx].stdDevLuma = logStdDev;
 
 			float speed = (avgLumaVal > states[layerIdx].adaptedLuminance) ? layers[layerIdx].data.speedUp : layers[layerIdx].data.speedDown;
-			float adaptation = 1.0 - exp(-push.deltaTime * speed);
+			float adaptation = 1.0 - exp(-uRealDeltaTime * speed);
 			states[layerIdx].adaptedLuminance += (avgLumaVal - states[layerIdx].adaptedLuminance) * adaptation;
 
-			float statsAdaptation = 1.0 - exp(-push.deltaTime * 0.5);
+			float statsAdaptation = 1.0 - exp(-uRealDeltaTime * 0.5);
 			states[layerIdx].emaMinLuma = mix(states[layerIdx].emaMinLuma, states[layerIdx].minLuma, statsAdaptation);
 			states[layerIdx].emaMaxLuma = mix(states[layerIdx].emaMaxLuma, states[layerIdx].maxLuma, statsAdaptation);
 			states[layerIdx].emaAvgLuma = mix(states[layerIdx].emaAvgLuma, states[layerIdx].avgLuma, statsAdaptation);

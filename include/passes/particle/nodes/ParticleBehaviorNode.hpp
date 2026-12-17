@@ -30,7 +30,6 @@ namespace brassica {
 
 	struct ParticleBehaviorPushConstants {
 		std::uint32_t maxParticles{8192};
-		float         deltaTime{0.016f};
 		std::uint32_t gridSize{1024};
 		float         cellSize{8.0f};
 		std::uint32_t enableLights{1};
@@ -56,7 +55,7 @@ namespace brassica {
 		std::uint32_t                   maxParticles{8192};
 		std::uint32_t                   gridSize{1024};
 		float                           cellSize{8.0f};
-		float                           deltaTime{0.016f};
+
 		float                           waterLevel{0.0f};
 		std::uint32_t                   terrainTextureDim{1024};
 		std::uint32_t                   terrainNumLevels{8};
@@ -152,7 +151,7 @@ namespace brassica {
 
 			ParticleBehaviorPushConstants push{
 				.maxParticles = maxParticles,
-				.deltaTime = deltaTime,
+
 				.gridSize = gridSize,
 				.cellSize = cellSize,
 				.enableLights = enableLights ? 1u : 0u,

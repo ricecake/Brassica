@@ -18,7 +18,6 @@
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 layout(push_constant) uniform LightningAgePushConstants {
-	float deltaTime;
 	uint  gpuLightsIndex;
 } push;
 
@@ -43,7 +42,7 @@ void main() {
 		uStrikes[slot].flags &= ~LIGHTNING_FLAG_PENDING_GROUND;
 	}
 
-	uStrikes[slot].lifetime -= push.deltaTime;
+	uStrikes[slot].lifetime -= uDeltaTime;
 	float lifetime = uStrikes[slot].lifetime;
 	float maxLifetime = max(uStrikes[slot].maxLifetime, 0.0001);
 

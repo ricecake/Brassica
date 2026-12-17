@@ -41,7 +41,7 @@ namespace brassica {
 		std::uint32_t velocityStorageIdx{0};
 		std::uint32_t outputWidth{0};
 		std::uint32_t outputHeight{0};
-		float         deltaTime{0.016f};
+
 		std::uint32_t pad{0};
 	};
 

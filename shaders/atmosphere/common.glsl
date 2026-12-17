@@ -3,6 +3,7 @@
 
 #include "../common.glsl"
 #include "../bindless.glsl"
+#include "lighting.glsl"
 
 const float kEarthRadius = FAKE_PLANET_RADIUS / 1000.0; // 600.0 km
 const float kMultiScatMinCosSun = -0.57;
@@ -540,11 +541,7 @@ vec3 sampleSkyView(uint index, vec3 rd, vec3 sunDir) {
 }
 
 vec3 sampleSkyView(uint index, vec3 rd) {
-	return sampleSkyView(index, rd, vec3(0.0, 0.0, -1.0), getCameraPlanetRadiusKM());
-}
-
-vec4 evaluateRaymarchedClouds(vec3 rayOrigin, vec3 rayDir, float maxDistance, vec3 sunDir, vec3 sunRadiance) {
-	return vec4(0.0, 0.0, 0.0, 0.0);
+	return sampleSkyView(index, rd, uSunDirAndIntensity.xyz, getCameraPlanetRadiusKM());
 }
 
 #endif

@@ -28,7 +28,6 @@ namespace brassica {
 		std::uint32_t outWgtMip4Index{0};
 		std::int32_t  numMips{5};
 		float         threshold{1.0f};
-		float         deltaTime{0.016f};
 		float         softness{0.5f};
 		float         karisDampening{1.0f};
 		float         maxPoolingFactor{0.0f};
@@ -72,7 +71,7 @@ namespace brassica {
 	};
 
 	static_assert(
-		sizeof(DownsamplePushConstants) == 184,
+		sizeof(DownsamplePushConstants) == 180,
 		"DownsamplePushConstants size must be 184 bytes -- must match bloom_downsample.comp's push_constant block "
 		"exactly"
 	);

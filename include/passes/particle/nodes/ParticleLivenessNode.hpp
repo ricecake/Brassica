@@ -29,7 +29,6 @@ namespace brassica {
 
 	struct ParticleLivenessPushConstants {
 		std::uint32_t maxParticles{8192};
-		float         deltaTime{0.016f};
 		float         waterLevel{0.0f};
 		std::uint32_t activeParticles{8192};
 		std::uint32_t birdCutoff{2785};
@@ -55,7 +54,6 @@ namespace brassica {
 		render::PipelineLibrary*        pipelineLibrary = nullptr;
 		ComputeShader                   compShader;
 		std::uint32_t                   maxParticles{8192};
-		float                           deltaTime{0.016f};
 		float                           waterLevel{0.0f};
 		std::uint32_t                   terrainTextureDim{1024};
 		std::uint32_t                   terrainNumLevels{8};
@@ -159,7 +157,6 @@ namespace brassica {
 
 			ParticleLivenessPushConstants push{
 				.maxParticles = maxParticles,
-				.deltaTime = deltaTime,
 				.waterLevel = waterLevel,
 				.activeParticles = activeCount,
 				.birdCutoff = birdCutoffIdx,

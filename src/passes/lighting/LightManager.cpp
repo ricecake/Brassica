@@ -355,6 +355,7 @@ namespace brassica {
 
 		ubo.ambientLight = glm::vec4(_ambientLight, 1.0f);
 		ubo.lightningColor = glm::vec4(0.0f);
+		ubo.sunDetails = glm::vec4(glm::normalize(-_lights[0].direction), _lights[0].intensity);
 
 		ubo.skyExposure = _skyExposure;
 		ubo.starExposure = _starExposure;

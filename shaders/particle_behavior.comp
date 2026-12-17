@@ -44,7 +44,6 @@ layout(std430, set = 2, binding = 7) readonly buffer ParticleGridNext {
 
 layout(push_constant) uniform ParticleBehaviorPushConstants {
 	uint  maxParticles;
-	float deltaTime;
 	uint  gridSize;
 	float cellSize;
 	uint  enableLights;
@@ -114,7 +113,7 @@ void main() {
 		return;
 	}
 
-	float dt = uPush.deltaTime;
+	float dt = uDeltaTime;
 	vec3 camPos = uCameraPosition.xyz;
 	vec3 camFwd = normalize(-uInvViewMatrix[2].xyz);
 

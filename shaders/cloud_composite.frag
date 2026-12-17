@@ -96,6 +96,7 @@ vec3 sampleFogUpTo(vec3 worldRayDir, float d, float ditherOffset, out vec3 outTr
 }
 
 void main() {
+	// vec3 background = vec3(1,0,1);//SAMPLE_NEAREST(push.hdrColorIndex, inUV).rgb;
 	vec3 background = SAMPLE_NEAREST(push.hdrColorIndex, inUV).rgb;
 
 	vec3 cloudRgb = SAMPLE_NEAREST(push.cloudColorIndex, inUV).rgb;
@@ -125,17 +126,19 @@ void main() {
 		rayDist = push.maxDistance;
 	}
 
-	vec3 totalTransmittance;
+	vec3 totalTransmittance = vec3(1,1,1);
+	// vec3 totalScattering = vec3(0.0);//sampleFogUpTo(worldRayDir, rayDist, ditherOffset, totalTransmittance);
 	vec3 totalScattering = sampleFogUpTo(worldRayDir, rayDist, ditherOffset, totalTransmittance);
 
 	float cloudDepth = (cloudDepthMoment > 0.0 && cloudDepthMoment < rayDist) ? cloudDepthMoment : rayDist;
 
-	vec3 nearTransmittance;
+	vec3 nearTransmittance = vec3(1.0);
+	// vec3 nearScattering = vec3(0.0);//sampleFogUpTo(worldRayDir, cloudDepth, ditherOffset, nearTransmittance);
 	vec3 nearScattering = sampleFogUpTo(worldRayDir, cloudDepth, ditherOffset, nearTransmittance);
 
 	vec3 safeNearTransmittance = max(nearTransmittance, vec3(1e-4));
 	vec3 farTransmittance = clamp(totalTransmittance / safeNearTransmittance, vec3(0.0), vec3(1.0));
-	vec3 farScattering = max(vec3(0.0), (totalScattering - nearScattering) / safeNearTransmittance);
+	vec3 farScattering = max(vec3(0.0), totalScattering - (nearScattering / safeNearTransmittance));
 
 	vec3 result = background * farTransmittance + farScattering;
 	result = result * cloudTransmittance + cloudRgb;

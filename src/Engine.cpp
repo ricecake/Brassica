@@ -1682,21 +1682,22 @@ namespace brassica {
 
 		double currentTime;
 		float deltaTime;
+		float realDeltaTime;
 
-		if (!pauseState) {
-			currentTime = glfwGetTime();
-			// This is where to put some pause logic.  Needs to peg time, delta, and frame index, as well as frame random.
-			deltaTime = static_cast<float>(currentTime - lastFrameTime);
-			if (lastFrameTime == 0.0 || deltaTime <= 0.0f || deltaTime > 1.0f) {
-				deltaTime = 1.0f / 60.0f;
-			}
-			lastFrameTime = currentTime;
+		currentTime = glfwGetTime();
+		deltaTime = static_cast<float>(currentTime - lastFrameTime);
+		lastFrameTime = currentTime;
+
+		if (lastFrameTime == 0.0 || deltaTime <= 0.0f || deltaTime > 1.0f) {
+			deltaTime = 1.0f / 60.0f;
 		}
-		else {
-			deltaTime = 0.01f;
-			currentTime = lastFrameTime + deltaTime;
-			lastFrameTime = currentTime;
+		realDeltaTime = deltaTime;
+
+		if (pauseState) {
+			deltaTime = 0.0001f;
 		}
+
+		simulationTime += deltaTime;
 
 		float aspect = 16.0f / 9.0f;
 		if (extent.height > 0) {
@@ -1766,9 +1767,9 @@ namespace brassica {
 		ubo.cameraPosition = glm::vec4(camera.position, terrainManager.GetBaseTexelSize());
 		ubo.previousCameraPosition = glm::vec4{previousCameraPosition, 0.0f};
 		ubo.previousViewProjMatrix = previousViewProjMatrix;
-		ubo.time = static_cast<float>(currentTime);
+		ubo.time = static_cast<float>(simulationTime);
 		// From the double, not from the already-narrowed ubo.time -- see FrameUBO.hpp's comment.
-		ubo.timeMs = static_cast<std::uint32_t>(currentTime * 1000.0);
+		ubo.timeMs = static_cast<std::uint32_t>(simulationTime * 1000.0);
 		ubo.fov = camera.fov;
 		ubo.aspectRatio = camera.aspectRatio;
 		ubo.nearPlane = camera.nearPlane;
@@ -1776,6 +1777,8 @@ namespace brassica {
 		ubo.frameIndex = frameNumber;
 		ubo.globalSeed = globalSeed;
 		ubo.frameRandom = static_cast<uint32_t>(rng());
+		ubo.deltaTime = deltaTime;
+		ubo.realDeltaTime = realDeltaTime;
 
 		if (frameUboMapped[activeFrame]) {
 			std::memcpy(frameUboMapped[activeFrame], &ubo, sizeof(FrameUBO));
@@ -1937,6 +1940,7 @@ namespace brassica {
 			.skyExposure = lightManager.GetSkyExposure(),
 			.registry = &registry,
 			.atmosphere = atmosphere,
+			.pauseState = pauseState,
 		};
 		auto& nodeRegistry = render::EngineNodeRegistry::Instance();
 		nodeRegistry.SetFrameParamsAll(frameParams);

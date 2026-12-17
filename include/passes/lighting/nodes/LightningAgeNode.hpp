@@ -21,7 +21,7 @@ namespace brassica {
 	struct ParticleBehaviorNode;
 
 	struct LightningAgePushConstants {
-		float         deltaTime{0.016f};
+
 		std::uint32_t gpuLightsIndex{0};
 	};
 
@@ -47,7 +47,7 @@ namespace brassica {
 
 		void Destroy(vk::Device device) { ageShader.Destroy(device); }
 
-		void SetFrameParams(const render::NodeFrameParams& p) { push.deltaTime = p.deltaTime; }
+
 
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Compute);

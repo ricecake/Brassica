@@ -24,6 +24,7 @@ layout(std140, set = 0, binding = 1) uniform LightingUBO {
 
 	vec4  uAmbientLight;    // xyz = color
 	vec4  uLightningColor;  // xyz = color, w = pulse
+	vec4  uSunDirAndIntensity;
 
 	float uSkyExposure;
 	float uStarExposure;
