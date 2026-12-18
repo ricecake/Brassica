@@ -849,3 +849,13 @@ vec3 abcVelocity(vec3 p, vec3 freq, vec3 phase, vec3 amp) {
         amp.z * sin(a.y) + amp.y * cos(a.x)
     );
 }
+
+vec3 abcVelocity(vec3 p, vec3 freq, vec3 phase) {
+	const vec3 amp = vec3(1.7320508, 1.4142136, 1.0);
+    vec3 a = freq * p + phase;
+    return vec3(
+        amp.x * sin(a.z) + amp.z * cos(a.y),
+        amp.y * sin(a.x) + amp.x * cos(a.z),
+        amp.z * sin(a.y) + amp.y * cos(a.x)
+    );
+}

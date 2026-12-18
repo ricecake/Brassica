@@ -169,7 +169,42 @@ void main() {
 		birdPoseB = vec4(projectToBillboard(tipL3D, right, up), projectToBillboard(tipR3D, right, up));
 		birdPoseC = vec4(projectToBillboard(midL3D, right, up), projectToBillboard(midR3D, right, up));
 		birdShading = vec4(dot(birdFwd, forward), dot(birdRight, forward), dot(birdUp, forward), bank);
-	}
+} else if (p.type == 1u) {
+	float speed = length(p.velocity.xyz);
+	vec3 fishFwd = speed > 0.01 ? p.velocity.xyz / speed : vec3(1.0, 0.0, 0.0);
+	vec3 refUp = abs(fishFwd.y) > 0.98 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+	vec3 baseRight = normalize(cross(fishFwd, refUp));
+	vec3 baseUp = cross(baseRight, fishFwd);
+
+	// Slight roll into turns
+	float phase = p.misc.x;
+	float amp   = p.misc.y;
+	float bend  = p.misc.z;
+	float roll  = clamp(-bend * 0.28, -0.28, 0.28);
+	float cr = cos(roll);
+	float sr = sin(roll);
+	vec3 fishRight = baseRight * cr + baseUp * sr;
+	vec3 fishUp    = -baseRight * sr + baseUp * cr;
+
+	// Carangiform traveling wave: minimal head yaw, strong phase-lagged tail swing
+	float wNose = sin(phase) * amp * 0.025;
+	float wMid  = sin(phase - 0.9) * amp * 0.035;
+	float wPed  = clamp(sin(phase - 1.9) * amp * 0.085 + bend * 0.055, -0.14, 0.14);
+	float wTail = clamp(sin(phase - 2.8) * amp * 0.140 + bend * 0.095, -0.22, 0.22);
+
+	vec3 nose3D   =  fishFwd * 0.34 + fishRight * wNose;
+	vec3 mid3D    =  fishFwd * 0.04 + fishRight * wMid;
+	vec3 ped3D    = -fishFwd * 0.22 + fishRight * wPed;
+	vec3 dorsal3D = -fishFwd * 0.03 + fishUp * 0.17 + fishRight * wMid;
+	vec3 tailC3D  = -fishFwd * 0.38 + fishRight * wTail;
+	vec3 tailUp3D = tailC3D + fishUp * 0.12;
+	vec3 tailLo3D = tailC3D - fishUp * 0.10;
+
+	birdPoseA   = vec4(projectToBillboard(nose3D, right, up),   projectToBillboard(mid3D, right, up));
+	birdPoseB   = vec4(projectToBillboard(ped3D, right, up),    projectToBillboard(dorsal3D, right, up));
+	birdPoseC   = vec4(projectToBillboard(tailUp3D, right, up), projectToBillboard(tailLo3D, right, up));
+	birdShading = vec4(dot(fishFwd, forward), dot(fishRight, forward), dot(fishUp, forward), bend);
+}
 
 	for (uint i = 0u; i < 4u; ++i) {
 		vec3 vWorldPos = pos + offsets[i];

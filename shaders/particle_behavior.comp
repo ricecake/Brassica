@@ -120,37 +120,88 @@ void main() {
 	float minAlt = sampleTerrainClipmap(
 		uPush.clipmapIndex,
 		p.position.xz,
-		0,
-		terrainClipmapLevelFor(p.position.xz, uPush.terrainTextureDim, uPush.terrainNumLevels)
+		terrainClipmapLevelFor(p.position.xz, uPush.terrainTextureDim, uPush.terrainNumLevels),
+		TerrainTextureDim
 	).r;
 
 	float maxSpeed = 2.0;
 
 	if (p.type == 0u) { // Birds
-		maxSpeed = 360.0;
+		maxSpeed = 300.0;
 		vec3 prevVel = p.velocity.xyz;
 
-		// 1. Coherent large-scale cross-noise swoops + subtle per-bird eddy for fake flocking
-		vec3 curlFlow = cross_noise_fbm(p.position.xyz * 0.008, 3, 0.125 * uTime);
-		vec3 eddy = cross_noise_fbm(p.position.xyz * 0.025 + vec3(float(idx & 7u) * 0.15), 2, 0.25 * uTime);
+		// // 1. Coherent large-scale cross-noise swoops + subtle per-bird eddy for fake flocking
+		// vec3 curlFlow = cross_noise_fbm(p.position.xyz * 0.008, 3, 0.125 * uTime);
+		// vec3 eddy = cross_noise_fbm(p.position.xyz * 0.025 + vec3(float(idx & 7u) * 0.15), 2, 0.25 * uTime);
+		// vec3 eddy = abcVelocity(p.position.xyz, vec3(0.1, 0.1, 0.1), vec3(0.125*uTime));
+		// vec3 eddy = abcVelocity(p.position.xyz, vec3(0.1, 0.1, 0.1), vec3(0.25*uTime));
 
-		vec3 targetVel = curlFlow * 150.0 + eddy * 45;
+		// vec3 targetVel = curlFlow * 100.0 + eddy * 15;
+
+// Un-nested spatial scale: ~250 m eddies, ~18 m/s combined flow budget
+vec3 curlFlow = cross_noise_fbm(p.position.xyz * 0.008, 3, 0.125 * uTime);
+vec3 eddy = abcVelocity(
+	p.position.xyz,
+	vec3(0.025, 0.018, 0.025),
+	vec3(0.25 * uTime) + vec3(float(idx & 7u) * 0.25)
+) * 0.4; // roughly unit-range output
+
+vec3 targetVel = curlFlow * 25.0 + eddy * 10.0;
+
 		// Maintain forward horizontal cruising momentum so birds sweep smoothly across the sky
 		float horizSpeed = length(targetVel.xz);
 		if (horizSpeed < 10.0) {
 			vec2 fallbackDir = length(p.velocity.xz) > 0.1 ? normalize(p.velocity.xz) : vec2(1.0, 0.0);
 			targetVel.xz = fallbackDir * 14.0 + targetVel.xz * 0.4;
 		}
+
+
+
+float surfaceY = max(minAlt, uPush.waterLevel);
+float floorY   = max(minAlt + 5.0, uPush.waterLevel + 18.0);
+float ceilY    = floorY + 75.0;
+float bufferH  = 25.0;
+
+// Taper descent smoothly to 0 across [floorY + bufferH -> floorY] without killing updrafts
+float downTaper = smoothstep(floorY, floorY + bufferH, p.position.y);
+if (targetVel.y < 0.0) {
+	targetVel.y *= downTaper;
+}
+// Taper climb smoothly to 0 approaching ceiling
+float upTaper = 1.0 - smoothstep(ceilY - 22.0, ceilY, p.position.y);
+if (targetVel.y > 0.0) {
+	targetVel.y *= upTaper;
+}
+
+// Active climb/descent recovery outside the band, scaled proportionally to depth breached
+if (p.position.y < floorY) {
+	float depth = floorY - p.position.y;
+	targetVel.y = max(targetVel.y, mix(4.0, 22.0, smoothstep(0.0, max(floorY - surfaceY, 1.0), depth)));
+} else if (p.position.y > ceilY) {
+	targetVel.y = min(targetVel.y, -min(12.0, (p.position.y - ceilY) * 0.8));
+}
+
+// Slightly tighter vertical response when recovering near the floor
+float vertRate = (p.position.y < floorY) ? 3.5 : 1.6;
+float blendXZ  = 1.0 - exp(-1.6 * dt);
+float blendY   = 1.0 - exp(-vertRate * dt);
+p.velocity.xz  = mix(p.velocity.xz, targetVel.xz, blendXZ);
+p.velocity.y   = mix(p.velocity.y,  targetVel.y,  blendY);
+
+/*
+		// 2. Higher altitude band (22m to 87m above terrain/water) with smooth thermal recovery
+		float floorY = max(minAlt + 25.0, uPush.waterLevel + 18.0);
+		float ceilY = floorY + 75.0;
+
+		targetVel = mix(vec3(targetVel.x, mix(10,-10,smoothstep(floorY, ceilY, p.position.y)), targetVel.z), targetVel, smoothstep(minAlt, floorY, p.position.y)*(1.0-smoothstep(ceilY-22.0, ceilY, p.position.y)));
 		p.velocity.xyz = mix(p.velocity.xyz, targetVel, 1.0 - exp(-1.6 * dt));
 
-		// 2. Higher altitude band (22m to 87m above terrain/water) with smooth thermal recovery
-		float floorY = max(minAlt + 22.0, uPush.waterLevel + 18.0);
-		float ceilY = floorY + 65.0;
-		if (p.position.y < floorY) {
-			p.velocity.y += (floorY - p.position.y) * 2.2 * dt;
-		} else if (p.position.y > ceilY) {
-			p.velocity.y -= (p.position.y - ceilY) * 0.85 * dt;
-		}
+*/
+		// if (p.position.y < floorY) {
+		// 	p.velocity.y += (floorY - p.position.y) * 2.2 * dt;
+		// } else if (p.position.y > ceilY) {
+		// 	p.velocity.y -= (p.position.y - ceilY) * 0.85 * dt;
+		// }
 
 		// 3. Velocity-coupled wing movement (fast deep strokes on climb/slow flight, tuck/glide on dives)
 		float speed = length(p.velocity.xyz);
@@ -180,23 +231,115 @@ void main() {
 		float lateralAccel = dot(accel, flatRight);
 		float targetBank = clamp(lateralAccel * 0.065, -0.85, 0.85);
 		p.misc.z = mix(p.misc.z, targetBank, 1.0 - exp(-5.0 * dt));
-	} else if (p.type == 1u) { // Fish
-		maxSpeed = 3.0;
-		p.misc.x += dt * 10.0; // Tail wiggle phase
+} else if (p.type == 1u) { // Fish (Reynolds boids + flow meander + swim kinematics)
+	maxSpeed = 4.5;
+	const float cruiseSpeed = 2.0;
+	vec3 prevVel = p.velocity.xyz;
 
-		vec3 meander = cross_noise_fbm(p.position.xyz * 0.04, 2, 0.2 * uTime) * 2.0;
-		meander.y *= 0.25;
-		p.velocity.xyz += meander * dt;
+	// Radii bounded to uPush.cellSize so the 3x3x3 cell search covers them completely
+	float cohRadius = uPush.cellSize;
+	float aliRadius = uPush.cellSize * 0.85;
+	float sepRadius = uPush.cellSize * 0.42;
+	float cohRadSq  = cohRadius * cohRadius;
+	float aliRadSq  = aliRadius * aliRadius;
+	float sepRadSq  = sepRadius * sepRadius;
 
-		float swimMinY = minAlt + 0.5;
-		float swimMaxY = uPush.waterLevel - 1.0;
-		if (p.position.y < swimMinY) {
-			p.velocity.y += (swimMinY - p.position.y) * 3.0 * dt;
-		} else if (p.position.y > swimMaxY) {
-			p.velocity.y -= (p.position.y - swimMaxY) * 3.0 * dt;
+	vec3 sepSum = vec3(0.0);
+	vec3 aliSum = vec3(0.0);
+	vec3 cohSum = vec3(0.0);
+	int sepCount = 0;
+	int aliCount = 0;
+	int cohCount = 0;
+
+	ivec3 myCell = ivec3(floor(p.position.xyz / uPush.cellSize));
+	for (int dz = -1; dz <= 1; dz++) {
+		for (int dy = -1; dy <= 1; dy++) {
+			for (int dx = -1; dx <= 1; dx++) {
+				uint cellHash = hashCell(myCell + ivec3(dx, dy, dz), uPush.gridSize);
+				int curr = uParticleGridHeads[cellHash];
+				int loopCount = 0;
+				while (curr != -1 && loopCount < 64) {
+					if (uint(curr) != idx && uParticles[curr].type == 1u && uParticles[curr].lifetime > 0.0) {
+						vec3 diff = p.position.xyz - uParticles[curr].position.xyz;
+						float distSq = dot(diff, diff);
+						if (distSq > 1e-5 && distSq < cohRadSq) {
+							cohSum += uParticles[curr].position.xyz;
+							cohCount++;
+							if (distSq < aliRadSq) {
+								aliSum += uParticles[curr].velocity.xyz;
+								aliCount++;
+								if (distSq < sepRadSq) {
+									sepSum += diff / distSq; // stronger push when overlapping
+									sepCount++;
+								}
+							}
+						}
+					}
+					curr = uParticleGridNext[curr];
+					loopCount++;
+				}
+			}
 		}
+	}
 
-		p.velocity.xyz *= exp(-1.2 * dt);
+	vec3 steer = vec3(0.0);
+	if (sepCount > 0) steer += normalize(sepSum) * 2.8;
+	if (aliCount > 0) steer += (aliSum / float(aliCount) - prevVel) * 1.4;
+	if (cohCount > 0) {
+		vec3 toCenter = (cohSum / float(cohCount)) - p.position.xyz;
+		float lenC = length(toCenter);
+		if (lenC > 1e-4) steer += (toCenter / lenC) * 1.2;
+	}
+
+	// Coherent underwater drift keeps schools roving instead of orbiting one spot
+	vec3 meander = cross_noise_fbm(p.position.xyz * 0.03, 2, 0.14 * uTime) * 1.8;
+	meander.y *= 0.25;
+
+	vec3 targetVel = prevVel + (steer + meander) * 0.65;
+
+	// Enforce steady forward horizontal cruising speed
+	float hSpeed = length(targetVel.xz);
+	vec2 hDir = (hSpeed > 0.01) ? targetVel.xz / hSpeed
+	          : (length(prevVel.xz) > 0.01 ? normalize(prevVel.xz) : vec2(1.0, 0.0));
+	targetVel.xz = hDir * clamp(hSpeed, cruiseSpeed * 0.85, maxSpeed);
+	targetVel.y  = clamp(targetVel.y, -1.2, 1.2);
+
+	// Soft vertical containment between seafloor and water surface (handles shallow water)
+	float swimMinY = minAlt + 0.6;
+	float swimMaxY = uPush.waterLevel - 1.0;
+	if (swimMaxY <= swimMinY) {
+		float midY = 0.5 * (minAlt + uPush.waterLevel);
+		targetVel.y = (midY - p.position.y) * 2.0;
+	} else {
+		float margin = min(1.5, (swimMaxY - swimMinY) * 0.35);
+		if (targetVel.y < 0.0) targetVel.y *= smoothstep(swimMinY, swimMinY + margin, p.position.y);
+		if (targetVel.y > 0.0) targetVel.y *= 1.0 - smoothstep(swimMaxY - margin, swimMaxY, p.position.y);
+		if (p.position.y < swimMinY) targetVel.y = max(targetVel.y, (swimMinY - p.position.y) * 2.5);
+		if (p.position.y > swimMaxY) targetVel.y = min(targetVel.y, -(p.position.y - swimMaxY) * 2.5);
+	}
+
+	p.velocity.xyz = mix(prevVel, targetVel, 1.0 - exp(-2.8 * dt));
+
+	// Velocity-coupled swim undulation & turn-induced body bend
+	float speed = length(p.velocity.xyz);
+	float speedNorm = clamp(speed / maxSpeed, 0.0, 1.0);
+	p.misc.w = mix(p.misc.w, speedNorm, 1.0 - exp(-4.0 * dt));
+
+	vec3 velDir = speed > 0.01 ? p.velocity.xyz / speed : vec3(1.0, 0.0, 0.0);
+	vec3 flatRight = cross(velDir, vec3(0.0, 1.0, 0.0));
+	flatRight = length(flatRight) > 0.001 ? normalize(flatRight) : vec3(0.0, 0.0, 1.0);
+
+	vec3 accel = (p.velocity.xyz - prevVel) / max(dt, 0.0001);
+	// Negative sign bends tail outward on the outside of the turn
+	float targetBend = clamp(-dot(accel, flatRight) * 0.18, -0.9, 0.9);
+	p.misc.z = mix(p.misc.z, targetBend, 1.0 - exp(-6.0 * dt));
+
+	float turnEffort = abs(targetBend);
+	float swimFreq = mix(5.5, 14.0, clamp(speedNorm + turnEffort * 0.35, 0.0, 1.0));
+	p.misc.x += dt * swimFreq;
+
+	float targetAmp = clamp(0.45 + speedNorm * 0.35 + turnEffort * 0.25, 0.45, 1.0);
+	p.misc.y = mix(p.misc.y, targetAmp, 1.0 - exp(-5.0 * dt));
 	} else if (p.type == 2u) { // Fireflies
 		maxSpeed = 2.0;
 

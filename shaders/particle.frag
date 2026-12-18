@@ -93,13 +93,72 @@ void main() {
 		float sideShade = 1.0 + clamp(dot(p, (tipR - tipL)) * 1.2, -0.15, 0.15) * inBirdShading.y;
 
 		particleColor = plumage * rootAO * tipDarken * sideShade;
-	} else if (inParticleType == 1u) { // Fish shape
-		float tailWiggle = sin(IN.misc.x) * 0.4;
-		float tailY = (p.x + 0.1) * tailWiggle;
+} else if (inParticleType == 1u) { // Perspective-foreshortened & countershaded Fish
+	vec2 nose   = inBirdPoseA.xy;
+	vec2 mid    = inBirdPoseA.zw;
+	vec2 ped    = inBirdPoseB.xy;
+	vec2 dorsal = inBirdPoseB.zw;
+	vec2 tailUp = inBirdPoseC.xy;
+	vec2 tailLo = inBirdPoseC.zw;
 
-		float body = smoothstep(0.22, 0.05, length(p * vec2(1.5, 3.2)));
-		float tail = smoothstep(0.12, 0.01, abs(p.y - tailY)) * step(-0.45, p.x) * step(p.x, -0.1);
-		shapeAlpha = max(body, tail);
+	// Fish are laterally compressed: full height from the side, slender profile top-down
+	float lateralProfile = mix(0.52, 1.0, smoothstep(0.0, 0.85, abs(inBirdShading.y)));
+
+	// Front fuselage (rounded snout -> widest midsection) and tapered rear torso
+	vec2 bodyF = sdSegmentParam(p, nose, mid);
+	float rF = mix(0.012, 0.068, pow(bodyF.y, 0.55)) * lateralProfile;
+	float maskF = 1.0 - smoothstep(rF * 0.72, rF + 0.015, bodyF.x);
+
+	vec2 bodyR = sdSegmentParam(p, mid, ped);
+	float rR = mix(0.068, 0.018, bodyR.y) * lateralProfile;
+	float maskR = 1.0 - smoothstep(rR * 0.72, rR + 0.015, bodyR.x);
+	float bodyMask = max(maskF, maskR);
+
+	// Swept dorsal fin (foreshortens cleanly to zero when viewed straight from above)
+	vec2 dorsalBase = mix(mid, ped, 0.15);
+	vec2 dorsalSeg  = sdSegmentParam(p, dorsalBase, dorsal);
+	float rDorsal   = mix(0.030, 0.007, dorsalSeg.y);
+	float dorsalMask = 1.0 - smoothstep(rDorsal * 0.65, rDorsal + 0.014, dorsalSeg.x);
+
+	// Forked caudal fin: filled web base + distinct upper/lower lobes
+	vec2 tailMid = 0.5 * (tailUp + tailLo);
+	vec2 webSeg  = sdSegmentParam(p, ped, mix(ped, tailMid, 0.55));
+	float rWeb   = mix(0.018, 0.048, webSeg.y);
+	vec2 tUpSeg  = sdSegmentParam(p, ped, tailUp);
+	vec2 tLoSeg  = sdSegmentParam(p, ped, tailLo);
+	float rUp    = mix(0.024, 0.008, tUpSeg.y);
+	float rLo    = mix(0.024, 0.008, tLoSeg.y);
+	float tailMask = max(
+		1.0 - smoothstep(rWeb * 0.7, rWeb + 0.014, webSeg.x),
+		max(
+			1.0 - smoothstep(rUp * 0.7, rUp + 0.013, tUpSeg.x),
+			1.0 - smoothstep(rLo * 0.7, rLo + 0.013, tLoSeg.x)
+		)
+	);
+
+	// Slightly translucent fins over an opaque torso
+	float finMask = max(dorsalMask, tailMask) * 0.78;
+	shapeAlpha = max(bodyMask, finMask);
+
+	// Countershading: darker dorsal spine, pale silvery belly, side-on flash glint
+	float dorsalView = smoothstep(-0.35, 0.35, inBirdShading.z);
+	vec2 upAxis2D = tailUp - tailLo;
+	float upLen = length(upAxis2D);
+	float backBand = (upLen > 0.02)
+		? clamp(dot(p - mid, upAxis2D / upLen) * 6.5 + 0.5, 0.0, 1.0)
+		: dorsalView;
+	float dorsalMix = mix(dorsalView, backBand, smoothstep(0.05, 0.35, upLen));
+
+	vec3 backCol  = particleColor * vec3(0.55, 0.68, 0.78);
+	vec3 bellyCol = mix(particleColor, vec3(0.82, 0.88, 0.90), 0.68);
+	vec3 shadeCol = mix(bellyCol, backCol, dorsalMix);
+
+	// Subtle silvery lateral flash as flanks turn across camera axis
+	float flankFlash = abs(inBirdShading.y) * (0.5 + 0.5 * sin(IN.misc.x * 2.0 + inBirdShading.w * 2.0));
+	shadeCol += vec3(0.10, 0.12, 0.13) * flankFlash * bodyMask;
+	shadeCol *= mix(0.82, 1.0, bodyMask); // slightly darker thin fins
+
+	particleColor = shadeCol;
 	} else { // Firefly shape (Type 2): Small glowing vesica / ellipse
 		float vesicaD = max(length(p - vec2(0.06, 0.0)), length(p + vec2(0.06, 0.0)));
 		float core = 1.0 - smoothstep(0.05, 0.1, vesicaD);
