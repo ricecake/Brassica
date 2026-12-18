@@ -69,38 +69,42 @@ vec4 sampleFroxelCascade(int c, vec3 relPos, float dither, out vec3 outTransmitt
 }
 
 vec3 sampleFogUpTo(vec3 worldRayDir, float d, float ditherOffset, out vec3 outTransmittance) {
-	vec3 relPos = worldRayDir * d;
+	vec3  relPos = worldRayDir * d;
+	float r0     = kFroxelCascadeRanges[0];
+	float r1     = kFroxelCascadeRanges[1];
 
-	vec3 scattering;
-	if (d <= kFroxelCascadeRanges[0]) {
-		vec3 t0 = vec3(1.0);
-		vec4 s0 = sampleFroxelCascade(0, relPos, ditherOffset, t0);
-		scattering = s0.rgb;
-		outTransmittance = t0;
-	} else if (d <= kFroxelCascadeRanges[1]) {
-		float blend = smoothstep(kFroxelCascadeRanges[0] * 0.7, kFroxelCascadeRanges[0], d);
+	if (d <= r0 * 0.7) {
+		return sampleFroxelCascade(0, relPos, ditherOffset, outTransmittance).rgb;
+	} else if (d < r0) {
+		float blend = smoothstep(r0 * 0.7, r0, d);
 		vec3 t0 = vec3(1.0), t1 = vec3(1.0);
-		vec4 s0 = sampleFroxelCascade(0, relPos, ditherOffset, t0);
-		vec4 s1 = sampleFroxelCascade(1, relPos, ditherOffset, t1);
-		scattering = mix(s0.rgb, s1.rgb, blend);
+		vec3 s0 = sampleFroxelCascade(0, relPos, ditherOffset, t0).rgb;
+		vec3 s1 = sampleFroxelCascade(1, relPos, ditherOffset, t1).rgb;
 		outTransmittance = mix(t0, t1, blend);
-	} else {
-		float blend = smoothstep(kFroxelCascadeRanges[1] * 0.7, kFroxelCascadeRanges[1], d);
+		return mix(s0, s1, blend);
+	} else if (d <= r1 * 0.7) {
+		return sampleFroxelCascade(1, relPos, ditherOffset, outTransmittance).rgb;
+	} else if (d < r1) {
+		float blend = smoothstep(r1 * 0.7, r1, d);
 		vec3 t1 = vec3(1.0), t2 = vec3(1.0);
-		vec4 s1 = sampleFroxelCascade(1, relPos, ditherOffset, t1);
-		vec4 s2 = sampleFroxelCascade(2, relPos, ditherOffset, t2);
-		scattering = mix(s1.rgb, s2.rgb, blend);
+		vec3 s1 = sampleFroxelCascade(1, relPos, ditherOffset, t1).rgb;
+		vec3 s2 = sampleFroxelCascade(2, relPos, ditherOffset, t2).rgb;
 		outTransmittance = mix(t1, t2, blend);
+		return mix(s1, s2, blend);
 	}
-	return scattering;
+	return sampleFroxelCascade(2, relPos, ditherOffset, outTransmittance).rgb;
 }
 
 void main() {
-	// vec3 background = vec3(1,0,1);//SAMPLE_NEAREST(push.hdrColorIndex, inUV).rgb;
 	vec3 background = SAMPLE_NEAREST(push.hdrColorIndex, inUV).rgb;
 
-	vec3 cloudRgb = SAMPLE_NEAREST(push.cloudColorIndex, inUV).rgb;
-	vec3 cloudTransmittance = SAMPLE_NEAREST(push.cloudTransmittanceIndex, inUV).rgb;
+	vec4  cloudColorSample = SAMPLE_NEAREST(push.cloudColorIndex, inUV);
+	vec3  cloudRgb         = cloudColorSample.rgb;
+	vec3  cloudTransmittance = SAMPLE_NEAREST(push.cloudTransmittanceIndex, inUV).rgb;
+	float cloudOpacity     = clamp(1.0 - dot(cloudTransmittance, vec3(0.3333)), 0.0, 1.0);
+	float rawCloudDepth    = (cloudOpacity > 1e-4 && cloudColorSample.a > 0.0)
+		? (cloudColorSample.a / cloudOpacity) * kFroxelCascadeRanges[2]
+		: 1e9;
 
 	vec4  albedo = SAMPLE_NEAREST(push.gAlbedoIndex, inUV);
 	vec3  gRelPos = SAMPLE_NEAREST(push.gPositionIndex, inUV).rgb;
@@ -112,8 +116,8 @@ void main() {
 
 	float ditherOffset = (getBayer8x8Dither(ivec2(gl_FragCoord.xy)) - 0.5) / 64.0;
 	vec3  relPos = gRelPos;
-	float rayDist = length(relPos);
-	bool  hasSurface = rayDist > 0.01;
+	bool  hasSurface = albedo.a >= 0.01 && length(gRelPos) > 0.01;
+	float rayDist    = hasSurface ? length(gRelPos) : push.maxDistance;
 
 	vec3 worldRayDir;
 	if (hasSurface) {
@@ -126,23 +130,18 @@ void main() {
 		rayDist = push.maxDistance;
 	}
 
-	vec3 totalTransmittance = vec3(1,1,1);
-	// vec3 totalScattering = vec3(0.0);//sampleFogUpTo(worldRayDir, rayDist, ditherOffset, totalTransmittance);
-	vec3 totalScattering = sampleFogUpTo(worldRayDir, rayDist, ditherOffset, totalTransmittance);
+	vec3 totalTransmittance = vec3(1.0);
+	vec3 totalScattering    = sampleFogUpTo(worldRayDir, rayDist, ditherOffset, totalTransmittance);
 
 	float cloudDepth = (cloudDepthMoment > 0.0 && cloudDepthMoment < rayDist) ? cloudDepthMoment : rayDist;
+	vec3  nearTransmittance = vec3(1.0);
+	vec3  nearScattering    = sampleFogUpTo(worldRayDir, cloudDepth, ditherOffset, nearTransmittance);
+	nearTransmittance       = max(nearTransmittance, totalTransmittance); // guard filter non-monotonicity
 
-	vec3 nearTransmittance = vec3(1.0);
-	// vec3 nearScattering = vec3(0.0);//sampleFogUpTo(worldRayDir, cloudDepth, ditherOffset, nearTransmittance);
-	vec3 nearScattering = sampleFogUpTo(worldRayDir, cloudDepth, ditherOffset, nearTransmittance);
-
-	vec3 safeNearTransmittance = max(nearTransmittance, vec3(1e-4));
-	vec3 farTransmittance = clamp(totalTransmittance / safeNearTransmittance, vec3(0.0), vec3(1.0));
-	vec3 farScattering = max(vec3(0.0), totalScattering - (nearScattering / safeNearTransmittance));
-
-	vec3 result = background * farTransmittance + farScattering;
-	result = result * cloudTransmittance + cloudRgb;
-	result = result * nearTransmittance + nearScattering;
+	vec3 farFog = max(vec3(0.0), totalScattering - nearScattering);
+	vec3 result = (background * totalTransmittance + farFog) * cloudTransmittance
+				+ cloudRgb * nearTransmittance
+				+ nearScattering;
 
 	outColor = vec4(result, 1.0);
 }
