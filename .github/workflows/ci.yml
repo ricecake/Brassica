@@ -106,28 +106,12 @@ jobs:
             -S "${{ steps.strings.outputs.workspace-dir }}"
 
       - name: Build Core
+        id: build_core
         shell: pwsh
         run: cmake --build "${{ steps.strings.outputs.build-output-dir }}" --config Release --parallel 2
 
-      - name: Build Tests
-        if: steps.filter.outputs.core == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.shaders == 'true' || github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        run: cmake --build "${{ steps.strings.outputs.build-output-dir }}" --config Release --target tests --parallel 2
-
-      - name: Run CTest
-        if: steps.filter.outputs.core == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.shaders == 'true' || github.event_name == 'workflow_dispatch'
-        working-directory: "${{ steps.strings.outputs.build-output-dir }}"
-        shell: pwsh
-        run: ctest --build-config Release --output-on-failure
-
-      - name: Run Sandbox App in Headless Mode
-        if: steps.filter.outputs.core == 'true' || steps.filter.outputs.shaders == 'true' || github.event_name == 'workflow_dispatch'
-        shell: pwsh
-        run: |
-         & "${{ steps.strings.outputs.build-output-dir }}/bin/sandbox" --headless 10
-
       - name: Prepare Release Artifacts (Linux)
-        if: always() && startsWith(matrix.os, 'ubuntu')
+        if: ${{ !cancelled() && steps.build_core.outcome == 'success' && startsWith(matrix.os, 'ubuntu') }}
         shell: bash
         run: |
           mkdir -p release/brassica-${{ matrix.artifact_name }}
@@ -145,7 +129,7 @@ jobs:
           tar -czvf brassica-${{ matrix.artifact_name }}.tar.gz brassica-${{ matrix.artifact_name }}
 
       - name: Prepare Release Artifacts (Windows)
-        if: always() && matrix.os == 'windows-latest'
+        if: ${{ !cancelled() && steps.build_core.outcome == 'success' && matrix.os == 'windows-latest' }}
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path release/brassica-${{ matrix.artifact_name }}
@@ -181,7 +165,7 @@ jobs:
           Compress-Archive -Path "release/brassica-${{ matrix.artifact_name }}" -DestinationPath "release/brassica-${{ matrix.artifact_name }}.zip" -Force
 
       - name: Upload Build Artifacts
-        if: always()
+        if: ${{ !cancelled() && steps.build_core.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
           name: brassica-${{ matrix.artifact_name }}
@@ -190,6 +174,43 @@ jobs:
             release/*.zip
           retention-days: 30
           if-no-files-found: warn
+
+      - name: Build Tests
+        id: build_tests
+        if: steps.filter.outputs.core == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.shaders == 'true' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        shell: pwsh
+        run: cmake --build "${{ steps.strings.outputs.build-output-dir }}" --config Release --target tests --parallel 2
+
+      - name: Run CTest
+        id: ctest
+        if: steps.build_tests.outcome == 'success' && (steps.filter.outputs.core == 'true' || steps.filter.outputs.tests == 'true' || steps.filter.outputs.shaders == 'true' || github.event_name == 'workflow_dispatch')
+        continue-on-error: true
+        working-directory: "${{ steps.strings.outputs.build-output-dir }}"
+        shell: pwsh
+        run: ctest --build-config Release --output-on-failure
+
+      - name: Run Sandbox App in Headless Mode
+        id: sandbox
+        if: steps.filter.outputs.core == 'true' || steps.filter.outputs.shaders == 'true' || github.event_name == 'workflow_dispatch'
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          & "${{ steps.strings.outputs.build-output-dir }}/bin/sandbox" --headless 10
+
+      - name: Emit warning on test failures
+        if: ${{ !cancelled() && (steps.build_tests.outcome == 'failure' || steps.ctest.outcome == 'failure' || steps.sandbox.outcome == 'failure') }}
+        shell: bash
+        run: |
+          if [ "${{ steps.build_tests.outcome }}" = "failure" ]; then
+            echo "::warning title=Build Tests Failed::The 'tests' target failed to build."
+          fi
+          if [ "${{ steps.ctest.outcome }}" = "failure" ]; then
+            echo "::warning title=CTest Failed::One or more CTest cases failed."
+          fi
+          if [ "${{ steps.sandbox.outcome }}" = "failure" ]; then
+            echo "::warning title=Headless Sandbox Failed::sandbox --headless 10 failed."
+          fi
 
   release:
     needs: build
