@@ -160,18 +160,17 @@ vec3 blendOddColor(vec3 base, vec3 blend) {
 }
 
 vec3 ApplyExposureLayerChain(
-	ExposureLayer layer, LayerState state, vec3 ltmCorrectedColor, vec3 bloomColor, bool isSkyPixel, float linearZ
+	ExposureLayer layer, LayerState state, float refAdapted, vec3 ltmCorrectedColor, vec3 bloomColor, bool isSkyPixel, float linearZ
 ) {
 	vec3 result = ltmCorrectedColor;
 
-	// 2. Exposure Application (each layer adapts to its own radiance range)
+	// 2. Exposure Application
 	if (layer.data.useAutoExposure != 0) {
 		float effectiveTarget = computePhysicalTargetLuminance(
 			layer.data.targetLuminance,
-			state.adaptedLuminance
+			refAdapted
 		);
-		float autoExposure = effectiveTarget / max(state.adaptedLuminance, 0.0001);
-		autoExposure = clamp(autoExposure, layer.data.minExposure, layer.data.maxExposure);
+		float autoExposure = clamp(effectiveTarget / max(refAdapted, 0.0001), layer.data.minExposure, layer.data.maxExposure);
 		result *= autoExposure;
 	} else {
 		result *= (layer.data.iso / 100.0) * (1.0 / (layer.data.aperture * layer.data.aperture)) * layer.data.exposureTime;
@@ -179,53 +178,25 @@ vec3 ApplyExposureLayerChain(
 
 	if (layer.isMain != 0 && !isSkyPixel) {
 		float lumaPostExp = dot(result, vec3(0.2126, 0.7152, 0.0722));
-		float kneeStart = 0.65;
+		float kneeStart   = 0.65;
 		if (lumaPostExp > kneeStart) {
-			float excess = lumaPostExp - kneeStart;
+			float excess     = lumaPostExp - kneeStart;
 			float compressed = kneeStart + excess / (1.0 + excess * 0.85);
 			result *= compressed / max(lumaPostExp, 0.0001);
 		}
 	}
 
 	vec3 scotopicTint = isSkyPixel ? vec3(0.15, 0.3, 0.6) : vec3(0.70, 0.80, 0.90);
-	result = ApplyPurkinjeShift(result, state.adaptedLuminance, scotopicTint);
+	result = ApplyPurkinjeShift(result, refAdapted, scotopicTint);
 
-	// Accumulate Bloom
-	// float activeIntensity = params.intensity > 0.0 ? params.intensity : params.bloomIntensity;
-	// result += bloomColor*activeIntensity;
-	// result = mix(result, max(result, bloomColor*activeIntensity), activeIntensity);
-	// result = mix(result, bloomColor, activeIntensity);
-
-	// vec3 bloomResult = mixOklab(result, bloomColor, clamp(activeIntensity*luma(bloomColor)/luma(result), 0, 1));
-	// vec3 bloomResult = result + bloomColor*activeIntensity;
-	// vec3 bloomResult = mix(result, max(result, bloomColor*activeIntensity), activeIntensity);
-	// vec3 bloomResult = mix(result, bloomColor, activeIntensity);
-	// vec3 bloomResult = result+(bloomColor/max(1, luma(bloomColor)))*(result/luma(result))*luma(result);
-	// vec3 bloomResult = vibrance(result, luma(bloomColor));
-	// vec3 bloomResult = mix(result, bloomColor * (luma(bloomColor) - luma(result)), step(result, bloomColor));
-	// vec3 bloomResult = blendOverlay(result, bloomColor);
-	// vec3 bloomResult = mixOklab(result, max(result, bloomColor), 0.15);
-
-	// vec3 bloomResult = blendOddColor(result, bloomColor);
-	// bloomResult = result + (abs(result - bloomResult));
-	// bloomResult = result * (1+abs(result - bloomResult));
-	// result = abs(result - bloomResult);
-	// result = bloomResult;
-
-	// Accumulate Bloom (luminance-bounded so midtones stay untouched and highlights don't clip)
 	float activeIntensity = params.intensity > 0.0 ? params.intensity : params.bloomIntensity;
 	if (params.bloomEnabled != 0 && activeIntensity > 0.0) {
 		float bloomLuma = dot(bloomColor, vec3(0.2126, 0.7152, 0.0722));
 		if (bloomLuma > 1e-5) {
 			float conservationAtten = 1.0 / (1.0 + bloomLuma * activeIntensity * 0.5);
-			// result = result * conservationAtten + bloomColor * activeIntensity;
-			result = mixOklab(result*conservationAtten, max(result*conservationAtten, bloomColor*activeIntensity), 0.45);
-
+			result = mixOklab(result * conservationAtten, max(result * conservationAtten, bloomColor * activeIntensity), 0.45);
 		}
 	}
-	// result = mixOklab(result, max(result, bloomColor), activeIntensity);
-
-
 
 	// 3. White Balance
 	float activeTemp = layer.data.whiteTemp != 0.0 ? (layer.data.whiteTemp - 6500.0) / 3000.0 : params.temperature;
@@ -246,8 +217,8 @@ vec3 ApplyExposureLayerChain(
 		float cdlWeight = 1.0;
 		if (entry.isMain == 0) {
 			float dist = abs(linearZ - entry.targetDepth);
-			float x = clamp(dist / max(entry.falloffWidth, 0.0001), 0.0, 1.0);
-			cdlWeight = pow(1.0 - x, entry.falloffRate);
+			float x    = clamp(dist / max(entry.falloffWidth, 0.0001), 0.0, 1.0);
+			cdlWeight  = pow(1.0 - x, entry.falloffRate);
 		}
 
 		if (cdlWeight > 0.0) {
@@ -258,10 +229,10 @@ vec3 ApplyExposureLayerChain(
 		}
 	}
 
-	// 6. Tonemapping
+	// 6. Tonemapping (returns linear [0, 1]; gamma runs once after linear layer blending)
 	if (layer.data.toneMappingEnabled != 0) {
 		int mode = layer.data.toneMapMode;
-		if (mode == 5) { // Uchimura
+		if (mode == 5) {
 			if (layer.data.autoTuneEnabled != 0) {
 				result = uchimuraLuminancePreserving(result, state.autoUchimuraP, state.autoUchimuraA, state.autoUchimuraM, state.autoUchimuraL, state.autoUchimuraC, state.autoUchimuraB);
 			} else {
@@ -272,7 +243,7 @@ vec3 ApplyExposureLayerChain(
 		}
 	} else {
 		int mode = int(params.toneMapMode);
-		if (mode == 5) { // Uchimura
+		if (mode == 5) {
 			float P = params.pMax > 0.0 ? params.pMax : 1.0;
 			float a = params.pA > 0.0 ? params.pA : 1.0;
 			float m = params.pM >= 0.0 ? params.pM : 0.22;
@@ -385,21 +356,13 @@ void main() {
 				uint fusedIdx  = (layer.isCloud != 0) ? params.ltmFusedCloudIndex  : ((layer.isSky != 0) ? params.ltmFusedSkyIndex  : params.ltmFusedIndex);
 				uint expMipIdx = (layer.isCloud != 0) ? params.ltmExpMipCloudIndex : ((layer.isSky != 0) ? params.ltmExpMipSkyIndex : params.ltmExpMipIndex);
 				if (fusedIdx != 0u && expMipIdx != 0u) {
-					float effectiveTarget = computePhysicalTargetLuminance(
-						layer.data.targetLuminance,
-						states[i].adaptedLuminance
-					);
-					float layerAutoExp = clamp(
-						effectiveTarget / max(states[i].adaptedLuminance, 0.0001),
-						layer.data.minExposure,
-						layer.data.maxExposure
-					);
-					vec3 currentAces = aces(sceneColor * layerAutoExp);
-					float guidanceLuma = sqrt(max(dot(currentAces, vec3(0.2126, 0.7152, 0.0722)), 0.0));
+					float refAdapted = states[i].adaptedLuminance;
+					float effectiveTarget = computePhysicalTargetLuminance(layer.data.targetLuminance, refAdapted);
+					float layerAutoExp    = clamp(effectiveTarget / max(refAdapted, 0.0001), layer.data.minExposure, layer.data.maxExposure);
+					vec3  currentAces     = aces(sceneColor * layerAutoExp);
+					float guidanceLuma    = sqrt(max(dot(currentAces, vec3(0.2126, 0.7152, 0.0722)), 0.0));
 
-					layerMultiplier = computeLtmMultiplier(
-						fusedIdx, expMipIdx, params.ltmRes, inUV, guidanceLuma, states[i].emaStdDevLuma
-					);
+					layerMultiplier   = computeLtmMultiplier(fusedIdx, expMipIdx, params.ltmRes, inUV, guidanceLuma, states[i].emaStdDevLuma);
 					anyLtmForGuidance = true;
 				}
 			}
@@ -425,9 +388,11 @@ void main() {
 		float weight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
 		if (weight <= 0.0) continue;
 
+		float refAdapted = states[i].adaptedLuminance;
 		float layerGamma  = (layer.data.gamma > 0.0) ? layer.data.gamma : 2.2;
-		vec3 layerResult = ApplyExposureLayerChain(layer, states[i], ltmCorrectedColor, bloomColor, isSkyPixel, linearZ);
-		result = anyLayerApplied ? mix(result, layerResult, weight) : layerResult;
+		vec3  layerResult = ApplyExposureLayerChain(layer, states[i], refAdapted, ltmCorrectedColor, bloomColor, isSkyPixel, linearZ);
+
+		result          = anyLayerApplied ? mix(result, layerResult, weight) : layerResult;
 		blendedGamma    = anyLayerApplied ? mix(blendedGamma, layerGamma, weight) : layerGamma;
 		anyLayerApplied = true;
 	}
