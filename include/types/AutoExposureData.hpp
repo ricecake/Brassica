@@ -244,9 +244,9 @@ namespace brassica {
 	// default users can retune same as any other layer.
 	inline ExposureDataHost s_exposureData{
 		.layers = {
-			ExposureLayerHost{.data = {.targetLuminance = 0.25f}, .isMain = 1},
-			ExposureLayerHost{.data = {.targetLuminance = 0.50f}, .isSky = 1},
-			ExposureLayerHost{.data = {.targetLuminance = 0.60f}, .isCloud = 1},
+			ExposureLayerHost{.data = {.targetLuminance = 0.18f}, .isMain = 1},
+			ExposureLayerHost{.data = {.targetLuminance = 0.22f}, .isSky = 1},
+			ExposureLayerHost{.data = {.targetLuminance = 0.20f}, .isCloud = 1},
 		},
 		.numLayers = 3,
 	};

@@ -159,15 +159,6 @@ vec3 blendOddColor(vec3 base, vec3 blend) {
     //   vec3(baseHSL.x, baseHSL.y, blendHSL.z));
 }
 
-// Steps 2-7 of the old per-isSky pipeline (exposure -> Purkinje -> bloom accumulate -> white
-// balance -> contrast -> CDL -> tonemap -> gamma), run once per active ExposureLayer and blended
-// by the caller via the same sequential mix() idiom CdlGradingLayers' own entries already use.
-// CDL must run here, before tonemapping and on linear HDR data, same position it held in the old
-// single-layer pipeline -- it can't move to after the per-layer blend below since each layer may
-// run a different tonemap curve. CdlGradingLayers' depth-ranged entries now apply uniformly
-// (every layer runs the same CDL loop) instead of being gated on isSky == 0 the way the old flat
-// per-layer CDL fields were.
-// In tonemap.frag -> ApplyExposureLayerChain():
 vec3 ApplyExposureLayerChain(
 	ExposureLayer layer, LayerState state, vec3 ltmCorrectedColor, vec3 bloomColor, bool isSkyPixel, float linearZ
 ) {
@@ -196,7 +187,7 @@ vec3 ApplyExposureLayerChain(
 		}
 	}
 
-	vec3 scotopicTint = isSkyPixel ? vec3(0.15, 0.3, 0.6) : (result * vec3(0.70, 0.80, 0.90));
+	vec3 scotopicTint = isSkyPixel ? vec3(0.15, 0.3, 0.6) : vec3(0.70, 0.80, 0.90);
 	result = ApplyPurkinjeShift(result, state.adaptedLuminance, scotopicTint);
 
 	// Accumulate Bloom
@@ -260,7 +251,7 @@ vec3 ApplyExposureLayerChain(
 		}
 
 		if (cdlWeight > 0.0) {
-			vec3 graded = pow(max(result * entry.cdlSlope.rgb + entry.cdlOffset.rgb, 0.0), entry.cdlPower.rgb);
+			vec3  graded     = pow(max(result * entry.cdlSlope.rgb + entry.cdlOffset.rgb, 0.0), entry.cdlPower.rgb);
 			float gradedLuma = dot(graded, vec3(0.2126, 0.7152, 0.0722));
 			graded = gradedLuma + entry.cdlSaturation * (graded - gradedLuma);
 			result = mix(result, graded, cdlWeight);
@@ -294,21 +285,16 @@ vec3 ApplyExposureLayerChain(
 		}
 	}
 
-	// 7. Gamma Correction
-	float gammaVal = layer.data.gamma > 0.0 ? layer.data.gamma : 2.2;
-	return pow(clamp(result, 0.0, 1.0), vec3(1.0 / gammaVal));
+	return clamp(result, 0.0, 1.0);
 }
 
-// Guided upsample of one LTM pyramid slot's fused result against this layer's own exposure
-// ratio -- was inline in main() against one shared pyramid; now called once per active layer
-// against that layer's own slot (Main/Sky/Cloud), see main()'s call site comment.
 float computeLtmMultiplier(
 	uint fusedIndex, uint expMipIndex, vec2 ltmRes, vec2 uv, float guidanceLuma, float emaStdDevLuma
 ) {
-	float momentX = 0.0;
-	float momentY = 0.0;
-	float momentX2 = 0.0;
-	float momentXY = 0.0;
+	float momentX   = 0.0;
+	float momentY   = 0.0;
+	float momentX2  = 0.0;
+	float momentXY  = 0.0;
 	float weightSum = 0.0;
 
 	vec2 texelSize = 1.0 / ltmRes;
@@ -316,43 +302,46 @@ float computeLtmMultiplier(
 	for (int dy = -1; dy <= 1; dy++) {
 		for (int dx = -1; dx <= 1; dx++) {
 			vec2 offset = vec2(dx, dy) * texelSize;
-			float x = SAMPLE_LINEAR(expMipIndex, uv + offset).y; // mid-exposure lightness
-			float y = SAMPLE_LINEAR(fusedIndex, uv + offset).r;  // fused lightness
+			vec4 expTap = SAMPLE_LINEAR(expMipIndex, uv + offset);
+			if (expTap.a <= 1e-5) {
+				continue;
+			}
+			float x = clamp(expTap.y / expTap.a, 0.0, 1.0);
+			float y = SAMPLE_LINEAR(fusedIndex, uv + offset).r;
 
-			float w = exp(-0.5 * float(dx * dx + dy * dy) / (0.7 * 0.7));
-			momentX += x * w;
-			momentY += y * w;
-			momentX2 += x * x * w;
-			momentXY += x * y * w;
+			float w   = exp(-0.5 * float(dx * dx + dy * dy) / (0.7 * 0.7));
+			momentX   += x * w;
+			momentY   += y * w;
+			momentX2  += x * x * w;
+			momentXY  += x * y * w;
 			weightSum += w;
 		}
 	}
 
-	momentX /= weightSum;
-	momentY /= weightSum;
+	if (weightSum <= 1e-5) {
+		return 1.0;
+	}
+
+	momentX  /= weightSum;
+	momentY  /= weightSum;
 	momentX2 /= weightSum;
 	momentXY /= weightSum;
 
 	float eps = 0.005;
-	float A = (momentXY - momentX * momentY) / (max(momentX2 - momentX * momentX, 0.0) + eps);
+	float A   = (momentXY - momentX * momentY) / (max(momentX2 - momentX * momentX, 0.0) + eps);
 
-	// Scale coarse dynamic-range compression with scene spread
-	float spreadNorm = clamp((emaStdDevLuma - 0.5) / 2.0, 0.0, 1.0);
-	float macroLift = mix(0.06, 0.32, spreadNorm);
-
-	// Taper high-frequency detail gain in dark patches (guidanceLuma is sqrt(ACES),
-	// so 0.20 corresponds to ~0.04 post-exposure linear luminance) and cap <= 1.0 to avoid ringing
+	float spreadNorm     = clamp((emaStdDevLuma - 0.5) / 2.0, 0.0, 1.0);
+	float macroLift      = mix(0.06, 0.32, spreadNorm);
 	float darkDetailFade = smoothstep(0.03, 0.20, guidanceLuma);
-	float detailGain = clamp(A * 1.15, 0.0, 1.0) * darkDetailFade;
+	float detailGain     = clamp(A * 1.15, 0.0, 1.0) * darkDetailFade;
 
-	float baseLuma = mix(guidanceLuma, momentY, macroLift);
-	float localFusedLuma = max(baseLuma + detailGain * (guidanceLuma - momentX), 0.0);
-
+	float baseLuma        = mix(guidanceLuma, momentY, macroLift);
+	float localFusedLuma  = max(baseLuma + detailGain * (guidanceLuma - momentX), 0.0);
 	float finalMultiplier = clamp(localFusedLuma / max(guidanceLuma, 0.0001), 0.55, 1.50);
 
 	float lerpToUnityThreshold = 0.03;
 	if (guidanceLuma < lerpToUnityThreshold) {
-		float t = guidanceLuma / lerpToUnityThreshold;
+		float t         = guidanceLuma / lerpToUnityThreshold;
 		finalMultiplier = mix(1.0, finalMultiplier, t * t);
 	}
 
@@ -371,22 +360,13 @@ void main() {
 		rawDepth = SAMPLE_NEAREST(params.depthTextureIndex, inUV).r;
 	}
 	bool  isSkyPixel = rawDepth <= 0.0;
-	float linearZ = linearizeDepth(rawDepth, uNearPlane, uFarPlane);
+	float linearZ    = linearizeDepth(rawDepth, uNearPlane, uFarPlane);
 
-	vec3  cloudTransmittance = SAMPLE_LINEAR(params.cloudTransmittanceIndex, inUV).rgb;
+	vec3  cloudTransmittance    = SAMPLE_LINEAR(params.cloudTransmittanceIndex, inUV).rgb;
 	float avgCloudTransmittance = (cloudTransmittance.r + cloudTransmittance.g + cloudTransmittance.b) / 3.0;
-	float cloudWeight = clamp(1.0 - avgCloudTransmittance, 0.0, 1.0);
+	float cloudWeight           = clamp(1.0 - avgCloudTransmittance, 0.0, 1.0);
 
-	// 1. Guided Upsampling for LTM. Each layer now has its own pyramid slot (Main/Sky/Cloud,
-	// bloom_downsample.comp) instead of one shared one -- a long horizon's/cloud edge's box-
-	// filter neighborhood used to pull a layer's guidance exposure toward whichever other layer
-	// shared the pyramid (the "more sky in frame brightens the ground" bug). Each active layer
-	// computes its own multiplier against its own slot, blended across layers by weight, same
-	// per-pixel idiom every other per-layer value in this shader already uses.
 	// 1. Guided Upsampling for LTM
-	// Resolve global Main adapted luminance first so all layers share a coherent baseline
-	// 1. Guided Upsampling for LTM (aligned back-to-front with bloom_downsample.comp)
-// 1. Guided Upsampling for LTM (bottom-up: Main base first, then overlays 0 .. N-1)
 	vec3 ltmCorrectedColor = sceneColor;
 	if (params.ltmRes.x > 0.0 && params.ltmRes.y > 0.0) {
 		float blendedMultiplier = 1.0;
@@ -432,9 +412,10 @@ void main() {
 		}
 	}
 
-	// 2-7. Per-layer post-processing chain (bottom-up: Main base first, then overlays 0 .. N-1)
-	vec3 result = ltmCorrectedColor;
-	bool anyLayerApplied = false;
+	// 2-7. Per-layer post-processing chain blended in linear space, then gamma once
+	vec3  result          = ltmCorrectedColor;
+	float blendedGamma    = 2.2;
+	bool  anyLayerApplied = false;
 
 	for (int mainValue = 1; mainValue >= 0; --mainValue)
 	for (int i = 0; i < numExposureLayers; ++i) {
@@ -444,10 +425,12 @@ void main() {
 		float weight = exposureLayerWeight(layer, linearZ, isSkyPixel, cloudWeight);
 		if (weight <= 0.0) continue;
 
+		float layerGamma  = (layer.data.gamma > 0.0) ? layer.data.gamma : 2.2;
 		vec3 layerResult = ApplyExposureLayerChain(layer, states[i], ltmCorrectedColor, bloomColor, isSkyPixel, linearZ);
 		result = anyLayerApplied ? mix(result, layerResult, weight) : layerResult;
+		blendedGamma    = anyLayerApplied ? mix(blendedGamma, layerGamma, weight) : layerGamma;
 		anyLayerApplied = true;
 	}
 
-	outColor = vec4(clamp(result, 0.0, 1.0), 1.0);
+	outColor = vec4(pow(clamp(result, 0.0, 1.0), vec3(1.0 / blendedGamma)), 1.0);
 }

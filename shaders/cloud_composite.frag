@@ -46,14 +46,14 @@ vec4 sampleFroxelCascade(int c, vec3 relPos, float dither, out vec3 outTransmitt
 	}
 
 	float tanHalfFov = push.fovAspect.x;
-	float aspect = push.fovAspect.y;
+	float aspect     = push.fovAspect.y;
 
-	float frustumWidthAtZ = 2.0 * viewZ * aspect * tanHalfFov;
+	float frustumWidthAtZ  = 2.0 * viewZ * aspect * tanHalfFov;
 	float frustumHeightAtZ = 2.0 * viewZ * tanHalfFov;
 
 	float rayLen = length(relPos);
-	float zNorm = froxelDistToNorm(rayLen, maxDist, kFroxelExpAlpha);
-	float zTex = clamp((zNorm * 63.0 + 0.5) / 64.0 + dither, 0.0, 1.0);
+	float zNorm  = froxelDistToNorm(rayLen, maxDist, kFroxelExpAlpha);
+	float zTex   = clamp((zNorm * 63.0 + 0.5) / 64.0 + dither, 0.0, 1.0);
 
 	vec3 uv3d = vec3(
 		clamp(viewX / frustumWidthAtZ + 0.5, 0.0, 1.0),
@@ -98,50 +98,49 @@ vec3 sampleFogUpTo(vec3 worldRayDir, float d, float ditherOffset, out vec3 outTr
 void main() {
 	vec3 background = SAMPLE_NEAREST(push.hdrColorIndex, inUV).rgb;
 
-	vec4  cloudColorSample = SAMPLE_NEAREST(push.cloudColorIndex, inUV);
-	vec3  cloudRgb         = cloudColorSample.rgb;
+	vec4  cloudColorSample   = SAMPLE_NEAREST(push.cloudColorIndex, inUV);
+	vec3  cloudRgb           = cloudColorSample.rgb;
 	vec3  cloudTransmittance = SAMPLE_NEAREST(push.cloudTransmittanceIndex, inUV).rgb;
-	float cloudOpacity     = clamp(1.0 - dot(cloudTransmittance, vec3(0.3333)), 0.0, 1.0);
-	float rawCloudDepth    = (cloudOpacity > 1e-4 && cloudColorSample.a > 0.0)
-		? (cloudColorSample.a / cloudOpacity) * kFroxelCascadeRanges[2]
+	float cloudOpacity       = clamp(1.0 - dot(cloudTransmittance, vec3(0.3333)), 0.0, 1.0);
+	float rawCloudDepth      = (cloudOpacity > 1e-4 && cloudColorSample.a > 0.0)
+		? (cloudColorSample.a / cloudOpacity) * 1000.0
 		: 1e9;
 
-	vec4  albedo = SAMPLE_NEAREST(push.gAlbedoIndex, inUV);
-	vec3  gRelPos = SAMPLE_NEAREST(push.gPositionIndex, inUV).rgb;
-	float cloudDepthMoment = SAMPLE_NEAREST(push.cloudMomentsIndex, inUV).w;
-	if (albedo.a >= 0.01 && length(gRelPos) < cloudDepthMoment) {
+	vec4  albedo     = SAMPLE_NEAREST(push.gAlbedoIndex, inUV);
+	vec3  gRelPos    = SAMPLE_NEAREST(push.gPositionIndex, inUV).rgb;
+	float gDist      = length(gRelPos);
+	bool  hasSurface = albedo.a >= 0.01 && gDist > 0.01;
+	float rayDist    = hasSurface ? gDist : push.maxDistance;
+
+	if (hasSurface && rayDist < rawCloudDepth) {
 		cloudTransmittance = vec3(1.0);
-		cloudRgb = vec3(0.0);
+		cloudRgb           = vec3(0.0);
 	}
 
 	float ditherOffset = (getBayer8x8Dither(ivec2(gl_FragCoord.xy)) - 0.5) / 64.0;
-	vec3  relPos = gRelPos;
-	bool  hasSurface = albedo.a >= 0.01 && length(gRelPos) > 0.01;
-	float rayDist    = hasSurface ? length(gRelPos) : push.maxDistance;
 
 	vec3 worldRayDir;
 	if (hasSurface) {
-		worldRayDir = relPos / max(1e-3, rayDist);
+		worldRayDir = gRelPos / max(1e-3, rayDist);
 	} else {
-		vec2 clip = inUV * 2.0 - 1.0;
+		vec2 clip     = inUV * 2.0 - 1.0;
 		vec4 viewRay4 = uInvProjMatrix * vec4(clip, 1.0, 1.0);
-		vec3 viewDir = viewRay4.xyz / max(1e-4, viewRay4.w);
-		worldRayDir = normalize((uInvViewMatrix * vec4(viewDir, 0.0)).xyz);
-		rayDist = push.maxDistance;
+		vec3 viewDir  = viewRay4.xyz / max(1e-4, viewRay4.w);
+		worldRayDir   = normalize((uInvViewMatrix * vec4(viewDir, 0.0)).xyz);
 	}
 
 	vec3 totalTransmittance = vec3(1.0);
 	vec3 totalScattering    = sampleFogUpTo(worldRayDir, rayDist, ditherOffset, totalTransmittance);
 
-	float cloudDepth = (cloudDepthMoment > 0.0 && cloudDepthMoment < rayDist) ? cloudDepthMoment : rayDist;
+	float cloudDepth        = min(rawCloudDepth, rayDist);
 	vec3  nearTransmittance = vec3(1.0);
 	vec3  nearScattering    = sampleFogUpTo(worldRayDir, cloudDepth, ditherOffset, nearTransmittance);
-	nearTransmittance       = max(nearTransmittance, totalTransmittance); // guard filter non-monotonicity
+	nearTransmittance       = max(nearTransmittance, totalTransmittance);
 
 	vec3 farFog = max(vec3(0.0), totalScattering - nearScattering);
 	vec3 result = (background * totalTransmittance + farFog) * cloudTransmittance
-				+ cloudRgb * nearTransmittance
-				+ nearScattering;
+	            + cloudRgb * nearTransmittance
+	            + nearScattering;
 
 	outColor = vec4(result, 1.0);
 }

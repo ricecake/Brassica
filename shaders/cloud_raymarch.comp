@@ -177,7 +177,6 @@ CloudMarchResult marchClouds(
 	float tPrev = t;
 	float weightedDistSum = 0.0;
 	float totalWeight = 0.0;
-	float accumulatedOpticalDepth = 0.0;
 
 	bool inCloud = false;
 	int zeroCount = 0;
@@ -424,8 +423,7 @@ CloudMarchResult marchClouds(
 				float cloudTransmittanceScalar = (cloudTransmittance.r + cloudTransmittance.g + cloudTransmittance.b) / 3.0;
 				float distWeight = cloudTransmittanceScalar * (1.0 - stepTransmittanceScalar);
 				weightedDistSum += distWeight * t;
-				totalWeight += distWeight;
-				accumulatedOpticalDepth += stepOpticalDepthScalar;
+				totalWeight     += distWeight;
 
 				lightEnergy += inscatter * cloudTransmittance;
 				cloudTransmittance *= stepTransmittance;
