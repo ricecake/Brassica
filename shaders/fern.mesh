@@ -4,13 +4,13 @@
 #define WORKGROUP_SIZE   64u
 #define MAX_FERNS        2u
 #define FRONDS_PER_FERN  6u
-#define CROSS_SECTIONS   5u   // 4 segments along each frond (matches foliage.frag leaflet frequency)
-#define VERTS_PER_FROND  10u  // CROSS_SECTIONS * 2
-#define PRIMS_PER_FROND  8u   // (CROSS_SECTIONS - 1) * 2
-#define VERTS_PER_FERN   (FRONDS_PER_FERN * VERTS_PER_FROND) // 60
-#define PRIMS_PER_FERN   (FRONDS_PER_FERN * PRIMS_PER_FROND) // 48
-#define MAX_VERTS        (MAX_FERNS * VERTS_PER_FERN)        // 120
-#define MAX_PRIMS        (MAX_FERNS * PRIMS_PER_FERN)        // 96
+#define CROSS_SECTIONS   6u
+#define VERTS_PER_FROND  12u
+#define PRIMS_PER_FROND  10u
+#define VERTS_PER_FERN   (FRONDS_PER_FERN * VERTS_PER_FROND) // 72
+#define PRIMS_PER_FERN   (FRONDS_PER_FERN * PRIMS_PER_FROND) // 60
+#define MAX_VERTS        (MAX_FERNS * VERTS_PER_FERN)        // 144
+#define MAX_PRIMS        (MAX_FERNS * PRIMS_PER_FERN)        // 120
 
 layout(local_size_x = WORKGROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
 layout(triangles, max_vertices = MAX_VERTS, max_primitives = MAX_PRIMS) out;
@@ -18,24 +18,28 @@ layout(triangles, max_vertices = MAX_VERTS, max_primitives = MAX_PRIMS) out;
 #include "bindless.glsl"
 #include "common.glsl"
 
-struct UnderstoryPatchPayload {
+struct FoliagePatchPayload {
 	vec3  relPatchPos;
 	float patchRadius;
 	vec3  groundNormal;
-	uint  instanceCount;
+	float instanceCount;
 	vec3  windVec;
 	uint  patchSeed;
 	vec4  colorBottom;
 	vec4  colorTop;
 	float heightScale;
 	float widthScale;
+	float coverageWidthBoost;
 	float rigidity;
 	float fade;
+	float clumpLeanYaw;
 	float windCrest;
 	float windTime;
+	float waterDepth;
+	float habitatFlag;
 	vec2  _pad0;
 };
-taskPayloadSharedEXT UnderstoryPatchPayload patches[32];
+taskPayloadSharedEXT FoliagePatchPayload patches[32];
 
 layout(location = 0) out vec3      outWorldPos[];
 layout(location = 1) out vec3      outNormal[];
@@ -43,6 +47,7 @@ layout(location = 2) out vec2      outUV[];
 layout(location = 3) out vec4      outColor[];
 layout(location = 4) flat out uint outMaterialType[];
 layout(location = 5) out float     outFade[];
+layout(location = 6) out vec3      outTangent[];
 
 void makePersistentLength(vec3 p0, inout vec3 p1, inout vec3 p2, float targetLen) {
 	float chordLen  = length(p2 - p0);
@@ -61,15 +66,28 @@ vec3 evalBezier(vec3 p0, vec3 p1, vec3 p2, float t) {
 	return mix(a, b, t);
 }
 
-vec3 evalBezierDerivative(vec3 p0, vec3 p1, vec3 p2, float t) {
-	return 2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1);
+uint selectFernVariant(uint patchSeed, uint fernSeed, float waterDepth, out bool isAquatic) {
+	if (waterDepth > 0.25) {
+		isAquatic = true;
+		uint dom  = (pcg_hash(patchSeed + 83u) < 0.55) ? 3u : 4u; // 3: Java wavy, 4: Hornwort feathery
+		bool mut  = pcg_hash(fernSeed + 17u) < 0.20;
+		return mut ? (7u - dom) : dom;
+	}
+	if (waterDepth > -0.05) {
+		isAquatic = true;
+		return 2u; // Marsh fern
+	}
+	isAquatic = false;
+	uint dom  = (pcg_hash(patchSeed + 83u) < 0.65) ? 0u : 1u; // 0: Sword, 1: Maidenhair/Bracken
+	bool mut  = pcg_hash(fernSeed + 17u) < 0.20;
+	return mut ? (1u - dom) : dom;
 }
 
 void main() {
-	uint tid                    = gl_LocalInvocationID.x;
-	UnderstoryPatchPayload data = patches[gl_WorkGroupID.x];
+	uint tid                 = gl_LocalInvocationID.x;
+	FoliagePatchPayload data = patches[gl_WorkGroupID.x];
 
-	uint fernCount = clamp(data.instanceCount, 0u, MAX_FERNS);
+	uint fernCount = clamp(uint(data.instanceCount + 0.5), 0u, MAX_FERNS);
 	if (fernCount == 0u) {
 		SetMeshOutputsEXT(0u, 0u);
 		return;
@@ -77,21 +95,18 @@ void main() {
 
 	uint totalVerts = fernCount * VERTS_PER_FERN;
 	uint totalPrims = fernCount * PRIMS_PER_FERN;
-
 	SetMeshOutputsEXT(totalVerts, totalPrims);
 
-	vec3 upRef     = (abs(data.groundNormal.y) > 0.999) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-	vec3 tangent   = normalize(cross(upRef, data.groundNormal));
-	vec3 bitangent = cross(data.groundNormal, tangent);
+	vec3  upRef     = (abs(data.groundNormal.y) > 0.999) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+	vec3  tangent   = normalize(cross(upRef, data.groundNormal));
+	vec3  bitangent = cross(data.groundNormal, tangent);
 
-	vec4 fernBottom = mix(vec4(0.03, 0.18, 0.05, 1.0), data.colorBottom, 0.35);
-	vec4 fernTop    = mix(vec4(0.12, 0.58, 0.14, 1.0), data.colorTop, 0.35);
-
-	mat3  viewRot     = mat3(uViewMatrix);
-	vec3  worldUp     = vec3(0.0, 1.0, 0.0);
-	float slopeFactor = smoothstep(0.02, 0.40, 1.0 - data.groundNormal.y);
-	vec3  baseDir     = normalize(mix(data.groundNormal, worldUp, 0.30 + 0.35 * slopeFactor));
-	vec3  upperDir    = normalize(mix(data.groundNormal, worldUp, 0.82 + 0.18 * slopeFactor));
+	mat3  viewRot          = mat3(uViewMatrix);
+	vec3  worldUp          = vec3(0.0, 1.0, 0.0);
+	float slopeFactor      = smoothstep(0.02, 0.40, 1.0 - data.groundNormal.y);
+	vec3  baseDir          = normalize(mix(data.groundNormal, worldUp, 0.30 + 0.35 * slopeFactor));
+	vec3  upperDir         = normalize(mix(data.groundNormal, worldUp, 0.82 + 0.18 * slopeFactor));
+	float waterSurfaceRelY = data.relPatchPos.y + data.waterDepth;
 
 	vec3  horizNormal = vec3(data.groundNormal.x, 0.0, data.groundNormal.z);
 	float horizLen    = length(horizNormal);
@@ -112,7 +127,27 @@ void main() {
 		uint fernSeed  = data.patchSeed ^ (fernId * 747796405u + 2891336453u);
 		uint frondSeed = fernSeed ^ (frondIdx * 2654435761u + 1013904223u);
 
-		// Rosette center projected onto terrain tangent plane
+		bool isAquatic;
+		uint variant = selectFernVariant(data.patchSeed, fernSeed, data.waterDepth, isAquatic);
+
+		vec4 fernBottom, fernTop;
+		if (variant == 0u) {
+			fernBottom = mix(vec4(0.03, 0.18, 0.05, 1.0), data.colorBottom, 0.35);
+			fernTop    = mix(vec4(0.12, 0.58, 0.14, 1.0), data.colorTop, 0.35);
+		} else if (variant == 1u) {
+			fernBottom = mix(vec4(0.05, 0.22, 0.04, 1.0), data.colorBottom, 0.30);
+			fernTop    = mix(vec4(0.24, 0.64, 0.12, 1.0), data.colorTop, 0.30);
+		} else if (variant == 2u) {
+			fernBottom = mix(vec4(0.02, 0.14, 0.06, 1.0), data.colorBottom, 0.25);
+			fernTop    = mix(vec4(0.10, 0.46, 0.15, 1.0), data.colorTop, 0.25);
+		} else if (variant == 3u) {
+			fernBottom = vec4(0.03, 0.18, 0.12, 1.0);
+			fernTop    = vec4(0.09, 0.42, 0.24, 1.0);
+		} else {
+			fernBottom = vec4(0.04, 0.16, 0.11, 1.0);
+			fernTop    = vec4(0.14, 0.48, 0.28, 1.0);
+		}
+
 		float alpha      = pcg_hash(fernSeed + 1u) * TAU;
 		float r          = data.patchRadius * sqrt(pcg_hash(fernSeed + 2u));
 		vec2  diskOffset = vec2(cos(alpha), sin(alpha)) * r;
@@ -124,59 +159,81 @@ void main() {
 		vec3  frondDir   = tangent * cos(frondYaw) + bitangent * sin(frondYaw);
 		vec3  sideVec    = normalize(cross(data.groundNormal, frondDir));
 
-		float fernHeight = (2.0 + pcg_hash(fernSeed + 4u) * 0.50) * data.heightScale;
+		float hMult      = (variant == 1u) ? 1.18 : (variant == 2u) ? 1.25 : (variant == 4u) ? 1.10 : 1.0;
+		float wMult      = (variant == 1u) ? 0.72 : (variant == 3u) ? 0.80 : (variant == 4u) ? 0.58 : 1.0;
+		float fernHeight = (2.0 + pcg_hash(fernSeed + 4u) * 0.50) * data.heightScale * hMult;
 		float frondLen   = fernHeight * (0.80 + pcg_hash(frondSeed + 2u) * 0.25);
-		float maxWidth   = (5.0 + pcg_hash(fernSeed + 5u) * 0.10) * data.widthScale * 1.6;
+		float maxWidth   = (5.0 + pcg_hash(fernSeed + 5u) * 0.10) * data.widthScale * 1.6 * wMult;
 
-		// Directional compliance + per-frond gust flutter
-		float compliance    = (1.0 - data.rigidity) * (0.85 + 0.30 * pcg_hash(frondSeed + 3u));
-		float load          = min(windSpeed * compliance * 0.70, frondLen * 0.72);
-		float alignment     = dot(frondDir, windDir); // +1 = leeward, -1 = windward
-		float sideSign      = (dot(sideVec, windDir) >= 0.0) ? 1.0 : -1.0;
+		float t = float(row) / float(CROSS_SECTIONS - 1u);
+		vec3  spinePos;
 
-		float frondPhase    = dot((p0 + uCameraPosition.xyz).xz + frondDir.xz * 0.5, windDir.xz) * 2.4 + float(frondIdx) * 1.73;
-		float gustFlutter   = sin(data.windTime * 4.6 + frondPhase) * (0.045 * frondLen * data.windCrest * compliance);
+		if (variant >= 3u) {
+			// Submerged Java fern / hornwort: more upright with slow harmonic current wave
+			float instDepth = max(waterSurfaceRelY - p0.y, 0.25);
+			float subLen    = min(frondLen, max(instDepth - 0.08, 0.25) * 1.15);
+			float phase     = dot((p0 + uCameraPosition.xyz).xz, windDir.xz) * 0.8 + float(frondIdx) * 1.3;
+			float wave      = sin(t * 5.2 - data.windTime * 1.05 + phase);
+			float spread    = (variant == 3u) ? 0.50 : 0.32;
+			vec3  leanVec   = normalize(mix(worldUp, frondDir, spread));
+			spinePos        = p0 + leanVec * (subLen * t)
+			                + windDir * (windSpeed * 0.55 * t * t * subLen * 0.6)
+			                + sideVec * (wave * 0.12 * subLen * t);
+		} else {
+			float compliance    = (1.0 - data.rigidity) * (0.85 + 0.30 * pcg_hash(frondSeed + 3u));
+			float load          = min(windSpeed * compliance * 0.70, frondLen * 0.72);
+			float alignment     = dot(frondDir, windDir);
+			float sideSign      = (dot(sideVec, windDir) >= 0.0) ? 1.0 : -1.0;
 
-		// Windward fronds lift & deflect around the rosette; leeward fronds streamline downward
-		float verticalLift  = mix(0.28, -0.22, alignment * 0.5 + 0.5) * load;
-		float lateralSwirl  = (1.0 - abs(alignment)) * sideSign * (0.28 * load) + gustFlutter;
-		vec3  frondBend     = windDir * load + sideVec * lateralSwirl + upperDir * (verticalLift + gustFlutter * 0.5);
+			float frondPhase    = dot((p0 + uCameraPosition.xyz).xz + frondDir.xz * 0.5, windDir.xz) * 2.4 + float(frondIdx) * 1.73;
+			float gustFlutter   = sin(data.windTime * 4.6 + frondPhase) * (0.045 * frondLen * data.windCrest * compliance);
 
-		// Base curves upward out of the slope before arching outward; uphill fronds lift & shorten
-		float uphillDot     = dot(frondDir, uphillDir);
-		float slopeLift     = slopeFactor * (0.14 + 0.22 * max(0.0, uphillDot));
-		float downhillDroop = slopeFactor * 0.16 * max(0.0, -uphillDot);
-		float radialScale   = 1.0 - 0.45 * max(0.0, uphillDot) * slopeFactor;
+			float verticalLift  = mix(0.28, -0.22, alignment * 0.5 + 0.5) * load;
+			float lateralSwirl  = (1.0 - abs(alignment)) * sideSign * (0.28 * load) + gustFlutter;
+			vec3  frondBend     = windDir * load + sideVec * lateralSwirl + upperDir * (verticalLift + gustFlutter * 0.5);
 
-		vec3 p1 = p0 + baseDir * (frondLen * (0.42 + slopeLift * 0.5))
-		             + upperDir * (frondLen * (0.16 + slopeLift * 0.5))
-		             + frondDir * (frondLen * 0.40 * radialScale)
-		             + frondBend * 0.22;
-		vec3 p2 = p0 + upperDir * (frondLen * max(0.08, 0.24 + slopeLift - downhillDroop))
-		             + frondDir * (frondLen * 0.96 * radialScale)
-		             + frondBend;
-		makePersistentLength(p0, p1, p2, frondLen);
+			float uphillDot     = dot(frondDir, uphillDir);
+			float slopeLift     = slopeFactor * (0.14 + 0.22 * max(0.0, uphillDot));
+			float downhillDroop = slopeFactor * 0.16 * max(0.0, -uphillDot);
+			float radialScale   = 1.0 - 0.45 * max(0.0, uphillDot) * slopeFactor;
+			float archRad       = (variant == 1u || variant == 2u) ? 0.78 : 0.96;
 
-		float t            = float(row) / float(CROSS_SECTIONS - 1u);
-		float widthProfile = smoothstep(0.0, 0.25, t) * (1.0 - t * 0.85);
-		float halfW        = maxWidth * widthProfile;
+			vec3 p1 = p0 + baseDir * (frondLen * (0.42 + slopeLift * 0.5))
+			             + upperDir * (frondLen * (0.16 + slopeLift * 0.5))
+			             + frondDir * (frondLen * 0.40 * radialScale * archRad)
+			             + frondBend * 0.22;
+			vec3 p2 = p0 + upperDir * (frondLen * max(0.08, ((variant == 1u || variant == 2u) ? 0.46 : 0.24) + slopeLift - downhillDroop))
+			             + frondDir * (frondLen * archRad * radialScale)
+			             + frondBend;
+			makePersistentLength(p0, p1, p2, frondLen);
+			spinePos = evalBezier(p0, p1, p2, t);
+		}
 
-		vec3 spinePos   = evalBezier(p0, p1, p2, t);
-		vec3 relPos     = spinePos + sideVec * (edgeSign * halfW);
+		float widthProfile = (variant == 3u)
+			? (smoothstep(0.0, 0.20, t) * (1.0 - t * 0.52))
+			: (smoothstep(0.0, 0.25, t) * (1.0 - t * 0.85));
+		float halfW  = maxWidth * widthProfile;
+		vec3  relPos = spinePos + sideVec * (edgeSign * halfW);
+		if (variant >= 3u) {
+			relPos.y = min(relPos.y, waterSurfaceRelY - 0.06);
+		}
 
-		// Rosette-dome normal + subtle central-rachis V-fold for even directional shading
-		vec3 domeNormal = normalize((relPos - rosettePos) + data.groundNormal * max(fernHeight * 1.15, 0.30) + sideVec * (edgeSign * 0.16));
+		// Pure upward rosette dome; foliage.frag adds rachis + leaflet curvature via inTangent
+		vec3 domeNormal = normalize((relPos - rosettePos) + data.groundNormal * max(fernHeight * 1.15, 0.30));
 		vec3 normal     = normalize(mix(data.groundNormal, domeNormal, mix(0.20, 0.55, t)));
 
-		vec4 tipShade   = vec4(clamp(fernTop.rgb * (1.0 + 0.22 * data.windCrest), 0.0, 1.0), fernTop.a);
+		vec4 tipShade   = (variant >= 3u)
+			? fernTop
+			: vec4(clamp(fernTop.rgb * (1.0 + 0.22 * data.windCrest), 0.0, 1.0), fernTop.a);
 		vec3 viewPos    = viewRot * relPos;
 
 		gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
 		outWorldPos[v]                    = relPos + uCameraPosition.xyz;
 		outNormal[v]                      = normal;
+		outTangent[v]                     = sideVec;
 		outUV[v]                          = vec2(edgeSign * 0.5 + 0.5, t);
-		outColor[v]                       = mix(fernBottom, tipShade, t);
-		outMaterialType[v]                = 1u;
+		outColor[v]                       = vec4(mix(fernBottom.rgb, tipShade.rgb, t), 1.0);
+		outMaterialType[v]                = 1u | (variant << 8u) | (uint(isAquatic) << 16u);
 		outFade[v]                        = data.fade;
 	}
 
@@ -185,11 +242,8 @@ void main() {
 		uint localPrim   = p % PRIMS_PER_FROND;
 		uint quadIdx     = localPrim >> 1u;
 		uint vBase       = frondGlobal * VERTS_PER_FROND + quadIdx * 2u;
-
-		uvec3 tri = ((localPrim & 1u) == 0u)
+		gl_PrimitiveTriangleIndicesEXT[p] = ((localPrim & 1u) == 0u)
 			? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
 			: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
-
-		gl_PrimitiveTriangleIndicesEXT[p] = tri;
 	}
 }

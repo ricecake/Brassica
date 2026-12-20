@@ -46,7 +46,7 @@ namespace brassica {
 
 		render::NodeServices services{};
 		render::ShaderSet<
-			render::ShaderStage<TaskShader, "shaders/understory.task">,
+			render::ShaderStage<TaskShader, "shaders/foliage.task">,
 			render::ShaderStage<MeshShader, Spec.meshShader>,
 			render::ShaderStage<FragmentShader, "shaders/foliage.frag">>
 			shaders{};

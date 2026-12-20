@@ -3,11 +3,28 @@
 
 #define WORKGROUP_SIZE  64u
 #define MAX_BLADES      32u
-#define CROSS_SECTIONS  4u   // 3 segments along blade
-#define VERTS_PER_BLADE 8u   // CROSS_SECTIONS * 2
-#define PRIMS_PER_BLADE 6u   // (CROSS_SECTIONS - 1) * 2
-#define MAX_VERTS       (MAX_BLADES * VERTS_PER_BLADE)
-#define MAX_PRIMS       (MAX_BLADES * PRIMS_PER_BLADE)
+#define CROSS_SECTIONS  4u   // 3 segments along grass / eelgrass ribbon
+#define VERTS_PER_BLADE 8u
+#define PRIMS_PER_BLADE 6u
+
+// Bull kelp: stipe (8x2=16v, 14p) + crossed float bulb (2x4=8v, 4p) + 4 trailing fronds (4x10=40v, 32p)
+#define MAX_BULL_KELP    3u
+#define BULL_STIPE_SECS  8u
+#define BULL_FRONDS      4u
+#define BULL_FROND_SECS  5u
+#define VERTS_PER_BULL   64u
+#define PRIMS_PER_BULL   50u
+
+// Giant kelp: stipe (9x2=18v, 16p) + 10 alternating blades (10x10=100v, 80p)
+#define MAX_GIANT_KELP    2u
+#define GIANT_STIPE_SECS  9u
+#define GIANT_BLADES      10u
+#define GIANT_BLADE_SECS  5u
+#define VERTS_PER_GIANT   118u
+#define PRIMS_PER_GIANT   96u
+
+#define MAX_VERTS 256u
+#define MAX_PRIMS 192u
 
 layout(local_size_x = WORKGROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
 layout(triangles, max_vertices = MAX_VERTS, max_primitives = MAX_PRIMS) out;
@@ -15,11 +32,11 @@ layout(triangles, max_vertices = MAX_VERTS, max_primitives = MAX_PRIMS) out;
 #include "bindless.glsl"
 #include "common.glsl"
 
-struct GrassPatchPayload {
+struct FoliagePatchPayload {
 	vec3  relPatchPos;
 	float patchRadius;
 	vec3  groundNormal;
-	float targetBlades;
+	float instanceCount;
 	vec3  windVec;
 	uint  patchSeed;
 	vec4  colorBottom;
@@ -31,10 +48,13 @@ struct GrassPatchPayload {
 	float fade;
 	float clumpLeanYaw;
 	float windCrest;
-	uint  _pad0;
+	float windTime;
+	float waterDepth;
+	float habitatFlag;
+	vec2  _pad0;
 };
 
-taskPayloadSharedEXT GrassPatchPayload patches[32];
+taskPayloadSharedEXT FoliagePatchPayload patches[32];
 
 layout(location = 0) out vec3      outWorldPos[];
 layout(location = 1) out vec3      outNormal[];
@@ -42,6 +62,9 @@ layout(location = 2) out vec2      outUV[];
 layout(location = 3) out vec4      outColor[];
 layout(location = 4) flat out uint outMaterialType[];
 layout(location = 5) out float     outFade[];
+layout(location = 6) out vec3      outTangent[];
+
+const float kGoldenAngle = 2.39996323;
 
 // Jahrmann & Wimmer (i3D 2017): preserves quadratic Bezier arc length under deflection
 void makePersistentLength(vec3 p0, inout vec3 p1, inout vec3 p2, float targetLen) {
@@ -65,46 +88,65 @@ vec3 evalBezierDerivative(vec3 p0, vec3 p1, vec3 p2, float t) {
 	return 2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1);
 }
 
-void buildBlade(
-	GrassPatchPayload patchData,
-	vec3              tangent,
-	vec3              bitangent,
-	uint              bladeId,
-	float             lodFracScale,
-	out vec3          p0,
-	out vec3          p1,
-	out vec3          p2,
-	out vec3          sideVec,
-	out float         baseWidth,
-	out vec4          tipColor
+vec3 evalKelpStipe(
+	vec3  p0,
+	float t,
+	float kelpLen,
+	float maxClimb,
+	vec3  currentDir,
+	vec3  currentSide,
+	float time,
+	float phase,
+	float swayAmp
+) {
+	float yRaw   = kelpLen * t;
+	float n      = yRaw / max(maxClimb, 0.05);
+	float n2     = n * n;
+	// Smoothly approaches maxClimb below the water plane; excess length trails downstream
+	float climb  = maxClimb * n * inversesqrt(sqrt(1.0 + n2 * n2));
+	float excess = max(yRaw - climb, 0.0);
+	float wave1  = sin(t * 7.5 - time * 1.05 + phase);
+	float wave2  = cos(t * 3.8 - time * 0.62 + phase * 1.3);
+	return p0
+		+ vec3(0.0, climb, 0.0)
+		+ currentDir * (excess * 0.90 + t * t * swayAmp * 0.85 + wave2 * 0.22 * t)
+		+ currentSide * (wave1 * swayAmp * t);
+}
+
+void buildGrassBlade(
+	FoliagePatchPayload patchData,
+	vec3                tangent,
+	vec3                bitangent,
+	uint                bladeId,
+	float               lodFracScale,
+	out vec3            p0,
+	out vec3            p1,
+	out vec3            p2,
+	out vec3            sideVec,
+	out float           baseWidth,
+	out vec4            tipColor
 ) {
 	uint seed = patchData.patchSeed ^ (bladeId * 747796405u + 2891336453u);
 
-	// 1. Uniform area disk scatter projected onto the terrain tangent plane
 	float alpha      = pcg_hash(seed + 1u) * TAU;
 	float r          = patchData.patchRadius * sqrt(pcg_hash(seed + 2u));
 	vec2  diskOffset = vec2(cos(alpha), sin(alpha)) * r;
 	p0               = patchData.relPatchPos + tangent * diskOffset.x + bitangent * diskOffset.y;
 
-	// 2. Clump-coherent blade yaw: fans outward from clump center + subtle per-blade jitter
 	float radialFan  = mix(patchData.clumpLeanYaw, alpha, 0.55);
 	float beta       = radialFan + (pcg_hash(seed + 3u) * 2.0 - 1.0) * 0.55;
 	vec3  bladeDir   = tangent * cos(beta) + bitangent * sin(beta);
 	sideVec          = normalize(cross(patchData.groundNormal, bladeDir));
 
-	// 3. Tight secondary per-blade variation (primary variation is clump-level in task shader)
 	float height     = (0.85 + pcg_hash(seed + 4u) * 0.30) * patchData.heightScale * lodFracScale;
 	baseWidth        = (0.55 + pcg_hash(seed + 5u) * 0.25) * patchData.widthScale * lodFracScale * patchData.coverageWidthBoost;
 
-	// 4. Negative gravitropism curve at the base + smooth progressive Bezier arc
 	vec3  worldUp     = vec3(0.0, 1.0, 0.0);
 	float slopeFactor = smoothstep(0.02, 0.42, 1.0 - patchData.groundNormal.y);
 
-	// Base emerges out of the slope to clear the hillside; upper blade turns vertical before arching
-	vec3 baseDir  = normalize(mix(patchData.groundNormal, worldUp, 0.30 + 0.35 * slopeFactor));
-	vec3 upperDir = normalize(mix(patchData.groundNormal, worldUp, 0.78 + 0.22 * slopeFactor));
+	vec3  baseDir     = normalize(mix(patchData.groundNormal, worldUp, 0.30 + 0.35 * slopeFactor));
+	vec3  upperDir    = normalize(mix(patchData.groundNormal, worldUp, 0.78 + 0.22 * slopeFactor));
 
-	// Lift/shorten uphill-leaning blades so they don't stab back into the slope
 	vec3  horizNormal = vec3(patchData.groundNormal.x, 0.0, patchData.groundNormal.z);
 	float horizLen    = length(horizNormal);
 	vec3  uphillDir   = (horizLen > 1e-4) ? (-horizNormal / horizLen) : vec3(0.0);
@@ -122,83 +164,443 @@ void buildBlade(
 
 	makePersistentLength(p0, p1, p2, height);
 
-	// 5. Subtle blade tint + Ghost of Tsushima wind-wave crest sheen
 	float shadeJitter = (pcg_hash(seed + 7u) * 2.0 - 1.0) * 0.06;
 	vec3  crestTint   = patchData.colorTop.rgb * (0.28 * patchData.windCrest);
 	tipColor          = vec4(clamp(patchData.colorTop.rgb + shadeJitter + crestTint, 0.0, 1.0), patchData.colorTop.a);
 }
 
 void main() {
-	uint tid               = gl_LocalInvocationID.x;
-	GrassPatchPayload data = patches[gl_WorkGroupID.x];
+	uint tid                 = gl_LocalInvocationID.x;
+	FoliagePatchPayload data = patches[gl_WorkGroupID.x];
 
-	float targetBlades = clamp(data.targetBlades, 0.0, float(MAX_BLADES));
-	uint  bladeCount   = uint(ceil(targetBlades));
-	if (bladeCount == 0u) {
+	float targetCount = clamp(data.instanceCount, 0.0, float(MAX_BLADES));
+	if (targetCount <= 0.0) {
 		SetMeshOutputsEXT(0u, 0u);
 		return;
 	}
 
-	float fracPart      = fract(targetBlades);
-	float lastBladeFrac = (fracPart > 0.0) ? fracPart : 1.0;
+	vec3  upRef     = (abs(data.groundNormal.y) > 0.999) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+	vec3  tangent   = normalize(cross(upRef, data.groundNormal));
+	vec3  bitangent = cross(data.groundNormal, tangent);
+	mat3  viewRot   = mat3(uViewMatrix);
+	vec3  worldUp   = vec3(0.0, 1.0, 0.0);
 
-	uint totalVerts = bladeCount * VERTS_PER_BLADE;
-	uint totalPrims = bladeCount * PRIMS_PER_BLADE;
+	float waterDepth       = data.waterDepth;
+	float waterSurfaceRelY = data.relPatchPos.y + waterDepth;
 
-	SetMeshOutputsEXT(totalVerts, totalPrims);
+	vec3  horizWind    = vec3(data.windVec.x, 0.0, data.windVec.z);
+	float curSpeed     = length(horizWind);
+	vec3  currentDir   = (curSpeed > 1e-4) ? (horizWind / curSpeed) : vec3(0.866, 0.0, 0.5);
+	vec3  currentSide  = normalize(cross(worldUp, currentDir));
+	float widthComp    = clamp(sqrt(max(data.coverageWidthBoost, 1.0)), 1.0, 2.5);
+	float kelpScatterR = min(data.patchRadius, 5.0);
 
-	vec3 upRef     = (abs(data.groundNormal.y) > 0.999) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-	vec3 tangent   = normalize(cross(upRef, data.groundNormal));
-	vec3 bitangent = cross(data.groundNormal, tangent);
+	// Uniform per-patch mode selection:
+	// < 0.45m: grass (dry or shallow wet) | 0.45..2.2m: eelgrass/dulse | 2.2..6.0m: bull kelp | >= 6.0m: giant kelp
+	uint mode = (waterDepth < 0.45) ? 0u
+	          : (waterDepth < 2.20) ? 1u
+	          : (waterDepth < 6.00) ? 2u
+	          : 3u;
 
-	mat3 viewRot   = mat3(uViewMatrix);
+	if (mode == 0u) {
+		// ------------------------------------------------------------------
+		// MODE 0: Terrestrial & shallow wet grass (preserves existing look)
+		// ------------------------------------------------------------------
+		uint  bladeCount    = uint(ceil(targetCount));
+		float fracPart      = fract(targetCount);
+		float lastBladeFrac = (fracPart > 0.0) ? fracPart : 1.0;
 
-	for (uint v = tid; v < totalVerts; v += WORKGROUP_SIZE) {
-		uint  bladeId   = v / VERTS_PER_BLADE;
-		uint  localVert = v % VERTS_PER_BLADE;
-		uint  row       = localVert >> 1u;
-		float edgeSign  = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
+		uint totalVerts = bladeCount * VERTS_PER_BLADE;
+		uint totalPrims = bladeCount * PRIMS_PER_BLADE;
+		SetMeshOutputsEXT(totalVerts, totalPrims);
 
-		float lodFrac   = (bladeId == bladeCount - 1u) ? lastBladeFrac : 1.0;
+		uint matPacked = 0u | (uint(waterDepth > 0.05) << 16u);
 
-		vec3  p0, p1, p2, sideVec;
-		float baseWidth;
-		vec4  tipColor;
-		buildBlade(data, tangent, bitangent, bladeId, lodFrac, p0, p1, p2, sideVec, baseWidth, tipColor);
+		for (uint v = tid; v < totalVerts; v += WORKGROUP_SIZE) {
+			uint  bladeId   = v / VERTS_PER_BLADE;
+			uint  localVert = v % VERTS_PER_BLADE;
+			uint  row       = localVert >> 1u;
+			float edgeSign  = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
+			float lodFrac   = (bladeId == bladeCount - 1u) ? lastBladeFrac : 1.0;
 
-		float t          = float(row) / float(CROSS_SECTIONS - 1u);
-		float halfW      = 0.5 * baseWidth * (1.0 - t * t);
+			vec3  p0, p1, p2, sideVec;
+			float baseWidth;
+			vec4  tipColor;
+			buildGrassBlade(data, tangent, bitangent, bladeId, lodFrac, p0, p1, p2, sideVec, baseWidth, tipColor);
 
-		vec3  spinePos   = evalBezier(p0, p1, p2, t);
-		vec3  spineDeriv = normalize(evalBezierDerivative(p0, p1, p2, t));
+			float t         = float(row) / float(CROSS_SECTIONS - 1u);
+			float halfW     = 0.5 * baseWidth * (1.0 - t * t);
+			vec3  spinePos  = evalBezier(p0, p1, p2, t);
+			vec3  relPos    = spinePos + sideVec * (edgeSign * halfW);
+			vec3  clumpDome = normalize((relPos - data.relPatchPos) + data.groundNormal * max(data.heightScale * 1.25, 0.25));
+			vec3  normal    = normalize(mix(data.groundNormal, clumpDome, mix(0.15, 0.55, t)));
+			vec3  viewPos   = viewRot * relPos;
 
-		// Geometric normal with subtle cross-blade V-fold curvature, blended into groundNormal
-		// so blades integrate smoothly with terrain lighting instead of shading dark/noisy.
-		vec3 relPos    = spinePos + sideVec * (edgeSign * halfW);
-		vec3 clumpDome = normalize((relPos - data.relPatchPos) + data.groundNormal * max(data.heightScale * 1.25, 0.25));
-		vec3 normal    = normalize(mix(data.groundNormal, clumpDome, mix(0.15, 0.55, t)));
+			gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+			outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+			outNormal[v]                      = normal;
+			outTangent[v]                     = sideVec;
+			outUV[v]                          = vec2(edgeSign * 0.5 + 0.5, t);
+			outColor[v]                       = vec4(mix(data.colorBottom.rgb, tipColor.rgb, t), 1.0);
+			outMaterialType[v]                = matPacked;
+			outFade[v]                        = data.fade;
+		}
 
-		vec3  viewPos    = viewRot * relPos;
+		for (uint p = tid; p < totalPrims; p += WORKGROUP_SIZE) {
+			uint bladeId   = p / PRIMS_PER_BLADE;
+			uint localPrim = p % PRIMS_PER_BLADE;
+			uint quadIdx   = localPrim >> 1u;
+			uint vBase     = bladeId * VERTS_PER_BLADE + quadIdx * 2u;
+			gl_PrimitiveTriangleIndicesEXT[p] = ((localPrim & 1u) == 0u)
+				? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
+				: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
+		}
+	} else if (mode == 1u) {
+		// ------------------------------------------------------------------
+		// MODE 1: Shallow seaweed (eelgrass ribbons & reddish-brown dulse)
+		// ------------------------------------------------------------------
+		uint bladeCount = clamp(uint(ceil(targetCount)), 1u, MAX_BLADES);
+		uint totalVerts = bladeCount * VERTS_PER_BLADE;
+		uint totalPrims = bladeCount * PRIMS_PER_BLADE;
+		SetMeshOutputsEXT(totalVerts, totalPrims);
 
-		gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
-		outWorldPos[v]                    = relPos + uCameraPosition.xyz;
-		outNormal[v]                      = normal;
-		outUV[v]                          = vec2(edgeSign * 0.5 + 0.5, t);
-		outColor[v]                       = mix(data.colorBottom, tipColor, t);
-		outMaterialType[v]                = 0u;
-		outFade[v]                        = data.fade;
-	}
+		uint dominantVar = (pcg_hash(data.patchSeed + 71u) < 0.72) ? 0u : 1u;
 
-	for (uint p = tid; p < totalPrims; p += WORKGROUP_SIZE) {
-		uint bladeId   = p / PRIMS_PER_BLADE;
-		uint localPrim = p % PRIMS_PER_BLADE;
-		uint quadIdx   = localPrim >> 1u;
-		uint vBase     = bladeId * VERTS_PER_BLADE + quadIdx * 2u;
+		for (uint v = tid; v < totalVerts; v += WORKGROUP_SIZE) {
+			uint  bladeId   = v / VERTS_PER_BLADE;
+			uint  localVert = v % VERTS_PER_BLADE;
+			uint  row       = localVert >> 1u;
+			float edgeSign  = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
 
-		uvec3 tri = ((localPrim & 1u) == 0u)
-			? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
-			: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
+			uint  seed      = data.patchSeed ^ (bladeId * 747796405u + 2891336453u);
+			bool  mutate    = pcg_hash(seed + 13u) < 0.18;
+			uint  variant   = mutate ? (1u - dominantVar) : dominantVar;
 
-		gl_PrimitiveTriangleIndicesEXT[p] = tri;
+			float alpha      = pcg_hash(seed + 1u) * TAU;
+			float r          = data.patchRadius * sqrt(pcg_hash(seed + 2u));
+			vec2  diskOffset = vec2(cos(alpha), sin(alpha)) * r;
+			vec3  p0         = data.relPatchPos + tangent * diskOffset.x + bitangent * diskOffset.y;
+			float instDepth  = max(waterSurfaceRelY - p0.y, 0.10);
+			float maxClimb   = max(instDepth - 0.12, 0.08);
+
+			float yaw        = pcg_hash(seed + 3u) * TAU;
+			vec3  bladeSide  = normalize(vec3(cos(yaw), 0.0, sin(yaw)));
+
+			float rawLen     = (variant == 0u)
+				? (0.65 + pcg_hash(seed + 4u) * 1.15)
+				: (0.45 + pcg_hash(seed + 4u) * 0.70);
+			float ribbonLen  = rawLen * min(max(instDepth * 0.95, 0.55), 1.65);
+			float baseW      = ((variant == 0u) ? 0.085 : 0.155) * (0.80 + 0.40 * pcg_hash(seed + 5u)) * widthComp;
+
+			float t          = float(row) / float(CROSS_SECTIONS - 1u);
+			float phase      = dot((p0 + uCameraPosition.xyz).xz, currentDir.xz) * 0.9 + pcg_hash(seed + 6u) * TAU;
+			float swayAmp    = (variant == 0u ? 0.24 : 0.16) * (0.6 + 0.8 * curSpeed);
+			float excess     = 0.0;
+
+			float yRaw       = ribbonLen * t;
+			float n          = yRaw / maxClimb;
+			float n2         = n * n;
+			float climb      = maxClimb * n * inversesqrt(sqrt(1.0 + n2 * n2));
+			excess           = max(yRaw - climb, 0.0);
+
+			vec3 spinePos    = p0
+				+ vec3(0.0, climb, 0.0)
+				+ currentDir * (excess * 0.88 + t * t * (0.28 + 0.35 * curSpeed))
+				+ currentSide * (sin(t * 5.2 - data.windTime * 1.15 + phase) * swayAmp * t);
+
+			// Slight helical ribbon twist along the blade
+			float twistAng   = sin(t * 3.1 - data.windTime * 0.85 + phase) * 0.45;
+			vec3  sideVec    = normalize(bladeSide * cos(twistAng) + currentDir * sin(twistAng));
+			float wProfile   = (variant == 0u) ? (1.0 - t * 0.72) : (smoothstep(0.0, 0.25, t) * (1.0 - t * 0.35));
+			vec3  relPos     = spinePos + sideVec * (edgeSign * baseW * wProfile);
+			relPos.y         = min(relPos.y, waterSurfaceRelY - 0.10);
+
+			vec3  baseCol    = (variant == 0u) ? vec3(0.05, 0.18, 0.07) : vec3(0.18, 0.07, 0.05);
+			vec3  tipCol     = (variant == 0u) ? vec3(0.12, 0.38, 0.14) : vec3(0.42, 0.15, 0.10);
+			float tintJit    = (pcg_hash(seed + 7u) * 2.0 - 1.0) * 0.05;
+			vec3  col        = clamp(mix(baseCol, tipCol, t) + tintJit, 0.0, 1.0);
+
+			vec3  normal     = normalize(mix(data.groundNormal, worldUp, 0.70));
+			vec3  viewPos    = viewRot * relPos;
+
+			gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+			outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+			outNormal[v]                      = normal;
+			outTangent[v]                     = sideVec;
+			outUV[v]                          = vec2(edgeSign * 0.5 + 0.5, t);
+			outColor[v]                       = vec4(col, 1.0);
+			outMaterialType[v]                = 4u | (variant << 8u) | (1u << 16u);
+			outFade[v]                        = data.fade;
+		}
+
+		for (uint p = tid; p < totalPrims; p += WORKGROUP_SIZE) {
+			uint bladeId   = p / PRIMS_PER_BLADE;
+			uint localPrim = p % PRIMS_PER_BLADE;
+			uint quadIdx   = localPrim >> 1u;
+			uint vBase     = bladeId * VERTS_PER_BLADE + quadIdx * 2u;
+			gl_PrimitiveTriangleIndicesEXT[p] = ((localPrim & 1u) == 0u)
+				? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
+				: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
+		}
+	} else if (mode == 2u) {
+		// ------------------------------------------------------------------
+		// MODE 2: Mid-depth bull kelp (stipe + float bulb + 4 trailing fronds)
+		// ------------------------------------------------------------------
+		uint kelpCount  = clamp(uint(ceil(targetCount * 0.10)), 1u, MAX_BULL_KELP);
+		uint totalVerts = kelpCount * VERTS_PER_BULL;
+		uint totalPrims = kelpCount * PRIMS_PER_BULL;
+		SetMeshOutputsEXT(totalVerts, totalPrims);
+
+		uint matPacked = 4u | (3u << 8u) | (1u << 16u);
+
+		for (uint v = tid; v < totalVerts; v += WORKGROUP_SIZE) {
+			uint plantId   = v / VERTS_PER_BULL;
+			uint localVert = v % VERTS_PER_BULL;
+
+			uint  plantSeed = data.patchSeed ^ (plantId * 747796405u + 2891336453u);
+			float alpha     = pcg_hash(plantSeed + 1u) * TAU;
+			float r         = kelpScatterR * sqrt(pcg_hash(plantSeed + 2u));
+			vec2  diskOff   = vec2(cos(alpha), sin(alpha)) * r;
+			vec3  p0        = data.relPatchPos + tangent * diskOff.x + bitangent * diskOff.y;
+			float instDepth = max(waterSurfaceRelY - p0.y, 0.5);
+			float maxClimb  = max(instDepth - 0.22, 0.25);
+			float kelpLen   = instDepth * (0.98 + 0.22 * pcg_hash(plantSeed + 3u));
+			float phase     = dot((p0 + uCameraPosition.xyz).xz, currentDir.xz) * 0.25 + pcg_hash(plantSeed + 4u) * TAU;
+			float swayAmp   = 0.35 + 0.50 * curSpeed;
+			float bulbRad   = (0.13 + 0.05 * pcg_hash(plantSeed + 5u)) * min(widthComp, 1.8);
+			float bulbH     = bulbRad * 2.2;
+
+			vec3  stipeTop  = evalKelpStipe(p0, 1.0, kelpLen, maxClimb, currentDir, currentSide, data.windTime, phase, swayAmp);
+			vec3  stipePrev = evalKelpStipe(p0, 0.86, kelpLen, maxClimb, currentDir, currentSide, data.windTime, phase, swayAmp);
+			vec3  tipDir    = normalize(stipeTop - stipePrev);
+
+			vec3  relPos;
+			vec3  normal;
+			vec3  outTan;
+			vec2  uv;
+			vec4  color;
+
+			if (localVert < 16u) {
+				// Stipe: 8 cross-sections
+				uint  row      = localVert >> 1u;
+				float edgeSign = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
+				float t        = float(row) / float(BULL_STIPE_SECS - 1u);
+				vec3  sp       = evalKelpStipe(p0, t, kelpLen, maxClimb, currentDir, currentSide, data.windTime, phase, swayAmp);
+				float halfW    = mix(0.055, 0.085, t * t) * min(widthComp, 1.8);
+				vec3  sideVec  = normalize(cross(worldUp, currentDir));
+				relPos         = sp + sideVec * (edgeSign * halfW);
+				relPos.y       = min(relPos.y, waterSurfaceRelY - 0.14);
+				normal         = normalize(mix(worldUp, currentSide * edgeSign, 0.25));
+				outTan         = sideVec;
+				uv             = vec2(edgeSign * 0.5 + 0.5, t);
+				color          = vec4(mix(vec3(0.11, 0.14, 0.04), vec3(0.28, 0.24, 0.07), t), 0.0);
+			} else if (localVert < 24u) {
+				// Swollen float bulb: 2 crossed vertical quads
+				uint  bl       = localVert - 16u;
+				uint  cardIdx  = bl >> 2u;
+				uint  cv       = bl & 3u;
+				float cu       = float(cv & 1u);
+				float cvy      = float(cv >> 1u);
+				vec3  cardDir  = (cardIdx == 0u) ? currentSide : normalize(cross(tipDir, currentSide));
+				vec3  bulbMid  = stipeTop + tipDir * (bulbH * 0.30);
+				relPos         = bulbMid + cardDir * ((cu * 2.0 - 1.0) * bulbRad) + tipDir * ((cvy - 0.5) * bulbH);
+				relPos.y       = min(relPos.y, waterSurfaceRelY - 0.10);
+				normal         = normalize(mix(worldUp, tipDir, 0.5));
+				outTan         = cardDir;
+				uv             = vec2(cu, cvy);
+				color          = vec4(0.36, 0.30, 0.07, 0.40);
+			} else {
+				// 4 streaming canopy fronds attached at bulb apex
+				uint  fl       = localVert - 24u;
+				uint  frondIdx = fl / (BULL_FROND_SECS * 2u);
+				uint  fv       = fl % (BULL_FROND_SECS * 2u);
+				uint  row      = fv >> 1u;
+				float edgeSign = ((fv & 1u) == 0u) ? -1.0 : 1.0;
+				float t        = float(row) / float(BULL_FROND_SECS - 1u);
+
+				uint  fSeed    = plantSeed ^ (frondIdx * 2654435761u + 1013904223u);
+				float fanOff   = (float(frondIdx) - 1.5) * 0.42 + (pcg_hash(fSeed + 1u) - 0.5) * 0.25;
+				float fLen     = (1.6 + pcg_hash(fSeed + 2u) * 1.8);
+				float fWidth   = (0.09 + 0.04 * pcg_hash(fSeed + 3u)) * widthComp;
+				float fPhase   = phase + float(frondIdx) * 1.4;
+
+				vec3  anchor   = stipeTop + tipDir * (bulbH * 0.48);
+				vec3  fDir     = normalize(currentDir + currentSide * fanOff);
+				vec3  fSide    = normalize(cross(worldUp, fDir));
+				vec3  sp       = anchor
+					+ fDir * (fLen * t)
+					+ fSide * (sin(t * 6.5 - data.windTime * 1.35 + fPhase) * 0.28 * t)
+					+ vec3(0.0, sin(t * 4.5 - data.windTime * 0.9 + fPhase) * 0.14 * t - 0.18 * t, 0.0);
+				float wProf    = smoothstep(0.0, 0.15, t) * (1.0 - t * 0.72);
+				relPos         = sp + fSide * (edgeSign * fWidth * max(wProf, 0.22));
+				relPos.y       = min(relPos.y, waterSurfaceRelY - 0.12);
+				normal         = normalize(mix(worldUp, fSide * edgeSign, 0.20));
+				outTan         = fSide;
+				uv             = vec2(edgeSign * 0.5 + 0.5, t);
+				color          = vec4(mix(vec3(0.24, 0.22, 0.05), vec3(0.46, 0.34, 0.08), t), 1.0);
+			}
+
+			vec3 viewPos = viewRot * relPos;
+			gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+			outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+			outNormal[v]                      = normal;
+			outTangent[v]                     = outTan;
+			outUV[v]                          = uv;
+			outColor[v]                       = color;
+			outMaterialType[v]                = matPacked;
+			outFade[v]                        = data.fade;
+		}
+
+		for (uint p = tid; p < totalPrims; p += WORKGROUP_SIZE) {
+			uint plantId   = p / PRIMS_PER_BULL;
+			uint localPrim = p % PRIMS_PER_BULL;
+			uint pBase     = plantId * VERTS_PER_BULL;
+			uvec3 tri;
+			if (localPrim < 14u) {
+				uint quadIdx = localPrim >> 1u;
+				uint vBase   = pBase + quadIdx * 2u;
+				tri = ((localPrim & 1u) == 0u)
+					? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
+					: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
+			} else if (localPrim < 18u) {
+				uint bp      = localPrim - 14u;
+				uint cardIdx = bp >> 1u;
+				uint vBase   = pBase + 16u + cardIdx * 4u;
+				tri = ((bp & 1u) == 0u)
+					? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
+					: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
+			} else {
+				uint fp       = localPrim - 18u;
+				uint frondIdx = fp >> 3u;
+				uint quadIdx  = (fp & 7u) >> 1u;
+				uint vBase    = pBase + 24u + frondIdx * (BULL_FROND_SECS * 2u) + quadIdx * 2u;
+				tri = ((fp & 1u) == 0u)
+					? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
+					: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
+			}
+			gl_PrimitiveTriangleIndicesEXT[p] = tri;
+		}
+	} else {
+		// ------------------------------------------------------------------
+		// MODE 3: Deep giant kelp (stipe + 10 alternating gas-bladder blades)
+		// ------------------------------------------------------------------
+		uint kelpCount  = clamp(uint(ceil(targetCount * 0.0625)), 1u, MAX_GIANT_KELP);
+		uint totalVerts = kelpCount * VERTS_PER_GIANT;
+		uint totalPrims = kelpCount * PRIMS_PER_GIANT;
+		SetMeshOutputsEXT(totalVerts, totalPrims);
+
+		uint matPacked = 4u | (2u << 8u) | (1u << 16u);
+
+		for (uint v = tid; v < totalVerts; v += WORKGROUP_SIZE) {
+			uint stalkId   = v / VERTS_PER_GIANT;
+			uint localVert = v % VERTS_PER_GIANT;
+
+			uint  stalkSeed = data.patchSeed ^ (stalkId * 747796405u + 2891336453u);
+			float alpha     = pcg_hash(stalkSeed + 1u) * TAU;
+			float r         = kelpScatterR * sqrt(pcg_hash(stalkSeed + 2u));
+			vec2  diskOff   = vec2(cos(alpha), sin(alpha)) * r;
+			vec3  p0        = data.relPatchPos + tangent * diskOff.x + bitangent * diskOff.y;
+			float instDepth = max(waterSurfaceRelY - p0.y, 1.0);
+			float maxClimb  = max(instDepth - 0.14, 0.5);
+			float kelpLen   = instDepth * (1.15 + 0.45 * pcg_hash(stalkSeed + 3u));
+			float stalkYaw  = pcg_hash(stalkSeed + 4u) * TAU;
+			float phase     = dot((p0 + uCameraPosition.xyz).xz, currentDir.xz) * 0.2 + pcg_hash(stalkSeed + 5u) * TAU;
+			float swayAmp   = 0.45 + 0.65 * curSpeed;
+
+			vec3  relPos;
+			vec3  normal;
+			vec3  outTan;
+			vec2  uv;
+			vec4  color;
+
+			if (localVert < 18u) {
+				uint  row      = localVert >> 1u;
+				float edgeSign = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
+				float t        = float(row) / float(GIANT_STIPE_SECS - 1u);
+				vec3  sp       = evalKelpStipe(p0, t, kelpLen, maxClimb, currentDir, currentSide, data.windTime, phase, swayAmp);
+				float twist    = t * 4.5 + phase;
+				vec3  sideVec  = normalize(currentSide * cos(twist) + currentDir * sin(twist));
+				float halfW    = mix(0.085, 0.045, t) * min(widthComp, 1.8);
+				relPos         = sp + sideVec * (edgeSign * halfW);
+				relPos.y       = min(relPos.y, waterSurfaceRelY - 0.12);
+				normal         = normalize(mix(worldUp, sideVec * edgeSign, 0.25));
+				outTan         = sideVec;
+				uv             = vec2(edgeSign * 0.5 + 0.5, t);
+				color          = vec4(mix(vec3(0.10, 0.13, 0.03), vec3(0.24, 0.20, 0.05), t), 0.0);
+			} else {
+				uint  bl       = localVert - 18u;
+				uint  bladeIdx = bl / (GIANT_BLADE_SECS * 2u);
+				uint  bv       = bl % (GIANT_BLADE_SECS * 2u);
+				uint  row      = bv >> 1u;
+				float edgeSign = ((bv & 1u) == 0u) ? -1.0 : 1.0;
+				float t        = float(row) / float(GIANT_BLADE_SECS - 1u);
+
+				uint  bSeed    = stalkSeed ^ (bladeIdx * 2654435761u + 1013904223u);
+				float nodeFrac = float(bladeIdx) / float(GIANT_BLADES - 1u);
+				float nodeT    = mix(0.14, 0.96, nodeFrac);
+				vec3  anchor   = evalKelpStipe(p0, nodeT, kelpLen, maxClimb, currentDir, currentSide, data.windTime, phase, swayAmp);
+
+				float yaw      = stalkYaw + float(bladeIdx) * kGoldenAngle;
+				vec3  rawDir   = vec3(cos(yaw), 0.0, sin(yaw));
+				vec3  bDir     = normalize(rawDir * 0.45 + currentDir * 0.85 + vec3(0.0, mix(0.25, 0.05, nodeFrac), 0.0));
+				vec3  bSide    = normalize(cross(worldUp, bDir));
+				float bLen     = (1.15 + 0.85 * pcg_hash(bSeed + 1u)) * clamp(instDepth * 0.14, 0.75, 2.1);
+				float bMaxW    = (0.16 + 0.08 * pcg_hash(bSeed + 2u)) * widthComp;
+				float bPhase   = phase + float(bladeIdx) * 1.17;
+
+				vec3  sp       = anchor
+					+ bDir * (bLen * t)
+					+ bSide * (sin(t * 5.8 - data.windTime * 1.25 + bPhase) * 0.22 * t)
+					+ vec3(0.0, sin(t * 3.8 - data.windTime * 0.85 + bPhase) * 0.12 * t - 0.20 * t * t, 0.0);
+
+				// Keep base wide enough for foliage.frag's gas-bladder silhouette below v = 0.17
+				float wProf    = mix(0.68, 1.0, smoothstep(0.0, 0.25, t)) * (1.0 - t * 0.58);
+				relPos         = sp + bSide * (edgeSign * bMaxW * wProf);
+				relPos.y       = min(relPos.y, waterSurfaceRelY - 0.10);
+
+				vec3  baseCol  = mix(vec3(0.14, 0.20, 0.04), vec3(0.26, 0.24, 0.05), nodeFrac);
+				vec3  tipCol   = mix(vec3(0.28, 0.30, 0.06), vec3(0.46, 0.36, 0.08), nodeFrac);
+				float jit      = (pcg_hash(bSeed + 3u) * 2.0 - 1.0) * 0.04;
+				vec3  col      = clamp(mix(baseCol, tipCol, t) + jit, 0.0, 1.0);
+
+				normal         = normalize(mix(worldUp, bSide * edgeSign, 0.22));
+				outTan         = bSide;
+				uv             = vec2(edgeSign * 0.5 + 0.5, t);
+				color          = vec4(col, 1.0);
+			}
+
+			vec3 viewPos = viewRot * relPos;
+			gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+			outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+			outNormal[v]                      = normal;
+			outTangent[v]                     = outTan;
+			outUV[v]                          = uv;
+			outColor[v]                       = color;
+			outMaterialType[v]                = matPacked;
+			outFade[v]                        = data.fade;
+		}
+
+		for (uint p = tid; p < totalPrims; p += WORKGROUP_SIZE) {
+			uint stalkId   = p / PRIMS_PER_GIANT;
+			uint localPrim = p % PRIMS_PER_GIANT;
+			uint sBase     = stalkId * VERTS_PER_GIANT;
+			uvec3 tri;
+			if (localPrim < 16u) {
+				uint quadIdx = localPrim >> 1u;
+				uint vBase   = sBase + quadIdx * 2u;
+				tri = ((localPrim & 1u) == 0u)
+					? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
+					: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
+			} else {
+				uint bp       = localPrim - 16u;
+				uint bladeIdx = bp / 8u;
+				uint quadIdx  = (bp % 8u) >> 1u;
+				uint vBase    = sBase + 18u + bladeIdx * (GIANT_BLADE_SECS * 2u) + quadIdx * 2u;
+				tri = ((bp & 1u) == 0u)
+					? uvec3(vBase + 0u, vBase + 1u, vBase + 2u)
+					: uvec3(vBase + 1u, vBase + 3u, vBase + 2u);
+			}
+			gl_PrimitiveTriangleIndicesEXT[p] = tri;
+		}
 	}
 }

@@ -3,12 +3,11 @@
 
 #define WORKGROUP_SIZE    64u
 #define MAX_FLOWERS       6u
-#define STEM_SECTIONS     4u   // 3 stem segments = 8 vertices, 6 triangles
-#define PETAL_VERTS       8u   // 1 center disk + 8 radial petal vertices = 9 vertices, 8 triangles
-#define VERTS_PER_FLOWER  17u  // 8 stem + 9 head
-#define PRIMS_PER_FLOWER  14u  // 6 stem + 8 head
-#define MAX_VERTS         (MAX_FLOWERS * VERTS_PER_FLOWER) // 102
-#define MAX_PRIMS         (MAX_FLOWERS * PRIMS_PER_FLOWER) // 84
+#define STEM_SECTIONS     4u   // verts 0..7, prims 0..5
+#define VERTS_PER_FLOWER  40u  // 8 stem + 8 leaves/pads + 24 head
+#define PRIMS_PER_FLOWER  32u  // 6 stem + 4 leaves/pads + 22 head
+#define MAX_VERTS         (MAX_FLOWERS * VERTS_PER_FLOWER) // 240
+#define MAX_PRIMS         (MAX_FLOWERS * PRIMS_PER_FLOWER) // 192
 
 layout(local_size_x = WORKGROUP_SIZE, local_size_y = 1, local_size_z = 1) in;
 layout(triangles, max_vertices = MAX_VERTS, max_primitives = MAX_PRIMS) out;
@@ -16,25 +15,29 @@ layout(triangles, max_vertices = MAX_VERTS, max_primitives = MAX_PRIMS) out;
 #include "bindless.glsl"
 #include "common.glsl"
 
-struct UnderstoryPatchPayload {
+struct FoliagePatchPayload {
 	vec3  relPatchPos;
 	float patchRadius;
 	vec3  groundNormal;
-	uint  instanceCount;
+	float instanceCount;
 	vec3  windVec;
 	uint  patchSeed;
 	vec4  colorBottom;
 	vec4  colorTop;
 	float heightScale;
 	float widthScale;
+	float coverageWidthBoost;
 	float rigidity;
 	float fade;
+	float clumpLeanYaw;
 	float windCrest;
 	float windTime;
+	float waterDepth;
+	float habitatFlag;
 	vec2  _pad0;
 };
 
-taskPayloadSharedEXT UnderstoryPatchPayload patches[32];
+taskPayloadSharedEXT FoliagePatchPayload patches[32];
 
 layout(location = 0) out vec3      outWorldPos[];
 layout(location = 1) out vec3      outNormal[];
@@ -42,6 +45,7 @@ layout(location = 2) out vec2      outUV[];
 layout(location = 3) out vec4      outColor[];
 layout(location = 4) flat out uint outMaterialType[];
 layout(location = 5) out float     outFade[];
+layout(location = 6) out vec3      outTangent[];
 
 void makePersistentLength(vec3 p0, inout vec3 p1, inout vec3 p2, float targetLen) {
 	float chordLen  = length(p2 - p0);
@@ -64,11 +68,80 @@ vec3 evalBezierDerivative(vec3 p0, vec3 p1, vec3 p2, float t) {
 	return 2.0 * (1.0 - t) * (p1 - p0) + 2.0 * t * (p2 - p1);
 }
 
-void main() {
-	uint tid                    = gl_LocalInvocationID.x;
-	UnderstoryPatchPayload data = patches[gl_WorkGroupID.x];
+// Shared identically between vertex and primitive loops so topologies always match.
+uint getFlowerVariant(uint patchSeed, uint flowerSeed, float waterDepth, out bool isAquatic) {
+	if (waterDepth > 0.45) {
+		isAquatic = true;
+		return 6u; // Floating water lily / lotus
+	}
+	if (waterDepth > 0.18) {
+		isAquatic = true;
+		uint dom  = 6u + (uint(pcg_hash(patchSeed + 97u) * 3.0) % 3u); // 6 lily, 7 cattail, 8 iris
+		bool mut  = pcg_hash(flowerSeed + 13u) < 0.20;
+		return mut ? (6u + (uint(pcg_hash(flowerSeed + 19u) * 3.0) % 3u)) : dom;
+	}
+	if (waterDepth > -0.05) {
+		isAquatic = true;
+		uint dom  = (pcg_hash(patchSeed + 97u) < 0.60) ? 7u : 8u; // cattail / water iris
+		bool mut  = pcg_hash(flowerSeed + 13u) < 0.20;
+		return mut ? (15u - dom) : dom;
+	}
+	isAquatic = false;
+	uint dom  = uint(pcg_hash(patchSeed + 97u) * 6.0) % 6u;
+	bool mut  = pcg_hash(flowerSeed + 13u) < 0.20;
+	return mut ? (uint(pcg_hash(flowerSeed + 19u) * 6.0) % 6u) : dom;
+}
 
-	uint flowerCount = clamp(data.instanceCount, 0u, MAX_FLOWERS);
+vec3 selectPetalPalette(uint patchSeed, uint flowerSeed, uint variant, vec3 biomeTint) {
+	// Colony-coherent hue with occasional mutation
+	bool mut = pcg_hash(flowerSeed + 23u) < 0.18;
+	float h  = pcg_hash((mut ? flowerSeed : patchSeed) + 29u);
+	vec3 col;
+
+	if (variant == 6u) { // Lotus / water lily
+		col = (h < 0.40) ? vec3(0.96, 0.94, 0.92)
+		    : (h < 0.78) ? vec3(0.96, 0.64, 0.76)
+		    : vec3(0.88, 0.28, 0.56);
+	} else if (variant == 8u) { // Water iris
+		col = (h < 0.60) ? vec3(0.42, 0.26, 0.86)
+		    : (h < 0.85) ? vec3(0.96, 0.80, 0.16)
+		    : vec3(0.68, 0.52, 0.94);
+	} else if (variant == 0u) { // Daisy
+		col = (h < 0.55) ? vec3(0.97, 0.96, 0.94)
+		    : (h < 0.80) ? vec3(0.98, 0.84, 0.18)
+		    : vec3(0.95, 0.72, 0.82);
+	} else if (variant == 2u) { // Tulip
+		col = (h < 0.30) ? vec3(0.92, 0.18, 0.24)
+		    : (h < 0.60) ? vec3(0.96, 0.76, 0.14)
+		    : (h < 0.82) ? vec3(0.92, 0.34, 0.62)
+		    : vec3(0.56, 0.22, 0.82);
+	} else if (variant == 3u) { // Bluebell
+		col = (h < 0.55) ? vec3(0.32, 0.44, 0.92)
+		    : (h < 0.85) ? vec3(0.58, 0.42, 0.90)
+		    : vec3(0.92, 0.93, 0.98);
+	} else if (variant == 4u) { // Lupine / lavender spike
+		col = (h < 0.50) ? vec3(0.50, 0.30, 0.88)
+		    : (h < 0.80) ? vec3(0.84, 0.30, 0.62)
+		    : vec3(0.32, 0.42, 0.86);
+	} else if (variant == 5u) { // Umbel cluster
+		col = (h < 0.50) ? vec3(0.96, 0.96, 0.92)
+		    : (h < 0.80) ? vec3(0.96, 0.86, 0.24)
+		    : vec3(0.94, 0.62, 0.78);
+	} else { // Wildflower / poppy
+		col = (h < 0.28) ? vec3(0.98, 0.82, 0.16)
+		    : (h < 0.56) ? vec3(0.94, 0.30, 0.18)
+		    : (h < 0.80) ? vec3(0.95, 0.36, 0.62)
+		    : vec3(0.42, 0.52, 0.94);
+	}
+
+	return clamp(mix(col, biomeTint, 0.08), 0.0, 1.0);
+}
+
+void main() {
+	uint tid                 = gl_LocalInvocationID.x;
+	FoliagePatchPayload data = patches[gl_WorkGroupID.x];
+
+	uint flowerCount = clamp(uint(data.instanceCount + 0.5), 0u, MAX_FLOWERS);
 	if (flowerCount == 0u) {
 		SetMeshOutputsEXT(0u, 0u);
 		return;
@@ -76,18 +149,18 @@ void main() {
 
 	uint totalVerts = flowerCount * VERTS_PER_FLOWER;
 	uint totalPrims = flowerCount * PRIMS_PER_FLOWER;
-
 	SetMeshOutputsEXT(totalVerts, totalPrims);
 
-	vec3 upRef     = (abs(data.groundNormal.y) > 0.999) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
-	vec3 tangent   = normalize(cross(upRef, data.groundNormal));
-	vec3 bitangent = cross(data.groundNormal, tangent);
+	vec3  upRef     = (abs(data.groundNormal.y) > 0.999) ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0);
+	vec3  tangent   = normalize(cross(upRef, data.groundNormal));
+	vec3  bitangent = cross(data.groundNormal, tangent);
 
-	mat3  viewRot     = mat3(uViewMatrix);
-	vec3  worldUp     = vec3(0.0, 1.0, 0.0);
-	float slopeFactor = smoothstep(0.02, 0.40, 1.0 - data.groundNormal.y);
-	vec3  baseDir     = normalize(mix(data.groundNormal, worldUp, 0.28 + 0.35 * slopeFactor));
-	vec3  upperDir    = normalize(mix(data.groundNormal, worldUp, 0.80 + 0.20 * slopeFactor));
+	mat3  viewRot          = mat3(uViewMatrix);
+	vec3  worldUp          = vec3(0.0, 1.0, 0.0);
+	float slopeFactor      = smoothstep(0.02, 0.40, 1.0 - data.groundNormal.y);
+	vec3  baseDir          = normalize(mix(data.groundNormal, worldUp, 0.28 + 0.35 * slopeFactor));
+	vec3  upperDir         = normalize(mix(data.groundNormal, worldUp, 0.80 + 0.20 * slopeFactor));
+	float waterSurfaceRelY = data.relPatchPos.y + data.waterDepth;
 
 	vec3  horizNormal = vec3(data.groundNormal.x, 0.0, data.groundNormal.z);
 	float horizLen    = length(horizNormal);
@@ -103,8 +176,9 @@ void main() {
 		uint localVert = v % VERTS_PER_FLOWER;
 
 		uint seed = data.patchSeed ^ (flowerId * 747796405u + 2891336453u);
+		bool isAquatic;
+		uint variant = getFlowerVariant(data.patchSeed, seed, data.waterDepth, isAquatic);
 
-		// Scatter flower base in terrain tangent plane
 		float alpha      = pcg_hash(seed + 1u) * TAU;
 		float r          = data.patchRadius * sqrt(pcg_hash(seed + 2u));
 		vec2  diskOffset = vec2(cos(alpha), sin(alpha)) * r;
@@ -114,97 +188,310 @@ void main() {
 		vec3  leanDir    = tangent * cos(beta) + bitangent * sin(beta);
 		vec3  sideVec    = normalize(cross(data.groundNormal, leanDir));
 
+		float instDepth  = max(waterSurfaceRelY - p0.y, 0.0);
 		float height     = (0.55 + pcg_hash(seed + 4u) * 0.35) * data.heightScale;
-		float stemWidth  = (0.5 + pcg_hash(seed + 5u) * 0.025) * data.widthScale;
+		if (variant == 4u) height *= 1.32;
+		if (variant == 7u || variant == 8u) height = instDepth + (0.65 + pcg_hash(seed + 4u) * 0.45) * max(data.heightScale, 0.55);
 
-		// Cantilever stem deflection + top-heavy blossom bob/nod in gusts
+		float stemWidth  = max((0.5 + pcg_hash(seed + 5u) * 0.025) * data.widthScale, 0.018);
 		float compliance = (1.0 - data.rigidity) * (0.85 + 0.30 * pcg_hash(seed + 6u));
 		float load       = min(windSpeed * compliance * 0.80, height * 0.78);
 		float stemPhase  = dot((p0 + uCameraPosition.xyz).xz, windDir.xz) * 2.2 + pcg_hash(seed + 7u) * TAU;
 		float nodOsc     = sin(data.windTime * 3.4 + stemPhase) * (0.075 * height * data.windCrest * compliance);
 		float swayOsc    = cos(data.windTime * 2.7 + stemPhase * 1.3) * (0.045 * height * data.windCrest * compliance);
 
-		float uphillDot  = max(0.0, dot(leanDir, uphillDir));
-		vec3  archDir    = normalize(leanDir + worldUp * (uphillDot * slopeFactor * 0.85));
-		float archScale  = 1.0 - 0.50 * uphillDot * slopeFactor;
+		vec3 p1, p2;
+		float bendRatio;
+		float waveBob = 0.0;
 
-		vec3  windBend   = windDir * max(load + nodOsc, 0.0) + windCross * swayOsc;
-		vec3  totalBend  = archDir * (height * 0.16 * archScale) + windBend;
-		float bendRatio  = clamp(length(totalBend) / max(height, 1e-4), 0.0, 1.0);
+		if (variant == 6u) {
+			// Water lily: flexible submerged stem rises to the bobbing water surface
+			vec2  wXZ   = (p0 + uCameraPosition.xyz).xz;
+			waveBob     = sin(wXZ.x * 0.45 + wXZ.y * 0.32 + data.windTime * 1.35) * 0.025;
+			float topY  = waterSurfaceRelY + 0.01 + waveBob;
+			vec2  drift = windDir.xz * min(windSpeed * 0.45 * max(instDepth, 0.25), 0.65)
+			            + windCross.xz * (sin(data.windTime * 1.0 + stemPhase) * 0.08);
+			p2          = vec3(p0.x + drift.x, topY, p0.z + drift.y);
+			p1          = mix(p0, p2, 0.50) + vec3(0.0, max(instDepth, 0.15) * 0.12, 0.0) - vec3(drift.x, 0.0, drift.y) * 0.25;
+			bendRatio   = 0.12;
+		} else {
+			float uphillDot = max(0.0, dot(leanDir, uphillDir));
+			vec3  archDir   = normalize(leanDir + worldUp * (uphillDot * slopeFactor * 0.85));
+			float archScale = 1.0 - 0.50 * uphillDot * slopeFactor;
+			// Allow bidirectional sway instead of clipping backward oscillation at 0
+			vec3  windBend  = windDir * (load + nodOsc) + windCross * swayOsc;
+			vec3  archAmt   = (variant == 4u || variant == 7u || variant == 8u) ? vec3(0.0) : (archDir * (height * 0.16 * archScale));
+			vec3  totalBend = archAmt + windBend;
+			bendRatio       = clamp(length(totalBend) / max(height, 1e-4), 0.0, 1.0);
 
-		vec3 p1 = p0 + baseDir * (height * (0.52 - 0.06 * bendRatio)) + totalBend * 0.16;
-		vec3 p2 = p1 + upperDir * (height * (0.48 - 0.02 * bendRatio)) + totalBend * 0.84;
-		makePersistentLength(p0, p1, p2, height);
+			if (variant == 3u) {
+				// Bell flower: shepherd's-crook arch dipping below p1
+				p1 = p0 + baseDir * (height * 0.72) + totalBend * 0.25;
+				p2 = p1 + archDir * (height * 0.34) - upperDir * (height * 0.22) + totalBend * 0.75;
+			} else {
+				p1 = p0 + baseDir * (height * (0.52 - 0.06 * bendRatio)) + totalBend * 0.16;
+				p2 = p1 + upperDir * (height * (0.48 - 0.02 * bendRatio)) + totalBend * 0.84;
+			}
+			makePersistentLength(p0, p1, p2, height);
+		}
 
-		vec3  relPos;
-		vec3  normal;
-		vec2  uv;
-		vec4  color;
+		vec3  rawTip      = normalize(evalBezierDerivative(p0, p1, p2, 1.0));
+		vec3  tipTangent  = (variant == 6u)
+			? normalize(worldUp + windDir * 0.06)
+			: normalize(rawTip + windDir * (0.28 * bendRatio));
+		vec3  frameRef    = (abs(dot(tipTangent, tangent)) > 0.92) ? bitangent : tangent;
+		vec3  headForward = normalize(cross(frameRef, tipTangent));
+		vec3  headRight   = cross(tipTangent, headForward);
+
+		float headSize    = (variant == 6u)
+			? clamp(0.42 * data.heightScale, 0.26, 0.56)
+			: clamp(height * 0.42, 0.16, 0.68);
+		vec3  petalCol    = selectPetalPalette(data.patchSeed, seed, variant, data.colorTop.rgb);
+		if (variant != 6u) {
+			petalCol = clamp(petalCol * (1.0 + 0.14 * data.windCrest), 0.0, 1.0);
+		}
+		vec3  stemCol     = isAquatic ? mix(data.colorBottom.rgb, vec3(0.05, 0.22, 0.09), 0.55) : data.colorBottom.rgb;
+
+		vec3  relPos = p2;
+		vec3  normal = data.groundNormal;
+		vec3  outTan = headRight;
+		vec2  uv     = vec2(0.5);
+		vec4  color  = vec4(stemCol, 0.0);
 
 		if (localVert < 8u) {
+			// Stem ribbon
 			uint  row      = localVert >> 1u;
 			float edgeSign = ((localVert & 1u) == 0u) ? -1.0 : 1.0;
-			float t        = (float(row) / float(STEM_SECTIONS - 1u)) * 0.92;
+			float t        = (float(row) / float(STEM_SECTIONS - 1u)) * 0.96;
 			float halfW    = 0.5 * stemWidth * (1.0 - t * 0.35);
-
-			vec3 spinePos  = evalBezier(p0, p1, p2, t);
-			relPos         = spinePos + sideVec * (edgeSign * halfW);
+			vec3  sp       = evalBezier(p0, p1, p2, t);
+			relPos         = sp + sideVec * (edgeSign * halfW);
 			vec3 domeNorm  = normalize((relPos - p0) + data.groundNormal * max(height, 0.25));
 			normal         = normalize(mix(data.groundNormal, domeNorm, mix(0.15, 0.40, t)));
+			outTan         = sideVec;
 			uv             = vec2(edgeSign * 0.5 + 0.5, t);
-			color          = data.colorBottom;
-		} else {
-			// Gimbal-safe blossom basis oriented to the bent stem tip + subtle wind-nod pitch
-			vec3 rawTip      = normalize(evalBezierDerivative(p0, p1, p2, 1.0));
-			vec3 tipTangent  = normalize(rawTip + windDir * (0.28 * bendRatio));
-			vec3 frameRef    = (abs(dot(tipTangent, tangent)) > 0.92) ? bitangent : tangent;
-			vec3 headForward = normalize(cross(frameRef, tipTangent));
-			vec3 headRight   = cross(tipTangent, headForward);
+			color          = vec4(stemCol, 0.0);
+		} else if (localVert < 16u) {
+			// Two basal/stem leaves OR two notched floating lily pads (variant 6)
+			uint  lv      = localVert - 8u;
+			uint  leafIdx = lv >> 2u;
+			uint  cv      = lv & 3u;
+			float cu      = float(cv & 1u);
+			float cvy     = float(cv >> 1u);
 
-			float hue = pcg_hash(seed + 9u);
-			vec4  petalColor;
-			if (hue < 0.25) {
-				petalColor = vec4(0.98, 0.85, 0.15, 1.0);
-			} else if (hue < 0.50) {
-				petalColor = vec4(0.95, 0.25, 0.55, 1.0);
-			} else if (hue < 0.75) {
-				petalColor = vec4(0.55, 0.30, 0.90, 1.0);
+			if (variant == 6u) {
+				float padYaw   = pcg_hash(seed + 31u + leafIdx * 7u) * TAU;
+				float padRad   = clamp((leafIdx == 0u ? 0.52 : 0.38) * data.heightScale, 0.28, 0.70);
+				float offDist  = (leafIdx == 0u) ? (padRad * 0.35) : (padRad * 1.15);
+				float offAng   = pcg_hash(seed + 41u) * TAU + float(leafIdx) * 2.75;
+				vec3  padCtr   = vec3(p2.x + cos(offAng) * offDist, waterSurfaceRelY + (leafIdx == 0u ? 0.025 : 0.032) + waveBob, p2.z + sin(offAng) * offDist);
+				vec3  padRight = vec3(cos(padYaw), 0.0, sin(padYaw));
+				vec3  padFwd   = vec3(-padRight.z, 0.0, padRight.x);
+				relPos         = padCtr + padRight * ((cu * 2.0 - 1.0) * padRad) + padFwd * ((cvy * 2.0 - 1.0) * padRad);
+				normal         = worldUp;
+				outTan         = padRight;
+				uv             = vec2(cu, cvy);
+				color          = vec4(mix(vec3(0.06, 0.24, 0.08), vec3(0.14, 0.38, 0.12), float(leafIdx) * 0.5), 0.50);
 			} else {
-				petalColor = vec4(0.95, 0.95, 0.98, 1.0);
+				float lt      = (leafIdx == 0u) ? 0.22 : 0.38;
+				float lYaw    = beta + ((leafIdx == 0u) ? 1.2 : -1.2);
+				vec3  lDir    = normalize(tangent * cos(lYaw) + bitangent * sin(lYaw) + worldUp * ((variant >= 7u) ? 2.2 : 0.65));
+				vec3  lSide   = normalize(cross(worldUp, lDir));
+				float lLen    = (variant >= 7u) ? (height * 0.72) : (height * 0.36);
+				float lHalfW  = (variant >= 7u) ? 0.055 : max(stemWidth * 1.6, 0.05);
+				vec3  anchor  = evalBezier(p0, p1, p2, lt);
+				relPos        = anchor + lDir * (cvy * lLen) + lSide * ((cu * 2.0 - 1.0) * lHalfW);
+				normal        = normalize(mix(data.groundNormal, worldUp, 0.55));
+				outTan        = lSide;
+				uv            = vec2(cu, cvy);
+				color         = vec4(mix(stemCol, stemCol * 1.25, cvy), 0.0);
 			}
-			petalColor.rgb = clamp(petalColor.rgb * (1.0 + 0.14 * data.windCrest), 0.0, 1.0);
+		} else {
+			// Blossom head (verts 16..39)
+			uint hv = localVert - 16u;
 
-			if (localVert == 8u) {
-				relPos = p2 + tipTangent * (height * 0.03);
-				normal = normalize(mix(data.groundNormal, tipTangent, 0.65));
-				uv     = vec2(0.5, 0.5);
-				color  = vec4(0.98, 0.80, 0.20, 1.0);
-			} else {
-				uint  petalIdx    = localVert - 9u;
-				uint  headProfile = uint(pcg_hash(seed + 8u) * 4.0) & 3u;
-				float headSize    = height * 0.42;
-				float pAngle      = float(petalIdx) * (TAU / float(PETAL_VERTS));
-
-				float radProfile  = 1.0;
-				float lift        = 0.08;
-				if (headProfile == 0u) {
-					radProfile = ((petalIdx & 1u) == 0u) ? 1.0 : 0.5;
-				} else if (headProfile == 1u) {
-					radProfile = 0.85;
-					lift       = -0.35;
-				} else if (headProfile == 2u) {
-					radProfile = ((petalIdx & 1u) == 0u) ? 1.1 : 0.35;
-				} else {
-					radProfile = 0.6 + 0.5 * sin(pAngle * 2.0);
+			if (variant <= 1u) {
+				// Daisy (0) / Wildflower (1): 12-gon flat fan with polar cutout
+				if (hv == 0u) {
+					relPos = p2 + tipTangent * (headSize * 0.06);
+					normal = normalize(mix(data.groundNormal, tipTangent, 0.65));
+					uv     = vec2(0.5);
+					color  = vec4(petalCol, 1.0);
+				} else if (hv <= 12u) {
+					float ang  = float(hv - 1u) * (TAU / 12.0);
+					vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+					relPos     = p2 + (rDir + tipTangent * 0.10) * headSize;
+					normal     = normalize(mix(data.groundNormal, normalize(tipTangent + rDir * 0.40), 0.65));
+					uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.5;
+					color      = vec4(petalCol, 1.0);
 				}
-
-				vec3 radialDir = headRight * cos(pAngle) + headForward * sin(pAngle);
-				vec3 pOffset   = (radialDir * radProfile + tipTangent * lift) * headSize;
-
-				relPos = p2 + pOffset;
-				normal = normalize(mix(data.groundNormal, normalize(tipTangent + radialDir * 0.45), 0.65));
-				uv     = vec2(0.5) + vec2(cos(pAngle), sin(pAngle)) * 0.5;
-				color  = petalColor;
+			} else if (variant == 2u) {
+				// Tulip / Cup: base + mid-ring (6) + upper rim (6)
+				if (hv == 0u) {
+					relPos = p2;
+					normal = tipTangent;
+					uv     = vec2(0.5);
+					color  = vec4(petalCol * 0.72, 1.0);
+				} else if (hv <= 6u) {
+					float ang  = float(hv - 1u) * (TAU / 6.0);
+					vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+					relPos     = p2 + (rDir * 0.58 + tipTangent * 0.42) * headSize;
+					normal     = normalize(mix(worldUp, normalize(rDir + tipTangent * 0.6), 0.5));
+					uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.28;
+					color      = vec4(petalCol * 0.90, 1.0);
+				} else if (hv <= 12u) {
+					float ang  = float(hv - 7u) * (TAU / 6.0);
+					vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+					relPos     = p2 + (rDir * 0.78 + tipTangent * 1.02) * headSize;
+					normal     = normalize(mix(worldUp, normalize(rDir + tipTangent * 0.8), 0.5));
+					uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.50;
+					color      = vec4(petalCol, 1.0);
+				}
+			} else if (variant == 3u) {
+				// Two hanging bells (7 verts each: 0..6, 7..13)
+				if (hv < 14u) {
+					uint  bellIdx  = hv / 7u;
+					uint  bv       = hv % 7u;
+					vec3  bAnchor  = (bellIdx == 0u) ? p2 : evalBezier(p0, p1, p2, 0.82);
+					vec3  bellDown = normalize(vec3(0.0, -1.0, 0.0) + windDir * (0.28 * bendRatio));
+					float bRad     = headSize * (bellIdx == 0u ? 0.58 : 0.48);
+					float bLen     = headSize * (bellIdx == 0u ? 0.78 : 0.65);
+					if (bv == 0u) {
+						relPos = bAnchor;
+						normal = worldUp;
+						uv     = vec2(0.5);
+						color  = vec4(petalCol * 0.75, 1.0);
+					} else {
+						float ang  = float(bv - 1u) * (TAU / 6.0);
+						vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+						relPos     = bAnchor + bellDown * bLen + rDir * bRad;
+						normal     = normalize(mix(worldUp, rDir * 0.75 + bellDown * 0.25, 0.55));
+						uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.50;
+						color      = vec4(petalCol, 1.0);
+					}
+				}
+			} else if (variant == 4u) {
+				// Vertical spike: 3 stacked floret collars (7 verts each)
+				if (hv < 21u) {
+					uint  cIdx   = hv / 7u;
+					uint  cv     = hv % 7u;
+					float tc     = 0.56 + float(cIdx) * 0.20;
+					vec3  ctr    = evalBezier(p0, p1, p2, tc);
+					float cScale = (1.0 - float(cIdx) * 0.22) * headSize * 0.72;
+					vec3  colC   = mix(petalCol * 0.82, min(petalCol * 1.18, vec3(1.0)), float(cIdx) * 0.5);
+					if (cv == 0u) {
+						relPos = ctr;
+						normal = worldUp;
+						uv     = vec2(0.5);
+						color  = vec4(colC, 1.0);
+					} else {
+						float ang  = float(cv - 1u) * (TAU / 6.0) + float(cIdx) * 0.52;
+						vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+						relPos     = ctr + rDir * cScale - tipTangent * (cScale * 0.22);
+						normal     = normalize(mix(worldUp, normalize(rDir + tipTangent * 0.4), 0.55));
+						uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.50;
+						color      = vec4(colC, 1.0);
+					}
+				}
+			} else if (variant == 5u) {
+				// Umbel: 3 mini-heads clustered around p2 (7 verts each)
+				if (hv < 21u) {
+					uint  hIdx   = hv / 7u;
+					uint  cv     = hv % 7u;
+					float hAng   = float(hIdx) * (TAU / 3.0);
+					vec3  offDir = headRight * cos(hAng) + headForward * sin(hAng);
+					vec3  ctr    = p2 + offDir * (headSize * 0.42) + tipTangent * (headSize * (hIdx == 0u ? 0.14 : -0.02));
+					float mSize  = headSize * 0.56;
+					if (cv == 0u) {
+						relPos = ctr + tipTangent * (mSize * 0.05);
+						normal = normalize(mix(worldUp, tipTangent, 0.6));
+						uv     = vec2(0.5);
+						color  = vec4(petalCol, 1.0);
+					} else {
+						float ang  = float(cv - 1u) * (TAU / 6.0);
+						vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+						relPos     = ctr + (rDir + tipTangent * 0.10) * mSize;
+						normal     = normalize(mix(worldUp, normalize(tipTangent + rDir * 0.35), 0.6));
+						uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.50;
+						color      = vec4(petalCol, 1.0);
+					}
+				}
+			} else if (variant == 6u) {
+				// Aquatic Lotus: inner cupped 8-ring + outer flaring 8-ring (independent centers)
+				vec3 lotusCtr = vec3(p2.x, waterSurfaceRelY + 0.055 + waveBob, p2.z);
+				if (hv == 0u) {
+					relPos = lotusCtr + worldUp * 0.025;
+					normal = worldUp;
+					uv     = vec2(0.5);
+					color  = vec4(petalCol, 1.0);
+				} else if (hv <= 8u) {
+					float ang  = float(hv - 1u) * (TAU / 8.0);
+					vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+					relPos     = lotusCtr + (rDir * 0.64 + worldUp * 0.52) * headSize;
+					normal     = normalize(mix(worldUp, normalize(rDir + worldUp * 0.8), 0.45));
+					uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.50;
+					color      = vec4(min(petalCol * 1.05, vec3(1.0)), 1.0);
+				} else if (hv == 9u) {
+					relPos = lotusCtr;
+					normal = worldUp;
+					uv     = vec2(0.5);
+					color  = vec4(petalCol * 0.90, 1.0);
+				} else if (hv <= 17u) {
+					float ang  = (float(hv - 10u) + 0.5) * (TAU / 8.0);
+					vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+					relPos     = lotusCtr + (rDir * 1.02 + worldUp * 0.22) * headSize;
+					normal     = normalize(mix(worldUp, normalize(rDir + worldUp * 0.5), 0.45));
+					uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.50;
+					color      = vec4(petalCol, 1.0);
+				}
+			} else if (variant == 7u) {
+				// Aquatic Cattail: 2 crossed velvety brown head quads + slender tip spike
+				if (hv < 12u) {
+					uint  cardIdx = hv >> 2u;
+					uint  cv      = hv & 3u;
+					float cu      = float(cv & 1u);
+					float cvy     = float(cv >> 1u);
+					if (cardIdx < 2u) {
+						vec3  cSide = (cardIdx == 0u) ? headRight : headForward;
+						vec3  baseH = evalBezier(p0, p1, p2, 0.72);
+						vec3  topH  = evalBezier(p0, p1, p2, 0.94);
+						relPos      = mix(baseH, topH, cvy) + cSide * ((cu * 2.0 - 1.0) * 0.048);
+						normal      = normalize(mix(worldUp, tipTangent, 0.35));
+						outTan      = cSide;
+						uv          = vec2(cu, cvy);
+						color       = vec4(0.22, 0.11, 0.05, 0.85);
+					} else {
+						vec3  baseH = evalBezier(p0, p1, p2, 0.94);
+						vec3  topH  = p2 + tipTangent * 0.16;
+						relPos      = mix(baseH, topH, cvy) + headRight * ((cu * 2.0 - 1.0) * 0.016);
+						normal      = normalize(mix(worldUp, tipTangent, 0.5));
+						outTan      = headRight;
+						uv          = vec2(cu, cvy);
+						color       = vec4(0.46, 0.36, 0.18, 0.85);
+					}
+				}
+			} else {
+				// Aquatic Water Iris (8): 6 drooping falls + 6 upright standards
+				if (hv == 0u) {
+					relPos = p2 + tipTangent * 0.03;
+					normal = tipTangent;
+					uv     = vec2(0.5);
+					color  = vec4(petalCol, 1.0);
+				} else if (hv <= 6u) {
+					float ang  = float(hv - 1u) * (TAU / 6.0);
+					vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+					relPos     = p2 + (rDir * 1.04 - tipTangent * 0.34) * headSize;
+					normal     = normalize(mix(worldUp, normalize(rDir + tipTangent * 0.3), 0.55));
+					uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.50;
+					color      = vec4(petalCol, 1.0);
+				} else if (hv <= 12u) {
+					float ang  = (float(hv - 7u) + 0.5) * (TAU / 6.0);
+					vec3  rDir = headRight * cos(ang) + headForward * sin(ang);
+					relPos     = p2 + (rDir * 0.62 + tipTangent * 0.72) * headSize;
+					normal     = normalize(mix(worldUp, normalize(rDir + tipTangent * 0.8), 0.45));
+					uv         = vec2(0.5) + vec2(cos(ang), sin(ang)) * 0.50;
+					color      = vec4(min(petalCol * 1.12, vec3(1.0)), 1.0);
+				}
 			}
 		}
 
@@ -212,9 +499,10 @@ void main() {
 		gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
 		outWorldPos[v]                    = relPos + uCameraPosition.xyz;
 		outNormal[v]                      = normal;
+		outTangent[v]                     = outTan;
 		outUV[v]                          = uv;
 		outColor[v]                       = color;
-		outMaterialType[v]                = 2u;
+		outMaterialType[v]                = 2u | (variant << 8u) | (uint(isAquatic) << 16u);
 		outFade[v]                        = data.fade;
 	}
 
@@ -222,18 +510,88 @@ void main() {
 		uint flowerId  = p / PRIMS_PER_FLOWER;
 		uint localPrim = p % PRIMS_PER_FLOWER;
 		uint vBase     = flowerId * VERTS_PER_FLOWER;
+		uvec3 tri      = uvec3(vBase);
 
-		uvec3 tri;
 		if (localPrim < 6u) {
 			uint quadIdx = localPrim >> 1u;
 			uint sBase   = vBase + quadIdx * 2u;
 			tri = ((localPrim & 1u) == 0u)
 				? uvec3(sBase + 0u, sBase + 1u, sBase + 2u)
 				: uvec3(sBase + 1u, sBase + 3u, sBase + 2u);
+		} else if (localPrim < 10u) {
+			uint lp      = localPrim - 6u;
+			uint leafIdx = lp >> 1u;
+			uint lBase   = vBase + 8u + leafIdx * 4u;
+			tri = ((lp & 1u) == 0u)
+				? uvec3(lBase + 0u, lBase + 1u, lBase + 2u)
+				: uvec3(lBase + 1u, lBase + 3u, lBase + 2u);
 		} else {
-			uint i     = localPrim - 6u;
-			uint nextI = (i + 1u) & 7u;
-			tri = uvec3(vBase + 8u, vBase + 9u + i, vBase + 9u + nextI);
+			uint seed = data.patchSeed ^ (flowerId * 747796405u + 2891336453u);
+			bool isAq;
+			uint variant = getFlowerVariant(data.patchSeed, seed, data.waterDepth, isAq);
+			uint hp      = localPrim - 10u;
+			uint hBase   = vBase + 16u;
+
+			if (variant <= 1u) {
+				if (hp < 12u) {
+					uint ni = (hp + 1u) % 12u;
+					tri = uvec3(hBase, hBase + 1u + hp, hBase + 1u + ni);
+				}
+			} else if (variant == 2u) {
+				if (hp < 6u) {
+					uint ni = (hp + 1u) % 6u;
+					tri = uvec3(hBase, hBase + 1u + hp, hBase + 1u + ni);
+				} else if (hp < 18u) {
+					uint qp = hp - 6u;
+					uint i  = qp >> 1u;
+					uint ni = (i + 1u) % 6u;
+					tri = ((qp & 1u) == 0u)
+						? uvec3(hBase + 1u + i, hBase + 7u + i, hBase + 1u + ni)
+						: uvec3(hBase + 7u + i, hBase + 7u + ni, hBase + 1u + ni);
+				}
+			} else if (variant == 3u) {
+				if (hp < 12u) {
+					uint bIdx = hp / 6u;
+					uint i    = hp % 6u;
+					uint ni   = (i + 1u) % 6u;
+					uint bB   = hBase + bIdx * 7u;
+					tri = uvec3(bB, bB + 1u + i, bB + 1u + ni);
+				}
+			} else if (variant == 4u || variant == 5u) {
+				if (hp < 18u) {
+					uint gIdx = hp / 6u;
+					uint i    = hp % 6u;
+					uint ni   = (i + 1u) % 6u;
+					uint gB   = hBase + gIdx * 7u;
+					tri = uvec3(gB, gB + 1u + i, gB + 1u + ni);
+				}
+			} else if (variant == 6u) {
+				if (hp < 8u) {
+					uint ni = (hp + 1u) & 7u;
+					tri = uvec3(hBase, hBase + 1u + hp, hBase + 1u + ni);
+				} else if (hp < 16u) {
+					uint i  = hp - 8u;
+					uint ni = (i + 1u) & 7u;
+					tri = uvec3(hBase + 9u, hBase + 10u + i, hBase + 10u + ni);
+				}
+			} else if (variant == 7u) {
+				if (hp < 6u) {
+					uint cIdx = hp >> 1u;
+					uint cB   = hBase + cIdx * 4u;
+					tri = ((hp & 1u) == 0u)
+						? uvec3(cB + 0u, cB + 1u, cB + 2u)
+						: uvec3(cB + 1u, cB + 3u, cB + 2u);
+				}
+			} else {
+				if (hp < 6u) {
+					uint ni = (hp + 1u) % 6u;
+					tri = uvec3(hBase, hBase + 1u + hp, hBase + 1u + ni);
+				} else if (hp < 12u) {
+					uint i  = hp - 6u;
+					uint ni = (i + 1u) % 6u;
+					tri = uvec3(hBase, hBase + 7u + i, hBase + 7u + ni);
+				}
+			}
 		}
 
 		gl_PrimitiveTriangleIndicesEXT[p] = tri;
