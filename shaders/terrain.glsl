@@ -957,4 +957,13 @@ TerrainBaseSurface evaluateTerrainBaseSurface(
 	return s;
 }
 
+vec4 fetchBiomeTexel(uint foliageBiomeTableIndex, uint biomeIdx, uint texelX) {
+	return texelFetch(
+		sampler2D(uTextures2D[nonuniformEXT(foliageBiomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
+		ivec2(int(texelX), int(biomeIdx)),
+		0
+	);
+}
+
+
 #endif // BRASSICA_TERRAIN_GLSL

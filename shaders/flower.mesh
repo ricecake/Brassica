@@ -34,7 +34,8 @@ struct FoliagePatchPayload {
 	float windTime;
 	float waterDepth;
 	float habitatFlag;
-	vec2  _pad0;
+	float biomeIndex;         // 120..124 Effective biome ID (0..15)
+	float _pad0;              // 124..128 Explicit 16-byte tail pad
 };
 
 taskPayloadSharedEXT FoliagePatchPayload patches[32];
@@ -77,18 +78,18 @@ uint getFlowerVariant(uint patchSeed, uint flowerSeed, float waterDepth, out boo
 	if (waterDepth > 0.18) {
 		isAquatic = true;
 		uint dom  = 6u + (uint(pcg_hash(patchSeed + 97u) * 3.0) % 3u); // 6 lily, 7 cattail, 8 iris
-		bool mut  = pcg_hash(flowerSeed + 13u) < 0.20;
+		bool mut  = pcg_hash(flowerSeed + 13u) < 0.10;
 		return mut ? (6u + (uint(pcg_hash(flowerSeed + 19u) * 3.0) % 3u)) : dom;
 	}
 	if (waterDepth > -0.05) {
 		isAquatic = true;
 		uint dom  = (pcg_hash(patchSeed + 97u) < 0.60) ? 7u : 8u; // cattail / water iris
-		bool mut  = pcg_hash(flowerSeed + 13u) < 0.20;
+		bool mut  = pcg_hash(flowerSeed + 13u) < 0.10;
 		return mut ? (15u - dom) : dom;
 	}
 	isAquatic = false;
 	uint dom  = uint(pcg_hash(patchSeed + 97u) * 6.0) % 6u;
-	bool mut  = pcg_hash(flowerSeed + 13u) < 0.20;
+	bool mut  = pcg_hash(flowerSeed + 13u) < 0.10;
 	return mut ? (uint(pcg_hash(flowerSeed + 19u) * 6.0) % 6u) : dom;
 }
 
@@ -179,10 +180,17 @@ void main() {
 		bool isAquatic;
 		uint variant = getFlowerVariant(data.patchSeed, seed, data.waterDepth, isAquatic);
 
+		float cAng   = pcg_hash(data.patchSeed + 101u) * TAU;
+		float cOff   = data.patchRadius * (isAquatic ? 0.25 : 0.42) * sqrt(pcg_hash(data.patchSeed + 103u));
+		vec3  clumpC = data.relPatchPos + tangent * (cos(cAng) * cOff) + bitangent * (sin(cAng) * cOff);
+		float subRad = (variant == 6u)
+			? min(data.patchRadius * 0.58, 2.35)
+			: (isAquatic ? min(data.patchRadius * 0.46, 1.75) : min(data.patchRadius * 0.36, 1.45));
+
 		float alpha      = pcg_hash(seed + 1u) * TAU;
-		float r          = data.patchRadius * sqrt(pcg_hash(seed + 2u));
+		float r          = subRad * sqrt(pcg_hash(seed + 2u));
 		vec2  diskOffset = vec2(cos(alpha), sin(alpha)) * r;
-		vec3  p0         = data.relPatchPos + tangent * diskOffset.x + bitangent * diskOffset.y;
+		vec3  p0         = clumpC + tangent * diskOffset.x + bitangent * diskOffset.y;
 
 		float beta       = pcg_hash(seed + 3u) * TAU;
 		vec3  leanDir    = tangent * cos(beta) + bitangent * sin(beta);

@@ -71,14 +71,6 @@ taskPayloadSharedEXT UnderstoryPatchPayload patches[32];
 shared uint s_subgroupOffsets[32];
 shared uint s_totalSurviving;
 
-vec4 fetchBiomeTexel(uint foliageBiomeTableIndex, uint biomeIdx, uint texelX) {
-	return texelFetch(
-		sampler2D(uTextures2D[nonuniformEXT(foliageBiomeTableIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
-		ivec2(int(texelX), int(biomeIdx)),
-		0
-	);
-}
-
 // Layered directional wind waves synchronized with grass rolling gusts
 vec3 evaluateRollingWind(vec2 worldXZ, vec3 baseWind, float timeSec, out float waveCrest) {
 	float baseSpeed = length(baseWind.xz);

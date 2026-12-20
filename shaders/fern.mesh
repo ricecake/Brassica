@@ -37,8 +37,10 @@ struct FoliagePatchPayload {
 	float windTime;
 	float waterDepth;
 	float habitatFlag;
-	vec2  _pad0;
+	float biomeIndex;         // 120..124 Effective biome ID (0..15)
+	float _pad0;              // 124..128 Explicit 16-byte tail pad
 };
+
 taskPayloadSharedEXT FoliagePatchPayload patches[32];
 
 layout(location = 0) out vec3      outWorldPos[];
@@ -66,8 +68,8 @@ vec3 evalBezier(vec3 p0, vec3 p1, vec3 p2, float t) {
 	return mix(a, b, t);
 }
 
-uint selectFernVariant(uint patchSeed, uint fernSeed, float waterDepth, out bool isAquatic) {
-	if (waterDepth > 0.25) {
+uint selectFernVariant(uint patchSeed, uint fernSeed, float waterDepth, uint biomeIdx, out bool isAquatic) {
+	if (waterDepth > 0.25 && biomeIdx < 13u) {
 		isAquatic = true;
 		uint dom  = (pcg_hash(patchSeed + 83u) < 0.55) ? 3u : 4u; // 3: Java wavy, 4: Hornwort feathery
 		bool mut  = pcg_hash(fernSeed + 17u) < 0.20;
@@ -128,7 +130,7 @@ void main() {
 		uint frondSeed = fernSeed ^ (frondIdx * 2654435761u + 1013904223u);
 
 		bool isAquatic;
-		uint variant = selectFernVariant(data.patchSeed, fernSeed, data.waterDepth, isAquatic);
+		uint variant = selectFernVariant(data.patchSeed, fernSeed, data.waterDepth, uint(data.biomeIndex + 0.5), isAquatic);
 
 		vec4 fernBottom, fernTop;
 		if (variant == 0u) {

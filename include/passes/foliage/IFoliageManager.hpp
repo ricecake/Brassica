@@ -15,7 +15,7 @@ namespace brassica {
 	// this used to be 8 anonymous slots with no relation to the real per-location biome signal,
 	// which only ever comes from the weather texture (TerrainBiomeTexture's own per-location
 	// value is hardcoded to 0 in terrain_gen.comp).
-	inline constexpr std::uint32_t kFoliageBiomeCount = 10;
+	inline constexpr std::uint32_t kFoliageBiomeCount = 16;
 
 	struct GrassProperties {
 		glm::vec4 colorTop{0.3f, 0.8f, 0.2f, 1.0f};
@@ -30,6 +30,8 @@ namespace brassica {
 		float     windInfluence{1.0f};
 		uint32_t  enabled{1};
 		float     flowerRatio{0.1f};
+		float     fernRatio{0.1f};
+		float     seaweedRatio{0.0f};
 	};
 
 	struct GlobalGrassProperties {
@@ -42,10 +44,10 @@ namespace brassica {
 		float    lodScaleFactor{2.0f};
 		float    lodBaseRange{20.0f};
 		float    baseScale{0.5f};
-		float    flowerRatio{0.15f};
-		float    fernRatio{0.20f};
+		float    flowerRatio{0.35f};  // up from 0.15f
+		float    fernRatio{0.10f};    // down from 0.20f
 		float    rockRatio{0.05f};
-		float    seaweedRatio{0.05f};
+		float    seaweedRatio{0.20f}; // re-scaled against per-biome seaweedRatio + depth/clump gating
 		float    bushRatio{0.10f};
 		float    treeRatio{0.10f};
 		float    baseTileSize{16.0f};
@@ -64,10 +66,10 @@ namespace brassica {
 		float    lodScaleFactor{2.0f};
 		float    lodBaseRange{20.0f};
 		float    baseScale{0.5f};
-		float    flowerRatio{0.15f};
-		float    fernRatio{0.20f};
+		float    flowerRatio{0.35f};  // up from 0.15f
+		float    fernRatio{0.10f};    // down from 0.20f
 		float    rockRatio{0.05f};
-		float    seaweedRatio{0.05f};
+		float    seaweedRatio{0.20f}; // re-scaled against per-biome seaweedRatio + depth/clump gating
 		float    bushRatio{0.10f};
 		float    treeRatio{0.10f};
 		float    baseTileSize{16.0f};

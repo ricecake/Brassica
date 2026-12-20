@@ -1,8 +1,6 @@
 #version 460
 #extension GL_EXT_nonuniform_qualifier : require
 
-// This cell's lightning-trigger check (see lightningPropensity below) claims a strike slot and
-// writes it directly -- see shaders/lighting.glsl's LightningStrikePool.
 #define LIGHTNING_STRIKE_POOL_WRITABLE
 
 #include "bindless.glsl"
@@ -15,44 +13,45 @@ layout(set = 1, binding = 3, rgba32f) uniform image2D uImageStorageRGBA32F[];
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(push_constant) uniform ClimateCAPushConstants {
-	uint inMapStorageIdx1;      // Input CA Map 1 (elevation, airMoisture, groundwater, vegetation)
-	uint inMapStorageIdx2;      // Input CA Map 2 (waterLevel, slope, substrate, aerosol)
-	uint outMapStorageIdx1;     // Output CA Map 1
-	uint outMapStorageIdx2;     // Output CA Map 2
-	uint weatherStorageIdx;  // Output weather coverage storage image
-	uint climateBiomeStorageIdx;    // Output Whittaker biome storage image
+	uint inMapStorageIdx1;       // Input CA Map 1 (elevation, airMoisture, groundwater, vegetation)
+	uint inMapStorageIdx2;       // Input CA Map 2 (waterLevel, slope, substrate, aerosol)
+	uint outMapStorageIdx1;      // Output CA Map 1
+	uint outMapStorageIdx2;      // Output CA Map 2
+	uint weatherStorageIdx;      // Output weather coverage storage image
+	uint climateBiomeStorageIdx; // Output Whittaker biome storage image
 	uint weatherEffectStorageIdx;
-	uint textureDim;            // Texture grid dimension (e.g. 2048)
-	uint cellOffset;            // Row offset for partial update
-	uint cellsPerUpdate;        // Number of rows in partial update
-	uint cpuLightsIndex;        // Bindless index into CpuLightsBuffer -- sun direction only
+	uint textureDim;             // Texture grid dimension (e.g. 2048)
+	uint cellOffset;             // Row offset for partial update
+	uint cellsPerUpdate;         // Number of rows in partial update
+	uint cpuLightsIndex;         // Bindless index into CpuLightsBuffer -- sun direction only
 } push;
 
 struct Cell1 {
-	float elevation;    // Static height (0.0 to 1.0)
-	float airMoisture;  // Moisture carried in the air
-	float groundwater;  // Pooled water in soil
-	float vegetation;   // Plant coverage (>0 alive, 0 absent, -1 dead, <-1 active dieoff/fire)
+	float elevation;   // Static height (0.0 to 1.0)
+	float airMoisture; // Moisture carried in the air
+	float groundwater; // Soil moisture [0, 1] (0.0 drain sink on ocean, 1.0 on inland water)
+	float vegetation;  // Land: >0 alive, 0 absent, -1 ash, <-1 fire | Submerged: [0, 0.65] aquatic flora
 };
 
 struct Cell2 {
-	float waterLevel;   // Geology groundwater table elevation
-	float slope;        // Directionless steepness [0, 1]
-	float substrate;    // Sediment / nutrient capacity [0, 1]
-	float aerosol;      // Non-water air particles (CCN / smoke)
+	float waterLevel;  // Geology groundwater table / lake surface elevation
+	float slope;       // Directionless steepness [0, 1]
+	float substrate;   // Sediment / nutrient capacity [0, 1]
+	float aerosol;     // Non-water air particles (CCN / smoke)
 };
 
 // Climate tunable constants
-const float MAX_TEMP = 35.0;        // Celsius at Equator sea-level
-const float MIN_TEMP = -20.0;       // Celsius at Pole
-const float LAPSE_RATE = 24.7;
+const float MAX_TEMP          = 35.0;  // Celsius at Equator sea-level
+const float MIN_TEMP          = -20.0; // Celsius at Pole
+const float LAPSE_RATE        = 24.7;
 const float CONDENSATION_RATE = 0.25;
-const float DIFFUSION_RATE = 0.25;   // How fast groundwater spreads
-const float BASE_EVAPORATION = 0.125;
+const float DIFFUSION_RATE    = 0.25;
+const float BASE_EVAPORATION  = 0.125;
+const float kSeaLevelNorm     = 0.02;  // Normalized ocean threshold
 
 void main() {
 	ivec2 pos = ivec2(gl_GlobalInvocationID.x, gl_GlobalInvocationID.y + push.cellOffset);
-	int dim = int(push.textureDim);
+	int   dim = int(push.textureDim);
 	if (pos.x >= dim || pos.y >= dim || pos.y >= int(push.cellOffset + push.cellsPerUpdate)) {
 		return;
 	}
@@ -63,250 +62,293 @@ void main() {
 	vec4 me1Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], pos);
 	vec4 me2Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx2)], pos);
 
-	Cell1 me1 = Cell1(me1Data.r, me1Data.g, me1Data.b, me1Data.a);
-	Cell2 me2 = Cell2(me2Data.r, me2Data.g, me2Data.b, me2Data.a);
-
+	Cell1 me1   = Cell1(me1Data.r, me1Data.g, me1Data.b, me1Data.a);
+	Cell2 me2   = Cell2(me2Data.r, me2Data.g, me2Data.b, me2Data.a);
 	Cell1 next1 = me1;
 	Cell2 next2 = me2;
 
-	// 1. LATITUDE & TEMPERATURE
-	float lat = (float(pos.y) / float(dim)) * 2.0 - 1.0;
-	vec3 lightDir = normalize(-uCpuLightsBuffers[nonuniformEXT(push.cpuLightsIndex)].lights[0].direction);
-	float dayFactor = dot(lightDir, vec3(0, 1, 0));
+	// Classify local water regime
+	bool  isOcean          = (me1.elevation <= kSeaLevelNorm);
+	bool  isInlandWater    = (!isOcean) && (me2.waterLevel > me1.elevation + 0.0005);
+	bool  isSubmerged      = isOcean || isInlandWater;
+	float localWaterSurf   = isOcean ? kSeaLevelNorm : me2.waterLevel;
+	float signedWaterDepth = (isSubmerged || me2.waterLevel > kSeaLevelNorm)
+		? (localWaterSurf - me1.elevation)
+		: (kSeaLevelNorm - me1.elevation);
+	float waterDepthNorm   = max(0.0, signedWaterDepth);
 
-// 1. TEMPERATURE WITH CLOUD ALBEDO & THERMAL INERTIA (replaces Section 1)
-float prevCloud = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.weatherStorageIdx)], pos).r;
-float solarHeating = max(0.0, dayFactor) * (1.0 - 0.65 * prevCloud);
+	// Cache 4 cardinal neighbors once (E, W, N, S)
+	const ivec2 neighbors[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
+	vec4  n1[4];
+	vec4  n2[4];
+	bool  hasOceanNeighbor = false;
+	bool  hasLandNeighbor  = false;
+	bool  neighborOnFire   = false;
+	bool  hasLakeNeighbor  = false;
 
-// Synoptic/biome temperature (no wild day-night swings)
-float baseLatTemp  = mix(MAX_TEMP, MIN_TEMP, abs(lat)) - (me1.elevation * LAPSE_RATE);
-float climateTempC = baseLatTemp + 2.5 * solarHeating;
+	for (int i = 0; i < 4; i++) {
+		ivec2 nPos = ivec2((pos.x + neighbors[i].x + dim) % dim, (pos.y + neighbors[i].y + dim) % dim);
+		n1[i] = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], nPos);
+		n2[i] = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx2)], nPos);
+		bool nIsOc   = (n1[i].r <= kSeaLevelNorm);
+		bool nIsLake = (!nIsOc) && (n2[i].r > n1[i].r + 0.0005);
+		if (nIsOc)         hasOceanNeighbor = true;
+		else               hasLandNeighbor  = true;
+		if (nIsLake)       hasLakeNeighbor  = true;
+		if (n1[i].a < -1.0 && !nIsOc && !nIsLake) neighborOnFire = true;
+	}
 
-// Skin temperature (used for convection & fire ignition; damped over water/wet ground)
-float thermalInertia = mix(0.35, 0.92, clamp(me1.groundwater * 2.0 + (me1.elevation <= 0.02 ? 1.0 : 0.0), 0.0, 1.0));
-float skinTempC      = climateTempC + (1.0 - thermalInertia) * (8.0 * solarHeating - 3.0);
+	bool nearOcean       = (!isSubmerged) && (hasOceanNeighbor || (me1.elevation <= kSeaLevelNorm + 0.014));
+	bool nearInlandWater = (!isSubmerged) && (hasLakeNeighbor || (me2.waterLevel > kSeaLevelNorm && signedWaterDepth > -0.025));
 
+	// 1. TEMPERATURE WITH CLOUD ALBEDO & WATER THERMAL INERTIA
+	float lat          = (float(pos.y) / float(dim)) * 2.0 - 1.0;
+	vec3  lightDir     = normalize(-uCpuLightsBuffers[nonuniformEXT(push.cpuLightsIndex)].lights[0].direction);
+	float dayFactor    = dot(lightDir, vec3(0.0, 1.0, 0.0));
+	float prevCloud    = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.weatherStorageIdx)], pos).r;
+	float solarHeating = max(0.0, dayFactor) * (1.0 - 0.65 * prevCloud);
+
+	float climateTempC;
+	float skinTempC;
+	if (isOcean) {
+		// Sea-surface temperature has a higher polar floor and lower equatorial peak
+		climateTempC = mix(MAX_TEMP - 4.0, MIN_TEMP + 14.0, abs(lat)) + 0.8 * solarHeating;
+		skinTempC    = climateTempC;
+	} else {
+		float baseLatTemp    = mix(MAX_TEMP, MIN_TEMP, abs(lat)) - (me1.elevation * LAPSE_RATE);
+		climateTempC         = baseLatTemp + 2.5 * solarHeating;
+		float wetnessInertia = isInlandWater ? 1.0 : clamp(me1.groundwater * 2.0, 0.0, 1.0);
+		float thermalInertia = mix(0.35, 0.94, wetnessInertia);
+		skinTempC            = climateTempC + (1.0 - thermalInertia) * (8.0 * solarHeating - 3.0);
+	}
 
 	// 2. POSITIONAL & TOPOGRAPHIC WIND VECTOR
-	vec2 prevailingWind = getPrevailingWind(lat);
+	vec2  prevailingWind     = getPrevailingWind(lat);
+	vec2  stormOffset        = vec2(uTime * 0.002, uTime * 0.001);
+	float pNoiseX            = dot_noise_fbm(vec3(pos.x, pos.y, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
+	float pNoiseY            = dot_noise_fbm(vec3(pos.x + 500.0, pos.y - 500.0, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
+	vec2  pressureDeflection = vec2(pNoiseX * 2.0 - 1.0, pNoiseY * 2.0 - 1.0);
+	float pressureAnomaly    = dot_noise_fbm(vec3(pos.x + 1000.0, pos.y + 1000.0, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
 
-	vec2 stormOffset = vec2(uTime * 0.002, uTime * 0.001);
-	float pNoiseX = dot_noise_fbm(vec3(pos.x, pos.y, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
-	float pNoiseY = dot_noise_fbm(vec3(pos.x + 500.0, pos.y - 500.0, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
-	vec2 pressureDeflection = vec2(pNoiseX * 2.0 - 1.0, pNoiseY * 2.0 - 1.0);
-	float pressureAnomaly = dot_noise_fbm(vec3(pos.x + 1000.0, pos.y + 1000.0, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
+	vec2  synopticWind = prevailingWind * 0.6 + pressureDeflection * 0.4;
+	float baseSpeed    = max(length(prevailingWind), 0.1);
+	vec2  synopticDir  = normalize(synopticWind);
 
-	vec2 synopticWind = prevailingWind * 0.6 + pressureDeflection * 0.4;
-	float baseSpeed   = max(length(prevailingWind), 0.1);
-	vec2 synopticDir  = normalize(synopticWind);
-
-	// Sample terrain elevation gradient from inMapStorageIdx1
-	float hE = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], ivec2((pos.x + 1) % dim, pos.y)).r;
-	float hW = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], ivec2((pos.x - 1 + dim) % dim, pos.y)).r;
-	float hN = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], ivec2(pos.x, (pos.y + 1) % dim)).r;
-	float hS = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], ivec2(pos.x, (pos.y - 1 + dim) % dim)).r;
-
+	float hE         = n1[0].r;
+	float hW         = n1[1].r;
+	float hN         = n1[2].r;
+	float hS         = n1[3].r;
 	vec2  gradElev   = vec2(hE - hW, hN - hS) * 0.5;
 	float smoothElev = (me1.elevation * 2.0 + hE + hW + hN + hS) / 6.0;
 	float slopeLen   = length(gradElev);
 
-	// Froude blocking: low hills/mountains (<=0.38) flow OVER; tall alpine ranges (>=0.72) split AROUND
-	float effectiveElev = smoothElev / clamp(0.75 + 0.35 * baseSpeed, 0.75, 1.35);
-	float blockFactor   = smoothstep(0.36, 0.72, effectiveElev);
-	float slopeEngage   = smoothstep(0.004, 0.045, slopeLen);
-
-	vec2  topoDir       = synopticDir;
-	float speedMult     = 1.0;
+	// Froude blocking: low hills flow OVER; tall alpine ranges split AROUND
+	float effectiveElev  = smoothElev / clamp(0.75 + 0.35 * baseSpeed, 0.75, 1.35);
+	float blockFactor    = smoothstep(0.36, 0.72, effectiveElev);
+	float slopeEngage    = smoothstep(0.004, 0.045, slopeLen);
+	vec2  topoDir        = synopticDir;
+	float speedMult      = 1.0;
 	float orographicLift = 0.0;
 
 	if (slopeLen > 1e-5) {
-		vec2 uphill   = gradElev / slopeLen;
-		vec2 contourL = vec2(-uphill.y, uphill.x);
-
-		// Smooth bifurcation around tall peaks without a hard sign() seam at the stagnation nose
-		float splitSide  = clamp(dot(synopticDir, contourL) / 0.25, -1.0, 1.0);
-		vec2  aroundDir  = normalize(mix(synopticDir, contourL * splitSide, 0.92));
-
-		float facing     = dot(synopticDir, uphill); // +1 windward, -1 leeward
-		float windward   = smoothstep(-0.20, 0.35, facing);
-		float leeward    = smoothstep(0.0, -0.65, facing);
-
-		// Flow around tall mountains on windward flanks; gentle channeling over low mountains
-		float aroundBlend = slopeEngage * mix(0.22, 0.92, blockFactor) * windward;
-		topoDir = normalize(mix(synopticDir, aroundDir, aroundBlend));
-
-		// Accelerate over low ridges and around tall mountain shoulders; shelter leeward wakes
+		vec2  uphill         = gradElev / slopeLen;
+		vec2  contourL       = vec2(-uphill.y, uphill.x);
+		float splitSide      = clamp(dot(synopticDir, contourL) / 0.25, -1.0, 1.0);
+		vec2  aroundDir      = normalize(mix(synopticDir, contourL * splitSide, 0.92));
+		float facing         = dot(synopticDir, uphill);
+		float windward       = smoothstep(-0.20, 0.35, facing);
+		float leeward        = smoothstep(0.0, -0.65, facing);
+		float aroundBlend    = slopeEngage * mix(0.22, 0.92, blockFactor) * windward;
+		topoDir              = normalize(mix(synopticDir, aroundDir, aroundBlend));
 		float overCrestBoost = 1.0 + 0.25 * slopeEngage * (1.0 - blockFactor);
 		float shoulderBoost  = 1.0 + 0.35 * slopeEngage * blockFactor * (1.0 - abs(facing));
 		float leeShelter     = 1.0 - 0.50 * leeward * blockFactor * slopeEngage;
-		speedMult = overCrestBoost * shoulderBoost * leeShelter;
-
-		// Positive on windward ascent (cloud buildup), negative on leeward descent (rain shadow)
-		orographicLift = dot(topoDir, gradElev) * mix(1.0, 0.45, blockFactor);
+		speedMult            = overCrestBoost * shoulderBoost * leeShelter;
+		orographicLift       = dot(topoDir, gradElev) * mix(1.0, 0.45, blockFactor);
 	}
 
-	vec2 dynamicWind = topoDir * (baseSpeed * speedMult);
-	ivec2 windDir = getDiscretizedWindOffset(dynamicWind, vec3(pos.x, 0.0, pos.y), uTime);
+	vec2  dynamicWind = topoDir * (baseSpeed * speedMult);
+	ivec2 windDir     = getDiscretizedWindOffset(dynamicWind, vec3(pos.x, 0.0, pos.y), uTime);
 
-	// 3. ADVECTION, GROUND WATER LEVEL & CONDENSATION
-	ivec2 upwindPos = pos - windDir;
+	// 3. ADVECTION, OPEN-WATER BOUNDARIES & CONDENSATION
+	ivec2 upwindPos     = pos - windDir;
 	ivec2 wrappedUpwind = ivec2((upwindPos.x + dim) % dim, (upwindPos.y + dim) % dim);
 
-	vec4 upwind1Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], wrappedUpwind);
-	float incomingAir = upwind1Data.g;
-
-	float upwindLat = (float(wrappedUpwind.y) / float(dim)) * 2.0 - 1.0;
+	vec4  upwind1Data    = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], wrappedUpwind);
+	vec4  upwind2Data    = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx2)], wrappedUpwind);
+	float incomingAir    = upwind1Data.g;
+	float upwindLat      = (float(wrappedUpwind.y) / float(dim)) * 2.0 - 1.0;
 	float upwindBaseTemp = mix(MAX_TEMP, MIN_TEMP, abs(upwindLat)) - (upwind1Data.r * LAPSE_RATE);
 	float upwindTempC    = upwindBaseTemp + 2.5 * solarHeating;
 
-// 3. OCEAN BOUNDARY & CONDENSATION (replaces ocean block in Section 3)
+	bool upwindIsOcean = (upwind1Data.r <= kSeaLevelNorm);
+	bool upwindIsLake  = (!upwindIsOcean) && (upwind2Data.r > upwind1Data.r + 0.0005);
+	if (upwindIsOcean) {
+		float sstC                = mix(MAX_TEMP - 4.0, MIN_TEMP + 14.0, abs(upwindLat)) + 0.8 * solarHeating;
+		upwindTempC               = sstC;
+		float oceanTargetHumidity = mix(0.30, 0.85, smoothstep(-5.0, 32.0, sstC));
+		incomingAir               = mix(incomingAir, oceanTargetHumidity, clamp(1.5 * cellDt, 0.0, 1.0));
+	} else if (upwindIsLake) {
+		float lakeTargetHumidity = mix(0.28, 0.78, smoothstep(-2.0, 30.0, upwindTempC));
+		incomingAir              = mix(incomingAir, lakeTargetHumidity, clamp(0.85 * cellDt, 0.0, 1.0));
+	}
 
-bool upwindIsOcean = (upwind1Data.r <= 0.02);
-if (upwindIsOcean) {
-    // Sea-surface temperature has higher polar floor and lower equatorial peak than land
-    float sstC  = mix(MAX_TEMP - 4.0, MIN_TEMP + 14.0, abs(upwindLat)) + 0.8 * solarHeating;
-    upwindTempC = sstC;
-    float oceanTargetHumidity = mix(0.25, 0.82, smoothstep(-5.0, 32.0, sstC));
-    incomingAir = mix(incomingAir, oceanTargetHumidity, clamp(1.5 * cellDt, 0.0, 1.0));
-}
+	float waterCloseness = 0.0;
+	if (isSubmerged) {
+		waterCloseness = 1.0;
+	} else if (me2.waterLevel > kSeaLevelNorm) {
+		waterCloseness = max(0.0, 1.0 - clamp(abs(me1.elevation - me2.waterLevel) / 0.05, 0.0, 1.0));
+	} else if (hasOceanNeighbor) {
+		waterCloseness = 0.7;
+	}
+	float waterTableEvap = 0.16 * cellDt * waterCloseness * smoothstep(-2.0, 30.0, climateTempC);
+	incomingAir          = clamp(incomingAir + waterTableEvap, 0.0, 1.0);
 
-float waterCloseness = max(0.0, 1.0 - clamp(abs(me1.elevation - max(0.0, me2.waterLevel)) / 0.05, 0.0, 1.0));
-float waterTableEvap = 0.18 * cellDt * waterCloseness * smoothstep(10.0, 35.0, climateTempC);
-incomingAir = clamp(incomingAir + waterTableEvap, 0.0, 1.0);
+	float frontalLift = max(0.0, climateTempC - upwindTempC);
+	float ccnBoost    = 1.0 + clamp(me2.aerosol, 0.0, 1.0) * 0.5;
+	float rain        = 0.0;
+	if (orographicLift > 0.0) {
+		rain = min(incomingAir, pow(orographicLift, 1.35) * (CONDENSATION_RATE * 6.0 * cellDt) * ccnBoost);
+	} else if (frontalLift > 1.5) {
+		rain = min(incomingAir, frontalLift * (0.25 * cellDt) * ccnBoost);
+	} else if (incomingAir > 0.58 && climateTempC > -2.0) {
+		rain = (incomingAir - 0.58) * (0.85 * cellDt) * ccnBoost;
+	}
 
-float elevationDelta = me1.elevation - upwind1Data.r;
-float frontalLift    = max(0.0, climateTempC - upwindTempC);
-// Cap CCN boost at 1.5x instead of 4.0x to prevent fire-aerosol rain runaway
-float ccnBoost       = 1.0 + clamp(me2.aerosol, 0.0, 1.0) * 0.5;
-
-float rain = 0.0;
-if (elevationDelta > 0.0) {
-    rain = min(incomingAir, pow(elevationDelta, 1.35) * (CONDENSATION_RATE * 6.0 * cellDt) * ccnBoost);
-} else if (frontalLift > 1.5) {
-    rain = min(incomingAir, frontalLift * (0.25 * cellDt) * ccnBoost);
-} else if (incomingAir > 0.62 && skinTempC > 12.0) {
-    rain = (incomingAir - 0.62) * (0.9 * cellDt) * ccnBoost;
-}
-
-	// 4. VEGETATION GROWTH, NUTRIENTS, SLOPE & FOREST FIRE DYNAMICS
+	// 4. ECOLOGY: TERRESTRIAL VS SUBMERGED AQUATIC FLORA & FIRE DYNAMICS
 	float livingVeg = max(0.0, me1.vegetation);
+	float dustGen   = 0.0;
 
-	// Dead vegetation (-1.0 to 0.0) provides nutrient boost like substrate, but does not slow aerosol
-	float deadVegNutrientBoost = (me1.vegetation < 0.0 && me1.vegetation >= -1.0) ? (-me1.vegetation * 0.25) : 0.0;
-	float totalNutrients = clamp(me2.substrate + deadVegNutrientBoost, 0.0, 1.0);
+	if (isSubmerged) {
+		// Sunlit photic zone cap (coastal shelves adjacent to land retain partial light even if elev is clamped at 0)
+		float rawLightFit = 1.0 - smoothstep(0.006, 0.022, waterDepthNorm);
+		float lightFit    = (isOcean && hasLandNeighbor) ? max(rawLightFit, 0.55) : rawLightFit;
+		float aqTempFit   = smoothstep(-2.0, 10.0, climateTempC) * (1.0 - smoothstep(32.0, 40.0, climateTempC));
+		float clarity     = 1.0 - clamp(me2.aerosol * 0.4, 0.0, 0.4);
+		float aqSlopePen  = 1.0 - smoothstep(0.15, 0.60, me2.slope);
+		// Cap submerged productivity at 0.65 so underwater flora stays naturally sparser than forests
+		float aqPotential = 0.65 * lightFit * aqTempFit * clarity * (0.20 + 0.80 * clamp(me2.substrate, 0.0, 1.0)) * aqSlopePen;
 
-	// Slope steepness penalty on growth & retention
-	float slopePenalty = 1.0 - smoothstep(0.2, 0.8, me2.slope);
-
-// Inside Section 4 (uses climateTempC for fitness, skinTempC for ignition):
-float tempFitness  = smoothstep(0.0, 15.0, climateTempC) * (1.0 - smoothstep(26.0, 36.0, climateTempC));
-float waterFitness = smoothstep(0.05, 0.45, me1.groundwater);
-float growthPotential = tempFitness * waterFitness * (0.4 + 0.6 * totalNutrients) * slopePenalty;
-
-uint  fireSeed = hashUint(uint(pos.x) * 73856093u ^ uint(pos.y) * 19349663u ^ uFrameIndex * 83492791u);
-float fireRoll = pcg_hash(fireSeed);
-float ignitionNoise = dot_noise_fbm(vec3(pos.x, pos.y, uTime * 0.1) * 0.05, 2, 0.0);
-
-
-	// Check 4-neighbors for active fire spread (fire severity < -1.0)
-	bool neighborOnFire = false;
-	ivec2 neighbors[4] = ivec2[4](ivec2(1, 0), ivec2(-1, 0), ivec2(0, 1), ivec2(0, -1));
-
-	for (int i = 0; i < 4; i++) {
-		ivec2 nPos = ivec2((pos.x + neighbors[i].x + dim) % dim, (pos.y + neighbors[i].y + dim) % dim);
-		vec4 n1Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], nPos);
-		if (n1Data.a < -1.0) {
-			neighborOnFire = true;
-		}
-	}
-
-
-float weatherSeverity = smoothstep(24.0, 36.0, skinTempC) * (1.0 - smoothstep(0.0, 0.18, me1.groundwater));
-bool  canBurn         = (livingVeg > 0.25) && (me1.groundwater < 0.22) && (rain <= 0.02 * cellDt);
-bool  spreadTriggered = neighborOnFire && canBurn && (fireRoll < clamp(1.8 * cellDt * weatherSeverity, 0.0, 0.65));
-bool  ignited         = canBurn && (weatherSeverity > 0.65) && (ignitionNoise > 0.86) && (fireRoll < 0.15 * cellDt);
-
-if (me1.vegetation < -1.0) {
-    if (rain > 0.03 * cellDt) {
-        next1.vegetation = -1.0;
-    } else {
-        next1.vegetation  = mix(me1.vegetation, -1.0, clamp(0.6 * cellDt, 0.0, 1.0));
-        next1.groundwater = max(0.0, me1.groundwater - 0.25 * cellDt);
-    }
-} else if (me1.vegetation >= 0.0) {
-    if (spreadTriggered || ignited) {
-        next1.vegetation = -1.5;
-    } else {
-        next1.vegetation = clamp(mix(me1.vegetation, growthPotential, clamp(0.15 * cellDt, 0.0, 1.0)), 0.0, 1.0);
-    }
-} else {
-    // Decompose dead ash; allow pioneer re-seeding once ash recovers past -0.35
-    float recovered = me1.vegetation + 0.06 * cellDt;
-    next1.vegetation = (recovered > -0.35 && growthPotential > 0.15) ? 0.02 : min(0.0, recovered);
-}
-
-// Gradual terrestrial vegetation die-off when submerged below local water level
-float submergence = clamp((me2.waterLevel - me1.elevation) * 25.0, 0.0, 1.0);
-next1.vegetation = mix(next1.vegetation, 0.0, clamp(submergence * cellDt * 0.5, 0.0, 1.0));
-
-// Section 5 Aerosol (scaled by cellDt):
-float dustGen     = (livingVeg <= 0.05) ? (0.12 * cellDt * (1.0 - smoothstep(0.0, 0.25, me1.groundwater))) : 0.0;
-float fireAerosol = (me1.vegetation < -1.0) ? (0.45 * cellDt) : 0.0;
-next2.aerosol     = max(0.0, me2.aerosol + dustGen + fireAerosol - rain * 1.5 - 0.04 * cellDt);
-
-
-	// 6. MASS-CONSERVATIVE GROUNDWATER DIFFUSION & EVAPOTRANSPIRATION
-	float retention     = 1.0 - (livingVeg * 0.70);
-	float soilEvap      = min(me1.groundwater, (BASE_EVAPORATION * 4.0 * cellDt) * retention * smoothstep(-5.0, 30.0, skinTempC));
-	float transpiration = min(me1.groundwater - soilEvap, (0.04 * cellDt) * livingVeg * smoothstep(5.0, 30.0, climateTempC));
-
-	float myHead    = me1.elevation + me1.groundwater;
-	float netGwFlux = 0.0;
-	// 0.20 per neighbor max guarantees total outflow <= 0.80 * groundwater
-	float diffRate  = min(DIFFUSION_RATE * 5.0 * cellDt, 0.20);
-
-	for (int i = 0; i < 4; i++) {
-		ivec2 nPos   = ivec2((pos.x + neighbors[i].x + dim) % dim, (pos.y + neighbors[i].y + dim) % dim);
-		vec4  n1Data = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], nPos);
-		float nHead  = n1Data.r + n1Data.b;
-		float dHead  = nHead - myHead;
-
-		if (dHead > 0.0) {
-			// Neighbor is donor: inflow cannot exceed 20% of neighbor's stored groundwater
-			netGwFlux += min(dHead * diffRate, n1Data.b * 0.20);
-		} else {
-			// Current cell is donor: outflow cannot exceed 20% of local stored groundwater
-			netGwFlux -= min((-dHead) * diffRate, me1.groundwater * 0.20);
-		}
-	}
-
-	if (me1.elevation <= 0.02) {
-		next1.groundwater = 0.0; // Ocean acts as drainage sink
+		float baseAq     = max(0.0, me1.vegetation);
+		next1.vegetation = clamp(mix(baseAq, aqPotential, clamp(0.12 * cellDt, 0.0, 1.0)), 0.0, 0.65);
+		next2.aerosol    = max(0.0, me2.aerosol - rain * 1.5 - 0.05 * cellDt);
 	} else {
-		next1.groundwater = max(0.0, me1.groundwater + rain + netGwFlux - soilEvap - transpiration);
+		float deadVegNutrientBoost = (me1.vegetation < 0.0 && me1.vegetation >= -1.0) ? (-me1.vegetation * 0.25) : 0.0;
+		float totalNutrients       = clamp(me2.substrate + deadVegNutrientBoost, 0.0, 1.0);
+		float slopePenalty         = 1.0 - smoothstep(0.2, 0.8, me2.slope);
+
+		float tempFitness     = smoothstep(-4.0, 14.0, climateTempC) * (1.0 - smoothstep(32.0, 42.0, climateTempC));
+		float waterFitness    = smoothstep(0.05, 0.42, me1.groundwater);
+		float growthPotential = tempFitness * waterFitness * (0.4 + 0.6 * totalNutrients) * slopePenalty;
+
+		uint  fireSeed        = hashUint(uint(pos.x) * 73856093u ^ uint(pos.y) * 19349663u ^ uFrameIndex * 83492791u);
+		float fireRoll        = pcg_hash(fireSeed);
+		float ignitionNoise   = dot_noise_fbm(vec3(pos.x, pos.y, uTime * 0.1) * 0.05, 2, 0.0);
+		float weatherSeverity = smoothstep(24.0, 36.0, skinTempC) * (1.0 - smoothstep(0.0, 0.18, me1.groundwater));
+		bool  canBurn         = (livingVeg > 0.25) && (me1.groundwater < 0.22) && (rain <= 0.02 * cellDt);
+		bool  spreadTriggered = neighborOnFire && canBurn && (fireRoll < clamp(1.8 * cellDt * weatherSeverity, 0.0, 0.65));
+		bool  ignited         = canBurn && (weatherSeverity > 0.65) && (ignitionNoise > 0.86) && (fireRoll < 0.15 * cellDt);
+
+		if (me1.vegetation < -1.0) {
+			if (rain > 0.03 * cellDt) {
+				next1.vegetation = -1.0;
+			} else {
+				next1.vegetation  = mix(me1.vegetation, -1.0, clamp(0.6 * cellDt, 0.0, 1.0));
+				next1.groundwater = max(0.0, me1.groundwater - 0.25 * cellDt);
+			}
+		} else if (me1.vegetation >= 0.0) {
+			if (spreadTriggered || ignited) {
+				next1.vegetation = -1.5;
+			} else {
+				next1.vegetation = clamp(mix(me1.vegetation, growthPotential, clamp(0.15 * cellDt, 0.0, 1.0)), 0.0, 1.0);
+			}
+		} else {
+			float recovered  = me1.vegetation + 0.06 * cellDt;
+			next1.vegetation = (recovered > -0.35 && growthPotential > 0.15) ? 0.02 : min(0.0, recovered);
+		}
+
+		dustGen           = (livingVeg <= 0.05) ? (0.12 * cellDt * (1.0 - smoothstep(0.0, 0.25, me1.groundwater))) : 0.0;
+		float fireAerosol = (me1.vegetation < -1.0) ? (0.45 * cellDt) : 0.0;
+		next2.aerosol     = max(0.0, me2.aerosol + dustGen + fireAerosol - rain * 1.5 - 0.04 * cellDt);
 	}
 
-	// Feed evaporated and transpired moisture back into the atmosphere (closed water cycle)
-	next1.airMoisture = clamp((incomingAir - rain) + (soilEvap + transpiration) * 0.85, 0.0, 1.0);
+	// 5. GROUNDWATER DIFFUSION, CAPILLARY RECHARGE & CLOSED WATER CYCLE
+	if (isOcean) {
+		next1.groundwater = 0.0; // Drainage sink marker in CA storage
+		float openEvap    = 0.08 * cellDt * smoothstep(-2.0, 32.0, climateTempC);
+		next1.airMoisture = clamp((incomingAir - rain) + openEvap, 0.0, 1.0);
+	} else if (isInlandWater) {
+		next1.groundwater = 1.0; // Inland lakes/rivers stay fully saturated
+		float openEvap    = 0.08 * cellDt * smoothstep(-2.0, 32.0, climateTempC);
+		next1.airMoisture = clamp((incomingAir - rain) + openEvap, 0.0, 1.0);
+	} else {
+		float retention     = 1.0 - (livingVeg * 0.70);
+		float soilEvap      = min(me1.groundwater, (BASE_EVAPORATION * 3.5 * cellDt) * retention * smoothstep(-5.0, 30.0, skinTempC));
+		float transpiration = min(me1.groundwater - soilEvap, (0.04 * cellDt) * livingVeg * smoothstep(5.0, 30.0, climateTempC));
 
-	// Write updated CA state to OutMap1 and OutMap2
+		// Scale soil saturation contribution so terrain hills hold moisture instead of emptying immediately
+		float myHead    = me1.elevation + me1.groundwater * 0.08;
+		float netGwFlux = 0.0;
+		float diffRate  = min(DIFFUSION_RATE * 5.0 * cellDt, 0.20);
+
+		for (int i = 0; i < 4; i++) {
+			bool nIsOc   = (n1[i].r <= kSeaLevelNorm);
+			bool nIsLake = (!nIsOc) && (n2[i].r > n1[i].r + 0.0005);
+
+			if (nIsOc) {
+				// Gentle drainage into ocean; never pump saltwater uphill
+				float dHead = kSeaLevelNorm - myHead;
+				if (dHead < 0.0) {
+					netGwFlux -= min((-dHead) * diffRate * 0.35, me1.groundwater * 0.04);
+				}
+			} else if (nIsLake) {
+				// Inland water bodies supply saturated capillary bank seepage
+				float nHead = max(n1[i].r, n2[i].r);
+				float dHead = nHead - myHead;
+				if (dHead > 0.0) {
+					netGwFlux += min(dHead * diffRate, 0.08 * cellDt);
+				} else {
+					netGwFlux -= min((-dHead) * diffRate, me1.groundwater * 0.08);
+				}
+			} else {
+				float nHead = n1[i].r + n1[i].b * 0.08;
+				float dHead = nHead - myHead;
+				if (dHead > 0.0) {
+					netGwFlux += min(dHead * diffRate, n1[i].b * 0.20);
+				} else {
+					netGwFlux -= min((-dHead) * diffRate, me1.groundwater * 0.20);
+				}
+			}
+		}
+
+		float updatedGw = clamp(me1.groundwater + rain + netGwFlux - soilEvap - transpiration, 0.0, 1.0);
+
+		// Riparian & flat coastal capillary recharge from high water tables
+		if (nearInlandWater) {
+			float targetSat = smoothstep(-0.03, 0.0, signedWaterDepth) * 0.85;
+			updatedGw       = max(updatedGw, mix(updatedGw, targetSat, clamp(0.35 * cellDt, 0.0, 1.0)));
+		} else if (nearOcean && me2.slope < 0.18) {
+			updatedGw = max(updatedGw, mix(updatedGw, 0.50, clamp(0.20 * cellDt, 0.0, 1.0)));
+		}
+
+		next1.groundwater = clamp(updatedGw, 0.0, 1.0);
+		next1.airMoisture = clamp((incomingAir - rain) + (soilEvap + transpiration) * 0.85, 0.0, 1.0);
+	}
+
 	imageStore(
 		uImageStorageRGBA32F[nonuniformEXT(push.outMapStorageIdx1)],
 		pos,
 		vec4(next1.elevation, next1.airMoisture, next1.groundwater, next1.vegetation)
 	);
-
 	imageStore(
 		uImageStorageRGBA32F[nonuniformEXT(push.outMapStorageIdx2)],
 		pos,
 		vec4(next2.waterLevel, next2.slope, next2.substrate, next2.aerosol)
 	);
 
-// -------------------------------------------------------------
-	// Derive and write outputs for Weather and Biome maps
 	// -------------------------------------------------------------
-
-	// 1. Calculate the stable macro-climate coverage probability (with windward lift / lee rain shadow)
+	// Derive and write outputs for Weather, Biome, and Effects maps
+	// -------------------------------------------------------------
 	float frontCoverageBoost = smoothstep(1.0, 3.5, frontalLift) * 0.4;
 	float orographicBoost    = clamp(orographicLift * 6.5, -0.25, 0.35);
 	const float kPressureCoverageInfluence = 0.5;
@@ -316,186 +358,140 @@ next2.aerosol     = max(0.0, me2.aerosol + dustGen + fireAerosol - rain * 1.5 - 
 		1.0
 	);
 
-	// 2. Flowing coordinates steered by topographically deflected wind
-	vec2 streamlineWarp = (dynamicWind - prevailingWind) * 22.0;
-	vec2 flowPos = vec2(pos) - (dynamicWind * uTime * 0.05) - streamlineWarp;
-
-	float cloudNoise = dot_noise_fbm(vec3(flowPos.x, 0.0, flowPos.y) * 0.01, 3, 0.005 * uTime);
-	float detailNoise = dot_noise_fbm(vec3(flowPos.x, 0.0, flowPos.y) * 0.08, 2, 0.02 * uTime);
-
+	vec2  streamlineWarp    = (dynamicWind - prevailingWind) * 22.0;
+	vec2  flowPos           = vec2(pos) - (dynamicWind * uTime * 0.05) - streamlineWarp;
+	float cloudNoise        = dot_noise_fbm(vec3(flowPos.x, 0.0, flowPos.y) * 0.01, 3, 0.005 * uTime);
+	float detailNoise       = dot_noise_fbm(vec3(flowPos.x, 0.0, flowPos.y) * 0.08, 2, 0.02 * uTime);
 	const float kCoverageSoftness = 0.75;
 	float coverageThreshold = mix(1.0, 0.0, baseCoverage);
-	float texturedNoise = cloudNoise + detailNoise * 0.5;
-	float cloudCoverage = smoothstep(
+	float cloudCoverage     = smoothstep(
 		coverageThreshold - kCoverageSoftness,
 		coverageThreshold + kCoverageSoftness,
-		texturedNoise
+		cloudNoise + detailNoise * 0.5
 	);
 
-	// Base weather type dictated by general temperature
-	float baseWeatherType = clamp((climateTempC + 20.0) / 55.0, 0.0, 1.0);
-
-	// Override weather type to intense/convective if caught in an active cold front that is raining
 	float activeFrontIntensity = smoothstep(1.5, 4.0, frontalLift) * (rain > 0.01 ? 1.0 : 0.0);
+	float lightningPropensity  = clamp(cloudCoverage * smoothstep(20.0, 35.0, skinTempC) + activeFrontIntensity * 0.125, 0.0, 1.0);
 
-	float weatherType = mix(baseWeatherType, 1.0, activeFrontIntensity);
-	float moistureContent = clamp(next1.groundwater, 0.0, 1.0);
-	float lightningPropensity = clamp(cloudCoverage * smoothstep(20.0, 35.0, skinTempC) + activeFrontIntensity * 0.125, 0.0, 1.0);
-
+	// Lightning strike pool spawning (unchanged behavior)
 	{
 		vec2  worldExtentXZ = vec2(2.0 * FAKE_PLANET_RADIUS * PI);
-		vec2  cellUV = (vec2(pos) + 0.5) / float(dim);
-		vec2  worldXZ = (cellUV - 0.5) * worldExtentXZ;
-		float distFromCam = length(worldXZ - uCameraPosition.xz);
+		vec2  cellUV        = (vec2(pos) + 0.5) / float(dim);
+		vec2  worldXZ       = (cellUV - 0.5) * worldExtentXZ;
+		float distFromCam   = length(worldXZ - uCameraPosition.xz);
 
 		if (distFromCam <= u_lightningSpawnRadius) {
-			uint strikeSeed =
-				hashUint(uint(pos.x) * 73856093u ^ uint(pos.y) * 19349663u ^ uFrameIndex * 83492791u);
+			uint  strikeSeed = hashUint(uint(pos.x) * 73856093u ^ uint(pos.y) * 19349663u ^ uFrameIndex * 83492791u);
 			float strikeRoll = pcg_hash(strikeSeed);
-
 			float stormFactor = u_lightningIgnoreWeather != 0u
 				? 1.0
 				: smoothstep(u_lightningStormThreshold, 1.0, lightningPropensity);
 
-			const float kBaseStrikesPerM2PerSec = 2.0e-11; // ~2.0e-5 per km^2 per sec
-			float       cellSize = worldExtentXZ.x / float(dim);
-			float       cellAreaM2 = cellSize * cellSize;
-
-			float strikeChance = stormFactor * u_lightningFrequencyScale * kBaseStrikesPerM2PerSec *
-				cellAreaM2 * cellDt;
+			const float kBaseStrikesPerM2PerSec = 2.0e-11;
+			float       cellSize     = worldExtentXZ.x / float(dim);
+			float       cellAreaM2   = cellSize * cellSize;
+			float       strikeChance = stormFactor * u_lightningFrequencyScale * kBaseStrikesPerM2PerSec * cellAreaM2 * cellDt;
 
 			if (strikeRoll < strikeChance) {
 				uint slot = atomicAdd(uStrikeRingCounter, 1u) % LIGHTNING_MAX_STRIKES;
-
-				// Don't clobber a strike that's still visibly alive -- let it finish instead of
-				// snapping an existing flash to a brand new position.
 				if (uStrikes[slot].lifetime <= 0.0) {
-					float originSeed = pcg_hash(strikeSeed ^ 0x9E3779B9u);
-					// Jitter within the cell instead of always sitting exactly on its centre --
-					// otherwise every strike visibly snaps to the coverage texture's ~1.8km grid.
-					vec2 cellJitter =
-						(vec2(pcg_hash(strikeSeed ^ 0x4u), pcg_hash(strikeSeed ^ 0x5u)) - 0.5) * cellSize;
-					vec2 origin = worldXZ + cellJitter;
-
-					bool isGround = pcg_hash(strikeSeed ^ 0x6u) < u_lightningGroundStrikeChance;
-
+					float originSeed   = pcg_hash(strikeSeed ^ 0x9E3779B9u);
+					vec2  cellJitter   = (vec2(pcg_hash(strikeSeed ^ 0x4u), pcg_hash(strikeSeed ^ 0x5u)) - 0.5) * cellSize;
+					vec2  origin       = worldXZ + cellJitter;
+					bool  isGround     = pcg_hash(strikeSeed ^ 0x6u) < u_lightningGroundStrikeChance;
 					float lifetimeRoll = pcg_hash(strikeSeed ^ 0x3u);
-					// Cloud-to-ground is a quick, sharp flash; cloud-to-cloud lingers and
-					// flickers longer -- boidish's own two lifetime ranges for these cases.
-					float strikeMaxLifetime =
-						(isGround ? mix(0.2, 0.5, lifetimeRoll) : mix(0.8, 1.5, lifetimeRoll)) *
-						u_lightningLifetimeScale;
+					float strikeMaxLifetime = (isGround ? mix(0.2, 0.5, lifetimeRoll) : mix(0.8, 1.5, lifetimeRoll)) * u_lightningLifetimeScale;
 
 					uint  flags = 0u;
 					float originY;
 					vec3  endPos;
 					if (isGround) {
-						flags = LIGHTNING_FLAG_GROUND | LIGHTNING_FLAG_PENDING_GROUND;
-						// Cloud base, not the shell's upper reaches -- a ground strike starts
-						// low in the cloud, closer to where it's actually descending from.
+						flags   = LIGHTNING_FLAG_GROUND | LIGHTNING_FLAG_PENDING_GROUND;
 						originY = mix(5000.0, 7000.0, pcg_hash(strikeSeed ^ 0x7u));
-						// Ground XZ offset is wider than cloud-to-cloud's -- a longer vertical
-						// drop gives more room for horizontal drift before it hits the ground.
-						// endPos.y is a placeholder (LIGHTNING_FLAG_PENDING_GROUND) until
-						// lightning_age.comp resolves the real terrain height below.
-						vec2 groundOffset =
-							(vec2(pcg_hash(strikeSeed ^ 0x1u), pcg_hash(strikeSeed ^ 0x2u)) * 2.0 - 1.0) * 800.0;
-						endPos = vec3(origin.x + groundOffset.x, 0.0, origin.y + groundOffset.y);
+						vec2 groundOffset = (vec2(pcg_hash(strikeSeed ^ 0x1u), pcg_hash(strikeSeed ^ 0x2u)) * 2.0 - 1.0) * 800.0;
+						endPos  = vec3(origin.x + groundOffset.x, 0.0, origin.y + groundOffset.y);
 					} else {
 						originY = 8000.0;
-						vec2 endOffset =
-							(vec2(pcg_hash(strikeSeed ^ 0x1u), pcg_hash(strikeSeed ^ 0x2u)) * 2.0 - 1.0) * 400.0;
-						endPos = vec3(origin.x + endOffset.x, 11000.0, origin.y + endOffset.y);
+						vec2 endOffset = (vec2(pcg_hash(strikeSeed ^ 0x1u), pcg_hash(strikeSeed ^ 0x2u)) * 2.0 - 1.0) * 400.0;
+						endPos  = vec3(origin.x + endOffset.x, 11000.0, origin.y + endOffset.y);
 					}
 
-					// Color variety: folk-meteorology color associations, not a physically
-					// modeled effect. Blend the base color toward a humid violet (wet air/rain)
-					// and a dusty amber (dust/smoke aerosol), then jitter brightness per-channel
-					// so strikes don't all look identical even under the same weather --
-					// jittering brightness instead of blending toward literal random noise
-					// keeps the result looking like lightning instead of static.
 					float humidFactor = clamp(next1.airMoisture + rain, 0.0, 1.0);
 					float dustyFactor = clamp(next2.aerosol, 0.0, 1.0);
 					vec3  strikeColor = mix(u_lightningBaseColor, u_lightningHumidColor, humidFactor);
-					strikeColor = mix(strikeColor, u_lightningDustyColor, dustyFactor);
-
-					vec3 brightnessJitter = (vec3(
+					strikeColor       = mix(strikeColor, u_lightningDustyColor, dustyFactor);
+					vec3  brightnessJitter = (vec3(
 						pcg_hash(strikeSeed ^ 0x8u), pcg_hash(strikeSeed ^ 0x9u), pcg_hash(strikeSeed ^ 0xAu)
-					) - 0.5) * 2.0; // -1..1 per channel
+					) - 0.5) * 2.0;
 					strikeColor = clamp(strikeColor * (1.0 + brightnessJitter * u_lightningColorVariance * 0.3), 0.0, 2.0);
 
 					float peak = mix(0.7, 1.3, pcg_hash(strikeSeed ^ 0xBu));
-					uStrikes[slot].colorAndPeak = vec4(strikeColor, peak);
+					uStrikes[slot].colorAndPeak  = vec4(strikeColor, peak);
 					uStrikes[slot].originAndSeed = vec4(origin.x, originY, origin.y, originSeed);
-					uStrikes[slot].endPos = vec4(endPos, 0.0);
-					uStrikes[slot].lifetime = strikeMaxLifetime;
-					uStrikes[slot].maxLifetime = strikeMaxLifetime;
-					uStrikes[slot].flags = flags;
+					uStrikes[slot].endPos        = vec4(endPos, 0.0);
+					uStrikes[slot].lifetime      = strikeMaxLifetime;
+					uStrikes[slot].maxLifetime   = strikeMaxLifetime;
+					uStrikes[slot].flags         = flags;
 				}
 			}
 		}
 	}
 
-	// imageStore(
-	// 	uImageStorageRGBA32F[nonuniformEXT(push.weatherStorageIdx)],
-	// 	pos,
-	// 	vec4(cloudCoverage, weatherType, moistureContent, lightningPropensity)
-	// );
+	// Submerged cells export full moisture saturation so biomes/weather never classify open water as desert
+	float normTemp     = clamp((climateTempC - MIN_TEMP) / (MAX_TEMP - MIN_TEMP), 0.0, 1.0);
+	float normMoisture = isSubmerged ? 1.0 : clamp(next1.groundwater, 0.0, 1.0);
+	float precipType   = (normTemp < 0.25) ? 1.0 : ((normTemp < 0.35) ? 0.5 : 0.0);
 
-	// Biome map format expected by shaders (evaluateWhittakerBiome format):
-	float normTemp = clamp((climateTempC - MIN_TEMP) / (MAX_TEMP - MIN_TEMP), 0.0, 1.0);
-	float normMoisture = clamp(next1.groundwater, 0.0, 1.0);
-	float precipType = (normTemp < 0.25) ? 1.0 : ((normTemp < 0.35) ? 0.5 : 0.0);
+	WhittakerWaterContext wctx;
+	wctx.waterDepth      = waterDepthNorm;
+	wctx.isOcean         = isOcean;
+	wctx.isInlandWater   = isInlandWater;
+	wctx.nearOcean       = nearOcean;
+	wctx.nearInlandWater = nearInlandWater;
+	wctx.hasLandNeighbor = hasLandNeighbor;
+	wctx.slope           = me2.slope;
+	wctx.substrate       = me2.substrate;
 
-	vec4 prevBiomeData = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.climateBiomeStorageIdx)], pos);
-	float prevBiomeIndex = (prevBiomeData.a > 0.0 || prevBiomeData.r > 0.0) ? round(prevBiomeData.r * 9.0) : -1.0;
-	WhittakerBiome wb = evaluateWhittakerBiomeWithHysteresis(normTemp, normMoisture, lightningPropensity, precipType, prevBiomeIndex);
-
-	// Biome map format stored in image:
-	// r = Normalized Biome Index (0..1), g = Roughness, b = Snow Cover, a = Moisture
-	// imageStore(
-	// 	uImageStorageRGBA32F[nonuniformEXT(push.climateBiomeStorageIdx)],
-	// 	pos,
-	// 	vec4(clamp(wb.biomeIndex / 9.0, 0.0, 1.0), wb.roughness, wb.snowCover, normMoisture)
-	// );
-
-
-	// Decompose signed vegetation state into bilinear-safe positive masks
-	float livingVegOut  = clamp(next1.vegetation, 0.0, 1.0);
-	float fireIntensity = (next1.vegetation < -1.0)
-		? clamp((-next1.vegetation - 1.0) * 2.0, 0.0, 1.0)
-		: 0.0;
-	float burnScar      = (next1.vegetation < 0.0)
-		? clamp(-min(next1.vegetation, -0.0), 0.0, 1.0)
-		: 0.0;
-
-	// Normalize instantaneous condensation rate into [0, 1] for 8/16-bit or float sampling
-	float precipRate = clamp(rain * 12.0, 0.0, 1.0);
-
-	// Export combined soil/groundwater moisture rather than depleted upper-air moisture alone
-	float surfaceSoilMoisture = clamp(max(normMoisture, next1.groundwater * 0.85), 0.0, 1.0);
-
-
-	// 1. Atmosphere, Clouds & Volumetric Froxels
-	vec4 oldWeather = imageLoad(uImageStorageRGBA32F[push.weatherStorageIdx], pos);
-	imageStore(
-		uImageStorageRGBA32F[push.weatherStorageIdx],
-		pos,
-		mix(oldWeather, vec4(cloudCoverage, precipRate, surfaceSoilMoisture, next2.aerosol), 0.25)
+	vec4  prevBiomeData  = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.climateBiomeStorageIdx)], pos);
+	bool  hasPrevBiome   = any(greaterThan(prevBiomeData, vec4(0.0)));
+	float prevBiomeIndex = hasPrevBiome ? round(prevBiomeData.r * WHITTAKER_MAX_BIOME_INDEX) : -1.0;
+	WhittakerBiome wb    = evaluateWhittakerBiomeForWaterWithHysteresis(
+		normTemp, normMoisture, lightningPropensity, precipType, prevBiomeIndex, wctx
 	);
 
-	// 2. Surface Ecology & Thermal State
-	vec4 oldBiome = imageLoad(uImageStorageRGBA32F[push.climateBiomeStorageIdx], pos);
+	float livingVegOut  = clamp(next1.vegetation, 0.0, 1.0);
+	float fireIntensity = (!isSubmerged && next1.vegetation < -1.0)
+		? clamp((-next1.vegetation - 1.0) * 2.0, 0.0, 1.0)
+		: 0.0;
+	float burnScar      = (!isSubmerged && next1.vegetation < 0.0)
+		? clamp(-next1.vegetation, 0.0, 1.0)
+		: 0.0;
+	float precipRate    = clamp(rain * 12.0, 0.0, 1.0);
+
+	// 1. Atmosphere, Clouds & Volumetric Froxels
+	vec4 oldWeather = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.weatherStorageIdx)], pos);
 	imageStore(
-		uImageStorageRGBA32F[push.climateBiomeStorageIdx],
+		uImageStorageRGBA32F[nonuniformEXT(push.weatherStorageIdx)],
 		pos,
-		mix(oldBiome, vec4(clamp(wb.biomeIndex / 9.0, 0.0, 1.0), livingVegOut, wb.snowCover, normTemp), 0.125)
+		mix(oldWeather, vec4(cloudCoverage, precipRate, normMoisture, next2.aerosol), 0.25)
+	);
+
+	// 2. Surface Ecology & Thermal State (NEVER linearly blend discrete biomeIndex in .r)
+	imageStore(
+		uImageStorageRGBA32F[nonuniformEXT(push.climateBiomeStorageIdx)],
+		pos,
+		vec4(
+			clamp(wb.biomeIndex / WHITTAKER_MAX_BIOME_INDEX, 0.0, 1.0),
+			mix(prevBiomeData.g, livingVegOut, 0.125),
+			mix(prevBiomeData.b, wb.snowCover, 0.125),
+			mix(prevBiomeData.a, normTemp, 0.125)
+		)
 	);
 
 	// 3. Active Hazards, Fronts & Storm Cells
-	vec4 oldEffects = imageLoad(uImageStorageRGBA32F[push.weatherEffectStorageIdx], pos);
+	vec4 oldEffects = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.weatherEffectStorageIdx)], pos);
 	imageStore(
-		uImageStorageRGBA32F[push.weatherEffectStorageIdx],
+		uImageStorageRGBA32F[nonuniformEXT(push.weatherEffectStorageIdx)],
 		pos,
 		mix(oldEffects, vec4(fireIntensity, burnScar, activeFrontIntensity, lightningPropensity), 0.5)
 	);
