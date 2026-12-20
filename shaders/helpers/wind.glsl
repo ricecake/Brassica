@@ -174,20 +174,21 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs, float terrainHeight, vec3 terrainN
     const float peakPos    = 0.10;
 
 	float crosswind = dot(warpPos.xz, right);
-	float u         = crosswind / 150.0;
-
-	// Zeros occur cleanly at every integer value of u (0, 1, 2, ...)
-	float taper     = 0.5 - 0.5 * cos(6.2831853 * u);
+	float u         = crosswind / 25.0;
 
 	float cellId    = floor(u);
 	float cellRand  = hash(cellId); // Deterministic 1D hash returning [0.0, 1.0]
 	float jitter    = cellRand * (0.75 * wavelength);
+    float waver = sin(jitter+timeSec);
+
+	// Zeros occur cleanly at every integer value of u (0, 1, 2, ...)
+	float taper     = 0.5 - (0.5 * cos(6.2831853 * u));
 
     float x        = mod((jitter)+(timeSec * waveSpeed - windAlong), wavelength);
     float peakDist = peakPos * wavelength;
     float k        = 1.0 / (peakDist * peakDist);
 
-    float onset = smoothstep(0.0, 0.05 * wavelength, x);
+    float onset = smoothstep(0.0, (1.0+waver)*0.05 * wavelength, x);
     float tailT = max(0.0, x - 0.25 * wavelength);
     float wave  = taper * onset * quaImpulse(k, x) * trunc_fallof(tailT, 0.75 * wavelength);
 
@@ -208,14 +209,14 @@ vec3 getLocalWind(vec3 worldPos, uint timeMs, float terrainHeight, vec3 terrainN
 
     // 6. Ambient breeze floor + short-wavelength traveling grass ripple
     float gustEnv     = mix(0.22, 2.0, wave);
-    float ripplePhase = dot(warpPos.xz*10.0, frontDir) * 0.45 - timeSec * mix(0.4, 1.1, wave);
+    float ripplePhase = dot(warpPos.xz*1.0, frontDir) * 0.45 - timeSec * mix(0.4, 1.1, wave);
     float grassRipple = 1.0 + 0.05 * gustEnv * sin(ripplePhase);
 
     float forwardScale = max(0.15, 1.0 + 0.35 * turbIntensity * curlAlong) * grassRipple;
-    vec2  horizontal   = baseSpeed * (forwardScale * frontDir + (0.60 * turbIntensity * curlCross) * frontRight);
+    vec2  horizontal   = baseSpeed * (forwardScale * frontDir + (0.60 * turbIntensity * (curlCross)) * frontRight);
     float vertical     = base.y + baseSpeed * (0.25 * turbIntensity * warp.y);
 
-    vec3 rawWind = vec3(horizontal.x, vertical, horizontal.y) * gustEnv;
+    vec3 rawWind = (vec3(horizontal.x, vertical, horizontal.y)+(1.0-taper)+vec3(warp.x, 0.0, warp.z)) * gustEnv;
 
     // 7. Topographic deflection: flow OVER hills/low mountains, AROUND very tall mountains
     vec2  uphillXZ = -terrainNormal.xz;
