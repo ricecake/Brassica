@@ -22,6 +22,11 @@ namespace brassica {
 		float     gtaoDirectInfluence = constants::Class::Lighting::DefaultGTAODirectInfluence;
 		bool      debugVisualizeGTAO = false;
 
+		bool      enableSurfelGI = constants::Class::Lighting::DefaultSurfelGIEnabled;
+		float     surfelGIEffort = constants::Class::Lighting::DefaultSurfelGIEffort;
+		float     surfelGIIntensity = constants::Class::Lighting::DefaultSurfelGIIntensity;
+		bool      debugVisualizeSurfelGI = constants::Class::Lighting::DefaultSurfelGIDebugVisualize;
+
 		bool      cycleEnabled = true;
 		float     cycleTime = constants::Class::Lighting::DefaultCycleTime;
 		float     cycleSpeed = constants::Class::Lighting::DefaultCycleSpeed;
@@ -100,7 +105,29 @@ namespace brassica {
 					1.0f,
 					UIHint::Slider
 				),
-				MakeField("debugVisualizeGTAO", "Debug Visualize GTAO", &LightManagerState::debugVisualizeGTAO)
+				MakeField("debugVisualizeGTAO", "Debug Visualize GTAO", &LightManagerState::debugVisualizeGTAO),
+				MakeField("enableSurfelGI", "Enable Surfel GI", &LightManagerState::enableSurfelGI),
+				MakeField(
+					"surfelGIEffort",
+					"Surfel GI Effort",
+					&LightManagerState::surfelGIEffort,
+					0.0f,
+					1.0f,
+					UIHint::Slider
+				),
+				MakeField(
+					"surfelGIIntensity",
+					"Surfel GI Intensity",
+					&LightManagerState::surfelGIIntensity,
+					0.0f,
+					3.0f,
+					UIHint::Slider
+				),
+				MakeField(
+					"debugVisualizeSurfelGI",
+					"Debug Visualize Surfel GI",
+					&LightManagerState::debugVisualizeSurfelGI
+				)
 			);
 		}
 	};
@@ -163,6 +190,18 @@ namespace brassica {
 
 		virtual bool IsGTAODebugVisualizeEnabled() const = 0;
 		virtual void SetGTAODebugVisualizeEnabled(bool enable) = 0;
+
+		virtual bool IsSurfelGIEnabled() const = 0;
+		virtual void SetSurfelGIEnabled(bool enable) = 0;
+
+		virtual float GetSurfelGIEffort() const = 0;
+		virtual void  SetSurfelGIEffort(float effort) = 0;
+
+		virtual float GetSurfelGIIntensity() const = 0;
+		virtual void  SetSurfelGIIntensity(float intensity) = 0;
+
+		virtual bool IsSurfelGIDebugVisualizeEnabled() const = 0;
+		virtual void SetSurfelGIDebugVisualizeEnabled(bool enable) = 0;
 
 		virtual DayNightCycle&       GetDayNightCycle() = 0;
 		virtual const DayNightCycle& GetDayNightCycle() const = 0;

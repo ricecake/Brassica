@@ -1,0 +1,364 @@
+#version 460
+#include "bindless_tlas.glsl"
+#include "surfel_common.glsl"
+#include "lighting.glsl"
+#include "terrain.glsl"
+#include "atmosphere/common.glsl"
+
+layout(local_size_x = 16) in;
+
+layout(push_constant) uniform SurfelIntegratePushConstants {
+	vec4  gridOriginCellSize; // xyz: min world corner, w: gridCellSize
+	uvec4 terrainGridParams;  // x: numLODs, y: meshletsPerRow, z: totalMeshlets, w: textureDim
+	float maxTraceDistScale;
+	uint  surfelPoolIndex;
+	uint  momentsIndex;
+	uint  gridCountsIndex;
+	uint  gridOffsetsIndex;
+	uint  gridListsIndex;
+	uint  decorTlasIndex;
+	uint  cpuLightsIndex;
+	uint  minMaxIndex;
+	uint  clipmapIndex;
+	uint  weatherStorageIndex;
+	uint  skyViewIndex;
+	uint  maxSurfels;
+	uint  frameIndex;
+	uint  raysPerSurfel;
+	uint  integrateStride;
+	uint  integrateOffset;
+	uint  maxBounceGather;
+	uint  maxGridListEntries;
+}
+push;
+
+struct RayHit {
+	bool  hit;
+	float t;
+	vec3  pos;
+	vec3  normal;
+	vec3  albedo;
+	vec3  emissive;
+};
+
+vec3 sampleBiomeProxyAlbedo(vec3 worldPos, bool isDecor) {
+	vec3 baseAlbedo = isDecor ? vec3(0.18, 0.28, 0.11) : vec3(0.24, 0.30, 0.16);
+	if (push.weatherStorageIndex > 0u) {
+		vec3 planetDir = normalize(worldPos - vec3(0.0, -FAKE_PLANET_RADIUS, 0.0));
+		vec2 octUV = directionToOctahedralUV(planetDir);
+		vec4 weather = SAMPLE_LINEAR(push.weatherStorageIndex, octUV);
+		WhittakerBiome biome = evaluateWhittakerBiome(weather.y, weather.z, weather.a, weather.g);
+		baseAlbedo = isDecor ? mix(biome.color, vec3(0.14, 0.22, 0.09), 0.35) : biome.color;
+	}
+	return clamp(baseAlbedo, vec3(0.03), vec3(0.85));
+}
+
+float evalSunShadow(vec3 origin, vec3 sunDir) {
+	float vis = 1.0;
+
+	if (push.decorTlasIndex != 0u && push.decorTlasIndex != 0xFFFFFFFFu) {
+		rayQueryEXT rq;
+		rayQueryInitializeEXT(
+			rq,
+			uTLAS[nonuniformEXT(push.decorTlasIndex)],
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+			0xFF,
+			origin,
+			0.05,
+			sunDir,
+			500.0
+		);
+		while (rayQueryProceedEXT(rq)) {
+		}
+		if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+			return 0.0;
+		}
+	}
+
+	if (push.minMaxIndex > 0u && push.terrainGridParams.x > 0u) {
+		TerrainOcclusionContext terrainCtx = makeTerrainOcclusionContext(
+			push.minMaxIndex,
+			push.terrainGridParams.w,
+			push.terrainGridParams.x,
+			0.0
+		);
+		float hitDist = 500.0;
+		if (traceTerrainOcclusion(terrainCtx, origin, sunDir, 500.0, hitDist)) {
+			return 0.0;
+		}
+	}
+
+	// Hook: multiply vis by your cloud-shadow transmittance factor here.
+	return vis;
+}
+
+vec3 evalSkyRadiance(vec3 dir, vec3 sunDir) {
+	vec3 sky = uAmbientLight.rgb;
+	if (push.skyViewIndex > 0u) {
+		vec3 sampleDir = normalize(vec3(dir.x, max(dir.y, -0.05), dir.z));
+		sky = sampleSkyView(push.skyViewIndex, sampleDir, sunDir);
+	}
+	if (any(isnan(sky)) || any(isinf(sky))) {
+		sky = uAmbientLight.rgb;
+	}
+	// Hook: attenuate sky by cloud transmittance / overcast factor here.
+	return max(sky, vec3(0.0008, 0.0015, 0.0022));
+}
+
+RayHit traceSceneRay(vec3 origin, vec3 dir, float maxDist) {
+	RayHit h;
+	h.hit = false;
+	h.t = maxDist;
+	h.pos = origin + dir * maxDist;
+	h.normal = -dir;
+	h.albedo = vec3(0.25);
+	h.emissive = vec3(0.0);
+
+	float bestT = maxDist;
+	bool  hitDecor = false;
+
+	// 1. Hardware ray query against DecorTLAS (trees, bushes, rocks, placed models)
+	if (push.decorTlasIndex != 0u && push.decorTlasIndex != 0xFFFFFFFFu) {
+		rayQueryEXT rq;
+		rayQueryInitializeEXT(
+			rq,
+			uTLAS[nonuniformEXT(push.decorTlasIndex)],
+			gl_RayFlagsOpaqueEXT,
+			0xFF,
+			origin,
+			0.02,
+			dir,
+			bestT
+		);
+		while (rayQueryProceedEXT(rq)) {
+		}
+		if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+			float tDecor = rayQueryGetIntersectionTEXT(rq, true);
+			if (tDecor > 0.02 && tDecor < bestT) {
+				bestT = tDecor;
+				hitDecor = true;
+			}
+		}
+	}
+
+	// 2. Hierarchical min-max march against terrain clipmap up to bestT
+	float terrainHitDist = bestT;
+	bool  hitTerrain = false;
+	if (push.minMaxIndex > 0u && push.terrainGridParams.x > 0u) {
+		TerrainOcclusionContext terrainCtx = makeTerrainOcclusionContext(
+			push.minMaxIndex,
+			push.terrainGridParams.w,
+			push.terrainGridParams.x,
+			0.0
+		);
+		hitTerrain = traceTerrainOcclusion(terrainCtx, origin, dir, bestT, terrainHitDist);
+		if (hitTerrain && terrainHitDist > 0.02 && terrainHitDist < bestT) {
+			bestT = terrainHitDist;
+			hitDecor = false;
+		} else {
+			hitTerrain = false;
+		}
+	}
+
+	if (hitDecor) {
+		h.hit = true;
+		h.t = bestT;
+		h.pos = origin + dir * bestT;
+		// Bias proxy normal gently upward for softer foliage scattering
+		h.normal = normalize(mix(-dir, vec3(0.0, 1.0, 0.0), 0.35));
+		h.albedo = sampleBiomeProxyAlbedo(h.pos, true);
+	} else if (hitTerrain) {
+		h.hit = true;
+		h.t = bestT;
+		h.pos = origin + dir * bestT;
+		if (push.clipmapIndex > 0u) {
+			uint level = min(
+				terrainClipmapLevelFor(h.pos.xz, push.terrainGridParams.w, push.terrainGridParams.x),
+				max(push.terrainGridParams.x, 1u) - 1u
+			);
+			vec4 clipVal = sampleTerrainClipmap(push.clipmapIndex, h.pos.xz, level, push.terrainGridParams.w);
+			h.normal = octahedralUVToDirection(clipVal.ba);
+		} else {
+			h.normal = vec3(0.0, 1.0, 0.0);
+		}
+		h.albedo = sampleBiomeProxyAlbedo(h.pos, false);
+	}
+
+	return h;
+}
+
+// Query existing surfels at hit point for infinite multi-bounce GI
+vec3 sampleSurfelBounce(vec3 pos, vec3 normal) {
+	ivec3 cell = surfelWorldToCell(pos, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w);
+	if (!surfelIsValidCell(cell)) {
+		return vec3(0.0);
+	}
+
+	uint cellIdx = surfelFlattenCell(cell);
+	uint start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx];
+	uint count = min(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], push.maxBounceGather);
+
+	vec3  sumIrr = vec3(0.0);
+	float sumW = 0.0;
+	for (uint i = 0u; i < count; ++i) {
+		uint listIdx = start + i;
+		if (listIdx >= push.maxGridListEntries) {
+			break;
+		}
+		uint   sIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
+		Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
+		if (s.normalAge.w <= 0.0) {
+			continue;
+		}
+		float d = distance(pos, s.posRadius.xyz);
+		if (d < s.posRadius.w) {
+			float w = (1.0 - d / s.posRadius.w) * max(dot(normal, s.normalAge.xyz), 0.0);
+			sumIrr += s.irradianceLong.rgb * w;
+			sumW += w;
+		}
+	}
+	return (sumW > 1e-4) ? (sumIrr / sumW) : vec3(0.0);
+}
+
+vec3 sampleCosineHemisphere(vec2 u, vec3 n) {
+	float r = sqrt(u.x);
+	float theta = 2.0 * SURFEL_PI * u.y;
+	vec3  localDir = vec3(r * cos(theta), r * sin(theta), sqrt(max(0.0, 1.0 - u.x)));
+	vec3  t, b;
+	surfelBuildBasis(n, t, b);
+	return normalize(t * localDir.x + b * localDir.y + n * localDir.z);
+}
+
+shared vec3  sRayRadiance[SURFEL_RAYS_PER_SURFEL];
+shared uint  sMomentCell[SURFEL_RAYS_PER_SURFEL];
+shared float sRayDepth[SURFEL_RAYS_PER_SURFEL];
+shared bool  sActive;
+
+void main() {
+	uint stride = max(push.integrateStride, 1u);
+	uint sIdx = gl_WorkGroupID.x * stride + push.integrateOffset;
+	uint rIdx = gl_LocalInvocationID.x;
+
+	Surfel s;
+	if (rIdx == 0u) {
+		if (sIdx < push.maxSurfels) {
+			s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
+			sActive = (s.normalAge.w > 0.0);
+		} else {
+			sActive = false;
+		}
+	}
+	barrier();
+
+	if (!sActive) {
+		return;
+	}
+
+	s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
+	uint activeRays = clamp(push.raysPerSurfel, 1u, SURFEL_RAYS_PER_SURFEL);
+
+	if (rIdx < activeRays) {
+		vec3  sunDir = normalize(uSunDirAndIntensity.xyz);
+		vec3  sunRadiance = vec3(0.0);
+		float sunIntensity = max(uSunDirAndIntensity.w, 0.0);
+		if (push.cpuLightsIndex > 0u && uCpuLightsBuffers[nonuniformEXT(push.cpuLightsIndex)].count > 0u) {
+			Light sunLight = uCpuLightsBuffers[nonuniformEXT(push.cpuLightsIndex)].lights[0];
+			sunDir = normalize(-sunLight.direction);
+			sunIntensity = max(sunLight.intensity, 0.0);
+			sunRadiance = sunLight.color * sunIntensity;
+		} else {
+			sunRadiance = vec3(2.5, 2.3, 2.0) * sunIntensity;
+		}
+
+		// Full-azimuth stratified cosine sampling for any activeRays count (1..16).
+		vec2  r2Shift = fract(vec2(0.75487766, 0.56984029) * float(push.frameIndex * 17u + sIdx));
+		float uStrat = (float(rIdx) + surfelHash13(vec3(float(sIdx), float(rIdx), float(push.frameIndex)))) / float(activeRays);
+		vec2  jitter = vec2(
+			fract(uStrat + r2Shift.x),
+			fract(float(rIdx) * 0.6180339887 + r2Shift.y)
+		);
+
+		vec3  rayDir = sampleCosineHemisphere(jitter, s.normalAge.xyz);
+		vec3  rayOrigin = s.posRadius.xyz + s.normalAge.xyz * (s.posRadius.w * 0.15);
+		float maxTraceDist = max(s.posRadius.w * push.maxTraceDistScale, 12.0);
+
+		RayHit hit = traceSceneRay(rayOrigin, rayDir, maxTraceDist);
+
+		vec3 rad = vec3(0.0);
+		if (hit.hit) {
+			float ndotl = max(dot(hit.normal, sunDir), 0.0);
+			float vis = (ndotl > 0.001 && sunIntensity > 0.001)
+				? evalSunShadow(hit.pos + hit.normal * 0.08, sunDir)
+				: 0.0;
+			// irradianceLong averages cosine-weighted radiance (= E / PI), matching miss rays (L_sky).
+			// Divide direct by PI here; do not divide bounce by PI again.
+			// (If your deferred pass divides SurfelIndirectTexture by PI instead, multiply L_sky by PI.)
+			vec3 direct = hit.albedo * (sunRadiance * ndotl * vis) / SURFEL_PI;
+			vec3 bounce = hit.albedo * sampleSurfelBounce(hit.pos, hit.normal);
+			rad = hit.emissive + direct + bounce;
+		} else {
+			rad = evalSkyRadiance(rayDir, sunDir);
+		}
+
+		if (any(isnan(rad)) || any(isinf(rad))) {
+			rad = vec3(0.0);
+		}
+		sRayRadiance[rIdx] = clamp(rad, vec3(0.0), vec3(8.0));
+		sMomentCell[rIdx] = surfelDirToMomentCell(rayDir, s.normalAge.xyz);
+		sRayDepth[rIdx] = min(hit.t, s.posRadius.w * 8.0);
+	}
+	barrier();
+
+	if (rIdx == 0u) {
+		// Average cosine-weighted hemisphere radiance (1/PI cancels cosine PDF)
+		vec3 avgRad = vec3(0.0);
+		for (uint i = 0u; i < activeRays; ++i) {
+			avgRad += sRayRadiance[i];
+			uint mIdx = sIdx * 16u + sMomentCell[i];
+			vec2 prevM = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[mIdx];
+			float d = sRayDepth[i];
+			uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[mIdx] = mix(prevM, vec2(d, d * d), 0.15);
+		}
+		avgRad /= float(activeRays);
+
+		// Multi-scale mean estimator: seed immediately on first integration (age <= 1.5),
+		// then adapt smoothly with fast reaction on sudden lighting shifts.
+		float age = max(s.normalAge.w, 1.0);
+		if (age <= 1.5) {
+			s.irradianceShort.rgb = avgRad;
+			s.irradianceLong.rgb = avgRad;
+			s.irradianceLong.w = 0.05;
+			s.normalAge.w = 2.0;
+		} else {
+			if (any(isnan(s.irradianceLong.rgb)) || any(isinf(s.irradianceLong.rgb)) ||
+				any(isnan(s.irradianceShort.rgb)) || any(isinf(s.irradianceShort.rgb))) {
+				s.irradianceLong.rgb = avgRad;
+				s.irradianceShort.rgb = avgRad;
+			}
+
+			float strideScale = clamp(float(stride), 1.0, 4.0);
+			float shortAlpha = clamp(max(1.0 / age, 0.20) * strideScale, 0.20, 0.65);
+			vec3  newShort = mix(s.irradianceShort.rgb, avgRad, shortAlpha);
+
+			float lumNew = dot(avgRad, vec3(0.2126, 0.7152, 0.0722));
+			float lumLong = dot(s.irradianceLong.rgb, vec3(0.2126, 0.7152, 0.0722));
+			float lumShort = dot(newShort, vec3(0.2126, 0.7152, 0.0722));
+
+			float diff = lumNew - lumLong;
+			float variance = mix(s.irradianceLong.w, diff * diff, 0.1);
+			float stdDev = sqrt(max(variance, 1e-4));
+
+			// Boost convergence rate when short-term mean diverges > 2 stdDev from long-term
+			float reactivity = clamp((abs(lumShort - lumLong) - stdDev) / max(stdDev, 0.05), 0.0, 1.0);
+			float baseLongAlpha = clamp(max(1.0 / age, 0.03) * strideScale, 0.03, 0.20);
+			float longAlpha = mix(baseLongAlpha, 0.30, reactivity);
+
+			s.irradianceShort.rgb = newShort;
+			s.irradianceLong.rgb = mix(s.irradianceLong.rgb, avgRad, longAlpha);
+			s.irradianceLong.w = variance;
+			s.normalAge.w = min(age + 1.0, 255.0);
+		}
+
+		uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx] = s;
+	}
+}

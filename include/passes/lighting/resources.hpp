@@ -5,8 +5,11 @@
 // retrofitted onto the declarative CRTP bases (resources/ResourceTypes.hpp) in a later pass --
 // see passes/clouds/resources.hpp's identical comment for why.
 
+#include <cstdint>
+
 #include "vulkan/vulkan.hpp"
 
+#include "constants.h"
 #include "resources/ResourceTypes.hpp"
 
 namespace brassica {
@@ -20,6 +23,78 @@ namespace brassica {
 		// nothing before S5 ever needed to transfer-write into this texture.
 		static constexpr vk::ImageUsageFlags kUsage = vk::ImageUsageFlagBits::eSampled |
 			vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferDst;
+	};
+
+	// Resolved screen-space indirect GI irradiance from SurfelGINode (rgb = irradiance, a = confidence).
+	// eTransferDst lets ZeroInitializeInactiveReads clear it cleanly when Surfel GI is disabled.
+	struct SurfelIndirectTexture: ScreenImage2D<SurfelIndirectTexture> {
+		static constexpr vk::Format kFormat = vk::Format::eR16G16B16A16Sfloat;
+		static constexpr vk::ImageUsageFlags kUsage = vk::ImageUsageFlagBits::eSampled |
+			vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eTransferDst;
+	};
+
+	// Persistent fixed-size GPU storage buffer base for Surfel GI. Lifetime::Transient preserves
+	// RelationalCompiler's same-frame Create/Modify ordering edges while `.persistent = true`
+	// bypasses alias pooling and zero-init clearing across frames (same pattern as ConfiguredBuffer).
+	template <class Derived>
+	struct SurfelPersistentBuffer {
+		static constexpr graph::Lifetime   kLifetime = graph::Lifetime::Persistent;
+		static constexpr graph::HostAccess kHostAccess = graph::HostAccess::None;
+		static constexpr vk::BufferUsageFlags kUsage =
+			vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+
+		[[nodiscard]] graph::ResourceDesc Desc(const graph::FrameContext&) const {
+			return graph::ResourceDesc{
+				.kind = graph::ResourceDesc::Kind::Buffer,
+				.usageMask = static_cast<std::uint32_t>(kUsage),
+				.byteSize = Derived::kByteSize,
+				.hostAccess = kHostAccess,
+				.persistent = true,
+			};
+		}
+	};
+
+	// struct Surfel { vec4 posRadius; vec4 normalAge; vec4 irradianceShort; vec4 irradianceLong; } = 64 bytes
+	struct SurfelPoolBuffer: SurfelPersistentBuffer<SurfelPoolBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelMaxCount) * 64ull;
+	};
+
+	// 16 hemi-octahedral cells per surfel: vec2(meanDepth, meanDepthSq) = 8 bytes each
+	struct SurfelMomentsBuffer: SurfelPersistentBuffer<SurfelMomentsBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelMaxCount) * 16ull * 8ull;
+	};
+
+	// Header (int freeCount, uint activeCount, uint initialized, uint pad) + uint freeList[MAX_SURFELS]
+	struct SurfelPoolStateBuffer: SurfelPersistentBuffer<SurfelPoolStateBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			16ull + static_cast<std::uint64_t>(constants::Class::Lighting::SurfelMaxCount) * 4ull;
+	};
+
+	struct SurfelGridCountsBuffer: SurfelPersistentBuffer<SurfelGridCountsBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelTotalCells) * 4ull;
+	};
+
+	struct SurfelGridOffsetsBuffer: SurfelPersistentBuffer<SurfelGridOffsetsBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelTotalCells) * 4ull;
+	};
+
+	struct SurfelGridCursorsBuffer: SurfelPersistentBuffer<SurfelGridCursorsBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelTotalCells) * 4ull;
+	};
+
+	struct SurfelGridListsBuffer: SurfelPersistentBuffer<SurfelGridListsBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelMaxGridListEntries) * 4ull;
+	};
+
+	struct SurfelScanScratchBuffer: SurfelPersistentBuffer<SurfelScanScratchBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelNumScanBlocks) * 4ull;
 	};
 
 	// Frame set binding 7 (shaders/lighting.glsl's LightningStrikePool) -- a persistent,

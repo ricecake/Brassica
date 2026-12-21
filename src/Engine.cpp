@@ -2656,7 +2656,7 @@ namespace brassica {
 		bindings[6]
 			.setBinding(6)
 			.setDescriptorType(vk::DescriptorType::eStorageBuffer)
-			.setDescriptorCount(64)
+			.setDescriptorCount(128)
 			.setStageFlags(vk::ShaderStageFlagBits::eAll);
 		// Binding 7: uUTextures2D -- stencil-aspect-only sampled catalog (bindless.glsl). Small
 		// count: only a combined depth-stencil format with real eSampled usage registers here
@@ -2695,7 +2695,7 @@ namespace brassica {
 			vk::DescriptorPoolSize{vk::DescriptorType::eSampler, 4},
 			vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, 256},
 			vk::DescriptorPoolSize{vk::DescriptorType::eAccelerationStructureKHR, 4},
-			vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 64}, // matches binding 6's descriptorCount above
+			vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 128}, // matches binding 6's descriptorCount above
 		};
 		vk::DescriptorPoolCreateInfo poolInfo{};
 		poolInfo.setPoolSizes(poolSizes);
