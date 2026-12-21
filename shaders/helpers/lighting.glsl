@@ -4,6 +4,7 @@
 #include "brdf.glsl"
 #include "material.glsl"
 #include "terrain.glsl"
+#include "helpers/microfacet_glinting.glsl"
 
 #ifndef LIGHTING_TYPES
 #define LIGHTING_TYPES
@@ -172,19 +173,21 @@ void evaluate_brdf(vec3 N, vec3 V, vec3 L, Material material, vec3 radiance, flo
 	if (NdotL <= 0.0) return;
 
 	float NdotV = max(dot(N, V), 1e-4);
-	vec3 H = normalize(V + L);
+	vec3  H     = normalize(V + L);
 	float HdotV = max(dot(H, V), 0.0);
-	vec3 F0 = mix(vec3(0.04), material.albedo, material.metallic);
+	vec3  F0    = mix(vec3(0.04), material.albedo, material.metallic);
 
 	float NDF = DistributionGGX(N, H, material.roughness);
-	float V_term = VisibilitySmithGGXCorrelated(NdotL, NdotV, material.roughness);
-	vec3 F = fresnelSchlickFast(HdotV, F0);
-	vec3 specular = NDF * V_term * F;
-
-	if (material.glint > 0.0) {
-		float glintTerm = pow(max(dot(N, H), 0.0), 64.0) * material.glint;
-		specular += vec3(glintTerm);
+	if (material.glint.intensity > 0.0 && material.glintSample.valid) {
+		float glintNDF = calculate_glint_ndf(H, N, material.roughness, material.glint, material.glintSample);
+		float blend    = clamp(material.glint.intensity, 0.0, 1.0);
+		float boost    = max(material.glint.intensity, 1.0);
+		NDF = mix(NDF, glintNDF * boost, blend);
 	}
+
+	float V_term   = VisibilitySmithGGXCorrelated(NdotL, NdotV, material.roughness);
+	vec3  F        = fresnelSchlickFast(HdotV, F0);
+	vec3  specular = NDF * V_term * F;
 
 	vec3 kS = F;
 	vec3 kD = (vec3(1.0) - kS) * (1.0 - material.metallic);

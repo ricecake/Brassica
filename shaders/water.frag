@@ -87,6 +87,10 @@ void main() {
 	float distToCamTerrain = length(relTerrainPos);
 	bool  hasTerrain       = albedo.a >= 0.01;
 
+	vec2 glintDrift = vec2(uTime * 0.45, uTime * 0.25);
+	GlintSample waterGlintSample = glintSampleFromOffsetUV(inWorldPos.xz, uCameraPosition.xz + glintDrift);
+	float footPrint = glintFootprint(waterGlintSample.uv_J);
+
 	// 1. DEPTH CULL & OPTICAL PATH LENGTH
 	if (hasTerrain && isAboveWater && distToCamTerrain <= distToCamWater) {
 		discard;
@@ -108,7 +112,7 @@ void main() {
 	if (!isAboveWater) baseNormal = -baseNormal;
 	if (length(baseNormal) < 0.1) baseNormal = vec3(0.0, isAboveWater ? 1.0 : -1.0, 0.0);
 
-	float footPrint  = length(fwidth(absWaterPos.xz));
+	// float footPrint  = length(fwidth(absWaterPos.xz));
 	vec3  waveNormal = normalize(baseNormal + evalCapillaryNormal(absWaterPos.xz, uTime, footPrint));
 
 	// 3. REFRACTION & TOTAL INTERNAL REFLECTION
@@ -201,13 +205,21 @@ void main() {
 
 	// 7. SINGLE MERGED CLUSTERED PBR PASS
 	vec3     foamBaseColor   = vec3(0.92, 0.96, 1.0);
-	Material surfaceMaterial = Material(
+	GlintProperties waterGlint = glintPropertiesRelative(
+		(1.0 - totalFoam) * smoothstep(0.04, 0.25, footPrint),
+		80.0,   // facets per m^2
+		0.25,  // micro_roughness as fraction of macro alpha
+		0.75,   // pixel filter size
+		1.0
+	);
+	Material surfaceMaterial = materialCreate(
 		mix(vec3(0.0), foamBaseColor, totalFoam),
 		mix(0.035, 0.85, totalFoam),
 		0.0,
 		1.0,
 		0.0,
-		mix(2.5, 0.0, totalFoam)
+		waterGlint,
+		waterGlintSample
 	);
 
 	vec3 directLighting = evaluateClusteredLightContributionPBR(

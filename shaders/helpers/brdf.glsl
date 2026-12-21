@@ -52,7 +52,9 @@ vec3 fresnelSchlickFast(float cosTheta, vec3 F0) {
 }
 
 float VisibilitySmithGGXCorrelated(float NdotL, float NdotV, float roughness) {
-	float a2 = roughness * roughness;
+	float r  = max(roughness, 0.04);
+	float a  = r * r;
+	float a2 = a * a;
 	float lambdaV = NdotL * sqrt((NdotV - a2 * NdotV) * NdotV + a2);
 	float lambdaL = NdotV * sqrt((NdotL - a2 * NdotL) * NdotL + a2);
 	return 0.5 / max(lambdaV + lambdaL, 0.0001);

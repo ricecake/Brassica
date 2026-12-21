@@ -166,6 +166,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 		}
 	}
 
+	Material localLightMaterial = materialWithoutGlint(material);
 	// Evaluate global lights bucket (index 3456) -- CPU list first, then GPU list.
 	Cluster global_cluster = uClusters[3456];
 	for (uint i = 0; i < global_cluster.cpuCount; ++i) {
@@ -187,7 +188,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 		if (attenuation <= 0.0) continue;
 
 		vec3 radiance = light.color * (light.intensity * PBR_INTENSITY_BOOST) * attenuation;
-		evaluate_brdf(N, V, L, material, radiance, 1.0, result);
+		evaluate_brdf(N, V, L, localLightMaterial, radiance, 1.0, result);
 	}
 	for (uint i = 0; i < global_cluster.count; ++i) {
 		uint light_index = global_cluster.lightIndices[i];
@@ -208,7 +209,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 		if (attenuation <= 0.0) continue;
 
 		vec3 radiance = light.color * (light.intensity * PBR_INTENSITY_BOOST) * attenuation;
-		evaluate_brdf(N, V, L, material, radiance, 1.0, result);
+		evaluate_brdf(N, V, L, localLightMaterial, radiance, 1.0, result);
 	}
 
 	uint cluster_index = getClusterIndex(frag_pos);
@@ -233,7 +234,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 		if (attenuation <= 0.0) continue;
 
 		vec3 radiance = light.color * (light.intensity * PBR_INTENSITY_BOOST) * attenuation;
-		evaluate_brdf(N, V, L, material, radiance, 1.0, result);
+		evaluate_brdf(N, V, L, localLightMaterial, radiance, 1.0, result);
 	}
 	for (uint i = 0; i < cluster.count; ++i) {
 		uint light_index = cluster.lightIndices[i];
@@ -254,7 +255,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 		if (attenuation <= 0.0) continue;
 
 		vec3 radiance = light.color * (light.intensity * PBR_INTENSITY_BOOST) * attenuation;
-		evaluate_brdf(N, V, L, material, radiance, 1.0, result);
+		evaluate_brdf(N, V, L, localLightMaterial, radiance, 1.0, result);
 	}
 
 	uint  numLevels = max(gridParams.x, 1u);

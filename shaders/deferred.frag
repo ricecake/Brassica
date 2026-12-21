@@ -61,7 +61,17 @@ void main() {
 			return;
 		}
 
-		Material material = Material(albedo.rgb, roughness, metallic, ao, emissivity, glint);
+		// GlintSample materialGlintSample = glintSampleFromOffsetUV(inWorldPos.xz, uCameraPosition.xz);
+		GlintSample materialGlintSample = glintSampleFromWorldTriplanar(relPos, norm, uCameraPosition.xyz);
+		GlintProperties materialGlint = glintPropertiesRelative(
+			glint,
+			mix(100.0, 120.0, roughness),   // facets per m^2
+			0.5,  // micro_roughness as fraction of macro alpha
+			0.75,   // pixel filter size
+			1.0
+		);
+
+		Material material = materialCreate(albedo.rgb, roughness, metallic, ao, emissivity, materialGlint, materialGlintSample);
 
 		// Aerial perspective / underwater extinction is applied uniformly in AtmosphereCompositeNode.
 		hdrColor = evaluateClusteredLightContributionPBR(
