@@ -214,15 +214,16 @@ namespace brassica {
 			r.Read<WeatherTexture>();
 			r.Read<SkyViewLUT>();
 
-			r.Create<SurfelPoolBuffer>();
-			r.Create<SurfelMomentsBuffer>();
-			r.Create<SurfelPoolStateBuffer>();
-			r.Create<SurfelGridCountsBuffer>();
-			r.Create<SurfelGridOffsetsBuffer>();
-			r.Create<SurfelGridCursorsBuffer>();
-			r.Create<SurfelGridListsBuffer>();
-			r.Create<SurfelScanScratchBuffer>();
 			r.Create<SurfelIndirectTexture>();
+
+			r.Modify<SurfelPoolBuffer>();
+			r.Modify<SurfelMomentsBuffer>();
+			r.Modify<SurfelPoolStateBuffer>();
+			r.Modify<SurfelGridCountsBuffer>();
+			r.Modify<SurfelGridOffsetsBuffer>();
+			r.Modify<SurfelGridCursorsBuffer>();
+			r.Modify<SurfelGridListsBuffer>();
+			r.Modify<SurfelScanScratchBuffer>();
 		}
 
 		static void ComputeBarrier(

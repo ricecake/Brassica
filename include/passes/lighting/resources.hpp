@@ -38,7 +38,7 @@ namespace brassica {
 	// bypasses alias pooling and zero-init clearing across frames (same pattern as ConfiguredBuffer).
 	template <class Derived>
 	struct SurfelPersistentBuffer {
-		static constexpr graph::Lifetime   kLifetime = graph::Lifetime::Transient;
+		static constexpr graph::Lifetime   kLifetime = graph::Lifetime::Persistent;
 		static constexpr graph::HostAccess kHostAccess = graph::HostAccess::None;
 		static constexpr vk::BufferUsageFlags kUsage =
 			vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
