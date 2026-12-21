@@ -471,7 +471,8 @@ MudCrackSample sampleMudCrackField(
 // Expects effectiveGrassGrowth already gated with the exact same climate/biome/depth/slope/ridge
 // masks as foliage.task, so ground shading matches 1:1 with where 3D grass spawns.
 void applyDistantGrassCover(
-	vec3        worldPos,
+	float       camDist,
+	float       altAboveGround,
 	float       effectiveGrassGrowth,
 	vec3        grassTopCol,
 	vec3        grassBotCol,
@@ -485,6 +486,7 @@ void applyDistantGrassCover(
 	inout float metallic,
 	inout float roughness,
 	inout float glint,
+	inout float ao,
 	out float   outGrassFade
 ) {
 	outGrassFade = 0.0;
@@ -498,20 +500,21 @@ void applyDistantGrassCover(
 		return;
 	}
 
-	// Match foliage.task blade fade (maxExtent * 0.78 -> maxExtent) so humus transitions to
-	// distant canopy right as 3D blades thin out instead of glowing brightly underneath blades.
-	float distXZ        = length(worldPos.xz - uCameraPosition.xz);
+	// Fade humus -> distant canopy by 3D camera distance and altitude above the surface so
+	// elevated cameras don't project a dark humus ring directly beneath them.
 	float maxExt        = max(grassMaxExtent, 1.0);
-	float bladePresence = 1.0 - smoothstep(maxExt * 0.72, maxExt, distXZ);
+	float distFade      = 1.0 - smoothstep(maxExt * 0.72, maxExt, camDist);
+	float altFade       = 1.0 - smoothstep(min(maxExt * 0.12, 60.0), min(maxExt * 0.35, 160.0), max(0.0, altAboveGround));
+	float bladePresence = distFade * altFade;
 	outGrassFade        = bladePresence * coverage;
 
-	// 1. Dark humus/thatch base underneath active 3D grass blades
+	// 1. Dark humus/thatch base underneath active 3D grass blades (tuftAO goes to outNormal.a)
 	vec3  humusBase     = mix(vec3(0.045, 0.038, 0.026), grassBotCol * 0.34, 0.55);
 	float tuftAO        = clamp(0.42 + 0.32 * (mediumVal * 0.5 + 0.5) + 0.26 * (microVal * 0.5 + 0.5), 0.30, 1.0);
-	vec3  underGrassCol = humusBase * mix(1.0, tuftAO, coverage * 0.85);
+	vec3  underGrassCol = humusBase;
 	float underRough    = mix(0.92, 0.98, coverage);
 
-	// 2. Distant canopy color beyond grassMaxExtent
+	// 2. Distant canopy color beyond grassMaxExtent / elevated views
 	float meadowMottle    = clamp(macroVal * 0.65 + mediumVal * 0.35, -1.0, 1.0);
 	vec3  canopyTop       = clamp(grassTopCol * 0.92 + meadowMottle * (colorVariability * 0.45), 0.0, 1.0);
 	vec3  canopyBase      = mix(grassBotCol * 0.78, canopyTop, 0.65);
@@ -523,21 +526,23 @@ void applyDistantGrassCover(
 
 	vec3  groundGrass = mix(distantGrassCol, underGrassCol, bladePresence);
 	float targetRough = mix(0.86, underRough, bladePresence);
+	float grassAO     = mix(1.0, mix(1.0, tuftAO, coverage * 0.85), bladePresence);
 	float blendWeight = smoothstep(0.04, 0.48, coverage) * mix(0.88, 0.80, bladePresence);
 
 	albedo    = mix(albedo, groundGrass, blendWeight);
 	roughness = mix(roughness, targetRough, blendWeight);
 	glint     = mix(glint, 0.0, blendWeight);
 	metallic  = mix(metallic, 0.0, blendWeight);
+	ao        = mix(ao, grassAO, blendWeight);
 }
 
 void main() {
-	vec3  inPosition   = inPosAndWater.xyz;
-	float inWaterLevel = inPosAndWater.w;
-	vec3  worldPos     = inPosition + uCameraPosition.xyz;
-	vec2  worldXZ      = worldPos.xz;
-	float camDist      = length(inPosition);
-	float camDistXZ    = length(worldPos.xz - uCameraPosition.xz);
+	vec3  inPosition     = inPosAndWater.xyz;
+	float inWaterLevel   = inPosAndWater.w;
+	vec3  worldPos       = inPosition + uCameraPosition.xyz;
+	vec2  worldXZ        = worldPos.xz;
+	float camDist        = length(inPosition);
+	float altAboveGround = max(0.0, -inPosition.y);
 
 	vec3  macroN      = normalize(inNormalAndTree.xyz);
 	vec3  N           = macroN;
@@ -546,6 +551,7 @@ void main() {
 	float metallic    = inMaterial.r;
 	float roughness   = inMaterial.g;
 	float glint       = inMaterial.b;
+	float ao          = 1.0;
 
 	float grassW = inMaterialWeights.x;
 	float rockW  = inMaterialWeights.y;
@@ -880,9 +886,10 @@ void main() {
 
 			float rippleRelief = mix(1.0, 0.25, shoreWetness) * mix(0.45, 1.0, dryMask);
 			vec3  sandBase     = mix(finalAlbedo, vec3(0.60, 0.52, 0.39), 0.30 * dryMask);
-			vec3  sandAlbedo   = sandBase * mix(0.90, 1.10, sand.grain) * mix(1.0, sand.troughAO, rippleRelief);
+			vec3  sandAlbedo   = sandBase * mix(0.90, 1.10, sand.grain);
 
 			finalAlbedo = mix(finalAlbedo, sandAlbedo, sandCoverage);
+			ao          = mix(ao, mix(1.0, sand.troughAO, rippleRelief), sandCoverage);
 			roughness   = mix(roughness, 0.84, sandCoverage * (1.0 - shoreWetness) * dryMask);
 			glint       = mix(glint, max(glint, sand.sparkle * 0.65), sandCoverage * (1.0 - shoreWetness) * dryMask);
 			perturbedGradSum += sand.gradXZ * (0.48 * sandCoverage * rippleRelief);
@@ -914,9 +921,10 @@ void main() {
 
 				vec3 clayBase  = mix(finalAlbedo, vec3(0.32, 0.26, 0.20), 0.35);
 				vec3 driedCap  = clayBase * mix(0.94, 1.16, mud.plateTint) + vec3(0.035, 0.030, 0.022) * mud.rimMask * bankDryness;
-				vec3 mudAlbedo = mix(driedCap, clayBase * 0.30, crackStrength) * mix(1.0, mud.cavityAO, bankDryness);
+				vec3 mudAlbedo = mix(driedCap, clayBase * 0.30, crackStrength);
 
 				finalAlbedo = mix(finalAlbedo, mudAlbedo, mudCoverage);
+				ao          = mix(ao, mix(1.0, mud.cavityAO, bankDryness), mudCoverage);
 				roughness   = mix(roughness, mix(0.92, 0.68, crackStrength * smoothstep(0.12, 0.38, landMoisture)), mudCoverage);
 
 				if (hasWeather && precipRate > 0.05) {
@@ -955,7 +963,7 @@ void main() {
 
 			finalAlbedo = mix(finalAlbedo, soilSubstrate, soilBlend);
 			finalAlbedo = mix(finalAlbedo, mossCol, vegMossMask * 0.65);
-			finalAlbedo *= mix(1.0, veg.cavityAO, vegCoverage);
+			ao         *= mix(1.0, veg.cavityAO, vegCoverage);
 			roughness   = mix(roughness, isWetland ? 0.42 : 0.94, soilBlend * 0.75);
 			roughness   = mix(roughness, 0.88, vegMossMask * 0.50);
 
@@ -1004,7 +1012,8 @@ void main() {
 			}
 
 			float gapAO = mix(0.72, 1.0, peb.mask) * peb.cavityAO;
-			finalAlbedo = mix(finalAlbedo, stoneAlbedo, stoneBlend) * mix(1.0, gapAO, pebbleCoverage);
+			finalAlbedo = mix(finalAlbedo, stoneAlbedo, stoneBlend);
+			ao         *= mix(1.0, gapAO, pebbleCoverage);
 			roughness   = mix(roughness, mix(0.84, 0.40, roundedWet * (1.0 - angularity * 0.5)), stoneBlend);
 			glint       = mix(glint, 0.24 * (1.0 - angularity), stoneBlend * step(0.76, peb.mineralSeed.y) * (1.0 - vegCoverage * 0.7) * dryMask);
 
@@ -1027,7 +1036,8 @@ void main() {
 
 	if (!isDeepSubmerged) {
 		applyDistantGrassCover(
-			worldPos,
+			camDist,
+			altAboveGround,
 			effectiveGrassGrowth,
 			grassTopCol,
 			grassBotCol,
@@ -1041,6 +1051,7 @@ void main() {
 			metallic,
 			roughness,
 			glint,
+			ao,
 			grassCoverFade
 		);
 	} else if (waterDepth <= 28.0 && iceClear > 0.01) {
@@ -1056,7 +1067,8 @@ void main() {
 		) * iceClear;
 
 		if (aqCoverage > 0.01) {
-			float aqBladePresence = 1.0 - smoothstep(140.0, 280.0, camDistXZ);
+			float aqAltFade       = 1.0 - smoothstep(42.0, 112.0, altAboveGround);
+			float aqBladePresence = (1.0 - smoothstep(140.0, 280.0, camDist)) * aqAltFade;
 			vec3  aqBedCol        = mix(grassBotCol * 0.65, grassTopCol * 0.78, 0.45);
 			vec3  aqUnderCol      = grassBotCol * 0.42;
 			vec3  aqCol           = mix(aqBedCol, aqUnderCol, aqBladePresence * 0.55);
@@ -1118,7 +1130,7 @@ void main() {
 	}
 
 	float valleyAO = mix(0.42, 1.0, smoothstep(-0.85, 0.20, substrate));
-	finalAlbedo *= mix(valleyAO, mix(0.68, 1.0, valleyAO), submergeFade);
+	ao *= mix(valleyAO, mix(0.68, 1.0, valleyAO), submergeFade);
 
 	rockW = clamp(rockW + ridgeExposure * 0.65, 0.0, 1.0);
 
@@ -1173,7 +1185,7 @@ void main() {
 	}
 
 	outPosition = vec4(inPosition, 0.0);
-	outNormal   = vec4(normalize(N), 1.0);
+	outNormal   = vec4(normalize(N), clamp(ao, 0.0, 1.0));
 	outAlbedo   = vec4(finalAlbedo, inAlbedo.a > 0.0 ? inAlbedo.a : 1.0);
 	outMaterial = vec4(metallic, roughness, glint, inMaterial.a);
 }
