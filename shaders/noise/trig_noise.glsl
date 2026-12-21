@@ -859,3 +859,141 @@ vec3 abcVelocity(vec3 p, vec3 freq, vec3 phase) {
         amp.z * sin(a.y) + amp.y * cos(a.x)
     );
 }
+
+
+vec3 quasiBeltrami3DSelfWarped(vec3 p, float t, float alpha) {
+    const vec3 kh0 = vec3( 0.5773503,  0.5773503,  0.5773503);
+    const vec3 kh1 = vec3( 0.5773503, -0.5773503, -0.5773503);
+    const vec3 kh2 = vec3(-0.5773503,  0.5773503, -0.5773503);
+    const vec3 kh3 = vec3(-0.5773503, -0.5773503,  0.5773503);
+
+    const vec3 a0 = vec3(0.7071068, -0.7071068, 0.0), b0 = vec3(0.4082483,  0.4082483, -0.8164966);
+    const vec3 a1 = vec3(0.7071068,  0.7071068, 0.0), b1 = vec3(0.4082483, -0.4082483,  0.8164966);
+    const vec3 a2 = vec3(0.7071068,  0.7071068, 0.0), b2 = vec3(0.4082483, -0.4082483, -0.8164966);
+    const vec3 a3 = vec3(0.7071068, -0.7071068, 0.0), b3 = vec3(0.4082483,  0.4082483,  0.8164966);
+
+    const vec4 km  = vec4(1.00, 1.27, 1.61, 2.05);
+    const vec4 amp = vec4(1.00, 0.82, 0.68, 0.55);
+    const vec4 w   = vec4(0.41, 0.67, 0.93, 1.29);
+
+    vec3 k0 = kh0 * km.x;
+    vec3 k1 = kh1 * km.y;
+    vec3 k2 = kh2 * km.z;
+    vec3 k3 = kh3 * km.w;
+
+    vec4 theta = vec4(dot(k0, p), dot(k1, p), dot(k2, p), dot(k3, p)) - w * t;
+    vec4 s0 = sin(theta);
+    vec4 c0 = cos(theta);
+
+    vec4 phi = theta + alpha * s0.yzwx;
+    vec4 s1 = sin(phi);
+    vec4 c1 = cos(phi);
+
+    vec4 ac = alpha * c0.yzwx;
+    vec4 scale = amp / km;
+
+    vec3 u0 = scale.x * cross(b0 * c1.x - a0 * s1.x, k0 + ac.x * k1);
+    vec3 u1 = scale.y * cross(b1 * c1.y - a1 * s1.y, k1 + ac.y * k2);
+    vec3 u2 = scale.z * cross(b2 * c1.z - a2 * s1.z, k2 + ac.z * k3);
+    vec3 u3 = scale.w * cross(b3 * c1.w - a3 * s1.w, k3 + ac.w * k0);
+
+    float rmsNorm = 0.784500 * inversesqrt(1.0 + 0.4006 * alpha * alpha);
+    return (u0 + u1 + u2 + u3) * rmsNorm;
+}
+
+// Evaluates one pre-expanded mode using pure FMAs (zero cross products).
+//   p_i(phi) = A * c1 + B * s1        (unwarped helical velocity)
+//   q_i(phi) = C * c1 + D * s1        (warp-induced cross-term, shared by u and r2)
+void qbModeFMA(
+    vec3 A, vec3 B, vec3 C, vec3 D,
+    float s1, float c1, float aCos, float aSin,
+    inout vec3 uSum, out vec3 r1, out vec3 r2
+) {
+    vec3 E = A + aCos * C;
+    vec3 F = B + aCos * D;
+    uSum += E * c1 + F * s1;
+
+    vec3 q0 = C * c1 + D * s1;
+    r1 = F * c1 - E * s1;
+    r2 = aCos * r1 - aSin * q0;
+}
+
+// Pre-expanded 4-mode self-warped Beltrami flow + exact analytical Jacobian.
+// Column-major convention: grad[col][row] = d(u_row) / d(p_col) (du = grad * dp).
+// Identical mathematically to the cross-product version; div(u) == 0 everywhere.
+vec3 quasiBeltrami3DSelfWarped(vec3 p, float t, float alpha, out mat3 grad) {
+    const vec4 km = vec4(1.00, 1.27, 1.61, 2.05);
+    const vec4 w  = vec4(0.41, 0.67, 0.93, 1.29);
+
+    // Precomputed constants:
+    //   A_i = amp_i * a_i
+    //   B_i = amp_i * b_i
+    //   C_i = (amp_i * km_j / km_i) * (b_i x kh_j)
+    //   D_i = -(amp_i * km_j / km_i) * (a_i x kh_j)
+    // with amp = (1.00, 0.82, 0.68, 0.55) and j = (i + 1) % 4
+    const vec3 A0 = vec3( 0.7071068, -0.7071068,  0.0000000);
+    const vec3 B0 = vec3( 0.4082483,  0.4082483, -0.8164966);
+    const vec3 C0 = vec3(-0.8980256, -0.2993419, -0.5986837);
+    const vec3 D0 = vec3(-0.5184753, -0.5184753,  0.0000000);
+
+    const vec3 A1 = vec3( 0.5798276,  0.5798276,  0.0000000);
+    const vec3 B1 = vec3( 0.3347636, -0.3347636,  0.6695272);
+    const vec3 C1 = vec3(-0.2450190, -0.2450190,  0.0000000);
+    const vec3 D1 = vec3( 0.4243853, -0.4243853, -0.8487707);
+
+    const vec3 A2 = vec3( 0.4808326,  0.4808326,  0.0000000);
+    const vec3 B2 = vec3( 0.2776088, -0.2776088, -0.5552177);
+    const vec3 C2 = vec3(-0.6122403,  0.2040801, -0.4081602);
+    const vec3 D2 = vec3(-0.3534771,  0.3534771,  0.0000000);
+
+    const vec3 A3 = vec3( 0.3889087, -0.3889087,  0.0000000);
+    const vec3 B3 = vec3( 0.2245366,  0.2245366,  0.4490731);
+    const vec3 C3 = vec3(-0.0632372,  0.0632372,  0.0000000);
+    const vec3 D3 = vec3( 0.1095300,  0.1095300, -0.2190601);
+
+    // 1. Tetrahedral phase projections (1 scaled vec3 + sign adds instead of 4 dot3s)
+    vec3 sp = 0.5773503 * p;
+    vec4 khDotP = vec4(
+         sp.x + sp.y + sp.z,
+         sp.x - sp.y - sp.z,
+        -sp.x + sp.y - sp.z,
+        -sp.x - sp.y + sp.z
+    );
+    vec4 theta = km * khDotP - w * t;
+    vec4 s0 = sin(theta);
+    vec4 c0 = cos(theta);
+
+    // 2. Cyclic nonlinear phase modulation: phi_i = theta_i + alpha * sin(theta_{i+1})
+    vec4 aSin = alpha * s0.yzwx;
+    vec4 aCos = alpha * c0.yzwx;
+    vec4 phi  = theta + aSin;
+    vec4 s1 = sin(phi);
+    vec4 c1 = cos(phi);
+
+    // 3. Accumulate velocity and per-wavevector gradient weights (r1 -> k_i, r2 -> k_j)
+    vec3 u = vec3(0.0);
+    vec3 r1_0, r2_0, r1_1, r2_1, r1_2, r2_2, r1_3, r2_3;
+
+    qbModeFMA(A0, B0, C0, D0, s1.x, c1.x, aCos.x, aSin.x, u, r1_0, r2_0);
+    qbModeFMA(A1, B1, C1, D1, s1.y, c1.y, aCos.y, aSin.y, u, r1_1, r2_1);
+    qbModeFMA(A2, B2, C2, D2, s1.z, c1.z, aCos.z, aSin.z, u, r1_2, r2_2);
+    qbModeFMA(A3, B3, C3, D3, s1.w, c1.w, aCos.w, aSin.w, u, r1_3, r2_3);
+
+    // 4. Group outer products by shared tetrahedral direction kh_i and expand via signs
+    vec3 w0 = km.x * (r1_0 + r2_3);
+    vec3 w1 = km.y * (r1_1 + r2_0);
+    vec3 w2 = km.z * (r1_2 + r2_1);
+    vec3 w3 = km.w * (r1_3 + r2_2);
+
+    vec3 s01 = w0 + w1;
+    vec3 d01 = w0 - w1;
+    vec3 s23 = w2 + w3;
+    vec3 d23 = w2 - w3;
+
+    float rmsNorm = 0.784500 * inversesqrt(1.0 + 0.4006 * alpha * alpha);
+    float gScale  = 0.5773503 * rmsNorm;
+
+    // Columns match signs of (kh0, kh1, kh2, kh3) along x, y, and z
+    grad = mat3(s01 - s23, d01 + d23, d01 - d23) * gScale;
+    return u * rmsNorm;
+}
