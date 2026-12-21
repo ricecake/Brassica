@@ -6,6 +6,9 @@
 #include <vector>
 
 #include "imgui.h"
+#include "passes/lighting/ILightManager.hpp"
+#include "passes/lighting/SurfelConfig.hpp"
+#include "ServiceLocator.hpp"
 #include "types/AutoExposureData.hpp"
 #include "types/BloomPushConstants.hpp"
 #include "types/CdlGradingData.hpp"
@@ -36,6 +39,53 @@ namespace brassica::ui {
 		ImGui::SetNextWindowSize(ImVec2(500, 300), ImGuiCond_FirstUseEver);
 
 		if (ImGui::Begin("Lighting", &m_visible)) {
+			if (ImGui::CollapsingHeader("Surfel Global Illumination", ImGuiTreeNodeFlags_DefaultOpen)) {
+				if (ServiceLocator::HasInstance() && ServiceLocator::Instance().Has<ILightManager>()) {
+					auto lightMgr = ServiceLocator::Instance().Get<ILightManager>();
+
+					bool surfelEnabled = lightMgr->IsSurfelGIEnabled();
+					if (ImGui::Checkbox("Enable Surfel GI", &surfelEnabled)) {
+						lightMgr->SetSurfelGIEnabled(surfelEnabled);
+					}
+
+					float effort = lightMgr->GetSurfelGIEffort();
+					if (ImGui::SliderFloat("Surfel GI Effort", &effort, 0.0f, 1.0f, "%.2f")) {
+						lightMgr->SetSurfelGIEffort(effort);
+					}
+					if (ImGui::IsItemHovered()) {
+						ImGui::SetTooltip(
+							"Controls runtime GPU effort for both collecting (spawn/maintenance budget)\n"
+							"and evaluating (rays/surfel, update rate, resolve gather) GI surfels."
+						);
+					}
+
+					if (surfelEnabled && effort > 0.001f) {
+						const SurfelEffortParams ep = ComputeSurfelEffortParams(effort);
+						ImGui::TextDisabled(
+							"Budget: %u surfels | %u rays/surfel | 1/%u updated/frame | %u gather",
+							ep.maxActiveSurfels,
+							ep.raysPerSurfel,
+							ep.integrateStride,
+							ep.maxResolveGather
+						);
+					} else {
+						ImGui::TextDisabled("Surfel GI inactive (0%% effort)");
+					}
+
+					float intensity = lightMgr->GetSurfelGIIntensity();
+					if (ImGui::SliderFloat("Surfel GI Intensity", &intensity, 0.0f, 3.0f, "%.2f")) {
+						lightMgr->SetSurfelGIIntensity(intensity);
+					}
+
+					bool debugVis = lightMgr->IsSurfelGIDebugVisualizeEnabled();
+					if (ImGui::Checkbox("Debug Visualize Surfel GI", &debugVis)) {
+						lightMgr->SetSurfelGIDebugVisualizeEnabled(debugVis);
+					}
+				} else {
+					ImGui::TextDisabled("LightManager unavailable");
+				}
+			}
+
 			if (ImGui::CollapsingHeader("Bloom Settings", ImGuiTreeNodeFlags_DefaultOpen)) {
 				bool bloomEnabled = s_tonemapPush.bloomEnabled != 0;
 				if (ImGui::Checkbox("Enable Bloom Blur", &bloomEnabled)) {

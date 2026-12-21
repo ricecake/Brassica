@@ -58,6 +58,9 @@ namespace brassica {
 		// Engine::Init, so this index is never a "not provisioned yet" sentinel the way a lazily-
 		// written buffer's index can be -- no validity check needed before using it.
 		std::uint32_t decorTlasIndex{0};
+		std::uint32_t surfelGIIndex{0};
+		float         surfelGIIntensity{1.0f};
+		std::uint32_t debugVisualizeSurfelGI{0};
 	};
 
 	struct DeferredNode: render::NodeRegistrar<DeferredNode> {
@@ -72,6 +75,7 @@ namespace brassica {
 		vk::Format               swapchainFormat = vk::Format::eUndefined;
 		DeferredPushConstants    push{};
 		bool                     enableGTAO{true};
+		bool                     enableSurfelGI{constants::Class::Lighting::DefaultSurfelGIEnabled};
 
 		void Init(const render::NodeServices& services) {
 			pipelineLibrary = services.pipelineLibrary;
@@ -103,6 +107,10 @@ namespace brassica {
 				enableGTAO = lightManager->IsGTAOEnabled();
 				push.aoDirectInfluence = enableGTAO ? lightManager->GetGTAODirectInfluence() : 0.0f;
 				push.debugVisualizeGTAO = (enableGTAO && lightManager->IsGTAODebugVisualizeEnabled()) ? 1u : 0u;
+				enableSurfelGI = lightManager->IsSurfelGIEnabled() && (lightManager->GetSurfelGIEffort() > 0.001f);
+				push.surfelGIIntensity = enableSurfelGI ? lightManager->GetSurfelGIIntensity() : 0.0f;
+				push.debugVisualizeSurfelGI =
+					(enableSurfelGI && lightManager->IsSurfelGIDebugVisualizeEnabled()) ? 1u : 0u;
 			}
 		}
 
@@ -139,6 +147,7 @@ namespace brassica {
 			r.Read<WeatherTexture>();
 			r.Read<SkyViewLUT>();
 			r.Read<GTAOTexture>();
+			r.Read<SurfelIndirectTexture>();
 			r.Read<CloudShadowMap>();
 			r.Read<AtmosphereRadiance>();
 			r.Read<TerrainShadowMap>();
@@ -171,6 +180,7 @@ namespace brassica {
 			push.cpuLightsIndex = ctx.BufferIndex<CpuLightsBuffer>();
 			push.gpuLightsIndex = ctx.BufferIndex<GpuLightsBuffer>();
 			push.decorTlasIndex = ctx.Index<DecorTLAS>();
+			push.surfelGIIndex = enableSurfelGI ? ctx.Index<SurfelIndirectTexture>() : 0u;
 
 			std::array<GraphicsShader*, 2> stages{&vertShader, &fragShader};
 			std::array<vk::Format, 1>      colorFormats{vk::Format::eR16G16B16A16Sfloat};

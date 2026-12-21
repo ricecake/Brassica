@@ -1,0 +1,125 @@
+#version 460
+#include "surfel_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform SurfelResolvePushConstants {
+	vec4  gridOriginCellSize; // xyz: min world corner, w: gridCellSize
+	uvec2 screenSize;
+	uint  surfelPoolIndex;
+	uint  momentsIndex;
+	uint  gridCountsIndex;
+	uint  gridOffsetsIndex;
+	uint  gridListsIndex;
+	uint  gPositionIndex;
+	uint  gNormalIndex;
+	uint  gAlbedoIndex;
+	uint  outIndirectIndex;
+	uint  frameIndex;
+	uint  maxResolveGather;
+	uint  maxGridListEntries;
+}
+push;
+
+float evalChebyshevVisibility(uint surfelIdx, vec3 surfelPos, vec3 surfelNorm, vec3 pixelPos) {
+	vec3  delta = pixelPos - surfelPos;
+	float dist = length(delta);
+	if (dist < 1e-4) {
+		return 1.0;
+	}
+
+	vec3 dir = delta / dist;
+	// Reject surfels facing away from the receiving surface plane
+	if (dot(dir, surfelNorm) < -0.15) {
+		return 0.0;
+	}
+
+	uint mCell = surfelDirToMomentCell(dir, surfelNorm);
+	vec2 m = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[surfelIdx * 16u + mCell];
+
+	if (dist <= m.x) {
+		return 1.0;
+	}
+
+	float variance = max(m.y - m.x * m.x, 1e-4);
+	float d = dist - m.x;
+	float pMax = variance / (variance + d * d);
+	return smoothstep(0.2, 1.0, pMax);
+}
+
+void main() {
+	uvec2 pixel = gl_GlobalInvocationID.xy;
+	if (any(greaterThanEqual(pixel, push.screenSize))) {
+		return;
+	}
+
+	vec2 uv = (vec2(pixel) + 0.5) / vec2(push.screenSize);
+	vec4 albedoSample = SAMPLE_NEAREST(push.gAlbedoIndex, uv);
+	vec4 normalSample = SAMPLE_NEAREST(push.gNormalIndex, uv);
+	vec4 posSample = SAMPLE_NEAREST(push.gPositionIndex, uv);
+
+	if (albedoSample.a < 0.01 || length(normalSample.rgb) < 0.1 || length(posSample.rgb) < 0.001) {
+		imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(0.0));
+		return;
+	}
+
+	vec3 worldPos = posSample.rgb + uCameraPosition.xyz;
+	vec3 normal = normalize(normalSample.rgb);
+
+	ivec3 cell = surfelWorldToCell(worldPos, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w);
+	vec3  accumIrradiance = vec3(0.0);
+	float totalWeight = 0.0;
+
+	if (surfelIsValidCell(cell)) {
+		uint cellIdx = surfelFlattenCell(cell);
+		uint start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx];
+		uint count = min(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], push.maxResolveGather);
+
+		for (uint i = 0u; i < count; ++i) {
+			uint listIdx = start + i;
+			if (listIdx >= push.maxGridListEntries) {
+				break;
+			}
+			uint   sIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
+			Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
+			if (s.normalAge.w <= 0.0) {
+				continue;
+			}
+
+			vec3  offset = worldPos - s.posRadius.xyz;
+			float dist = length(offset);
+			if (dist >= s.posRadius.w) {
+				continue;
+			}
+
+			float wNormal = max(dot(normal, s.normalAge.xyz), 0.0);
+			if (wNormal <= 0.001) {
+				continue;
+			}
+
+			float wDist = 1.0 - (dist / s.posRadius.w);
+			wDist *= wDist;
+
+			float wVis = evalChebyshevVisibility(sIdx, s.posRadius.xyz, s.normalAge.xyz, worldPos);
+			float wConfidence = clamp(s.normalAge.w / 4.0, 0.1, 1.0);
+
+			float weight = wDist * (wNormal * wNormal) * wVis * wConfidence;
+			if (weight > 1e-5) {
+				accumIrradiance += s.irradianceLong.rgb * weight;
+				totalWeight += weight;
+
+				// Mark surfel active so Pass 1 does not recycle it
+				if (floatBitsToUint(s.irradianceShort.w) != push.frameIndex) {
+					uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx].irradianceShort.w =
+						uintBitsToFloat(push.frameIndex);
+				}
+			}
+		}
+	}
+
+	// Output pure incoming irradiance in .rgb and blend confidence in .a so deferred shading
+	// can smoothly blend against sky/ambient fallback without double-multiplying albedo.
+	float confidence = clamp(totalWeight * 4.0, 0.0, 1.0);
+	vec3  resolvedIrr = (totalWeight > 1e-4) ? (accumIrradiance / totalWeight) : vec3(0.0);
+	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(resolvedIrr, confidence));
+}

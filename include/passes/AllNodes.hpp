@@ -30,6 +30,7 @@
 #include "passes/lighting/nodes/GTAONode.hpp"
 #include "passes/lighting/nodes/LightningAgeNode.hpp"
 #include "passes/lighting/nodes/LightningRenderNode.hpp"
+#include "passes/lighting/nodes/SurfelGINode.hpp"
 #include "passes/model/nodes/DecorPopulationNode.hpp"
 #include "passes/model/nodes/DecorTemplateBlasNode.hpp"
 #include "passes/model/nodes/DecorTlasNode.hpp"

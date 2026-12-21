@@ -30,6 +30,9 @@ layout(push_constant) uniform DeferredPushConstants {
 	uint  cpuLightsIndex;
 	uint  gpuLightsIndex;
 	uint  decorTlasIndex;
+	uint  surfelGIIndex;
+	float surfelGIIntensity;
+	uint  debugVisualizeSurfelGI;
 } params;
 
 void main() {
@@ -58,6 +61,13 @@ void main() {
 		if (params.debugVisualizeGTAO != 0u) {
 			float sampledGTAO = params.gtaoIndex > 0u ? SAMPLE_NEAREST(params.gtaoIndex, inUV).r : 1.0;
 			outColor = vec4(vec3(sampledGTAO), 1.0);
+			return;
+		}
+		if (params.debugVisualizeSurfelGI != 0u) {
+			vec3 sampledGI = params.surfelGIIndex > 0u
+				? SAMPLE_NEAREST(params.surfelGIIndex, inUV).rgb * params.surfelGIIntensity
+				: vec3(0.0);
+			outColor = vec4(sampledGI, 1.0);
 			return;
 		}
 
@@ -89,7 +99,9 @@ void main() {
 			params.gpuLightsIndex,
 			params.shadowMapIndex,
 			params.cloudShadowIndex,
-			params.decorTlasIndex
+			params.decorTlasIndex,
+			params.surfelGIIndex,
+			params.surfelGIIntensity
 		).color;
 	}
 

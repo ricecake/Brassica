@@ -121,7 +121,9 @@ LightingResult evaluateClusteredLightContributionPBR(
 	uint  gpuLightsIndex,
 	uint  shadowMapIndex,
 	uint  cloudShadowIndex,
-	uint  decorTlasIndex
+	uint  decorTlasIndex,
+	uint  surfelGIIndex,
+	float surfelGIIntensity
 ) {
 	vec3 N = normalize(normal);
 	vec3 V = normalize(uCameraPosition.xyz - frag_pos);
@@ -308,9 +310,15 @@ LightingResult evaluateClusteredLightContributionPBR(
 	result.color *= mix(vec3(1.0), multiBounceAO, clamp(aoDirectInfluence, 0.0, 1.0));
 
 	vec3 spatialSHAmbient = getSpatialAmbientSH(frag_pos, N);
-	vec3 finalAmbient = (spatialSHAmbient + ambientLight) * uAmbientLight.rgb;
+	vec3 fallbackAmbient = (spatialSHAmbient + ambientLight) * uAmbientLight.rgb * terrainOcc;
+	vec3 finalAmbient = fallbackAmbient;
+	if (surfelGIIndex > 0u) {
+		vec4  surfelGI = SAMPLE_NEAREST(surfelGIIndex, uv);
+		float confidence = clamp(surfelGI.a, 0.0, 1.0);
+		finalAmbient = mix(fallbackAmbient, surfelGI.rgb * surfelGIIntensity, confidence);
+	}
 
-	result.color += finalAmbient * material.albedo * multiBounceAO * terrainOcc;
+	result.color += finalAmbient * material.albedo * multiBounceAO;
 	result.color += material.albedo * material.emissivity;
 
 	return result;
@@ -329,18 +337,42 @@ LightingResult evaluateClusteredLightContributionPBR(
 	uint  minMaxIndex,
 	uvec4 gridParams,
 	uint  cpuLightsIndex,
+	uint  gpuLightsIndex,
+	uint  shadowMapIndex,
+	uint  cloudShadowIndex,
+	uint  decorTlasIndex
+) {
+	return evaluateClusteredLightContributionPBR(
+		frag_pos, normal, material, skyViewIndex, weatherStorageIdx, gtaoIndex, uv,
+		aoDirectInfluence, minMaxIndex, gridParams, cpuLightsIndex, gpuLightsIndex,
+		shadowMapIndex, cloudShadowIndex, decorTlasIndex, 0u, 0.0
+	);
+}
+
+LightingResult evaluateClusteredLightContributionPBR(
+	vec3  frag_pos,
+	vec3  normal,
+	Material material,
+	uint  skyViewIndex,
+	uint  weatherStorageIdx,
+	uint  gtaoIndex,
+	vec2  uv,
+	float aoDirectInfluence,
+	uint  minMaxIndex,
+	uvec4 gridParams,
+	uint  cpuLightsIndex,
 	uint  gpuLightsIndex
 ) {
 	return evaluateClusteredLightContributionPBR(
 		frag_pos, normal, material, skyViewIndex, weatherStorageIdx, gtaoIndex, uv,
 		aoDirectInfluence, minMaxIndex, gridParams, cpuLightsIndex, gpuLightsIndex,
-		0u, 0u, 0u
+		0u, 0u, 0u, 0u, 0.0
 	);
 }
 
 LightingResult evaluateClusteredLightContributionPBR(vec3 frag_pos, vec3 normal, Material material) {
 	return evaluateClusteredLightContributionPBR(
-		frag_pos, normal, material, 0u, 0u, 0u, vec2(0.5), 0.0, 0u, uvec4(0), 0u, 0u, 0u, 0u, 0u
+		frag_pos, normal, material, 0u, 0u, 0u, vec2(0.5), 0.0, 0u, uvec4(0), 0u, 0u, 0u, 0u, 0u, 0u, 0.0
 	);
 }
 

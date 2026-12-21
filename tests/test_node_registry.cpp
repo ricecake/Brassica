@@ -44,6 +44,7 @@
 // arithmetic -- resynced to the real current count via a direct grep of every
 // BRASSICA_REGISTER_NODE( call site across AllNodes.hpp's own include list, not arithmetic,
 // same "Drift"/"resynced" precedent already used twice above in this exact file.
+// 49 -> 50: Added SurfelGINode (6-pass surfel GI pipeline with runtime effort scaling).
 TEST_CASE("Every AllNodes.hpp node's CRTP registrar survives static-library linking under this build's LTO") {
-	CHECK(brassica::render::EngineNodeRegistry::Instance().RegisteredTypeCount() == 49);
+	CHECK(brassica::render::EngineNodeRegistry::Instance().RegisteredTypeCount() == 50);
 }

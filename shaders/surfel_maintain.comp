@@ -1,0 +1,74 @@
+#version 460
+#include "surfel_common.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform SurfelMaintainPushConstants {
+	vec4 gridOriginCellSize; // xyz: min world corner of 3D grid, w: gridCellSize
+	uint surfelPoolIndex;
+	uint poolStateIndex;
+	uint gridCountsIndex;
+	uint maxSurfels;
+	uint maxActiveSurfels;
+	uint frameIndex;
+	uint pad0;
+	uint pad1;
+}
+push;
+
+void main() {
+	uint idx = gl_GlobalInvocationID.x;
+	if (idx >= push.maxSurfels) {
+		return;
+	}
+
+	Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[idx];
+	if (s.normalAge.w <= 0.0) {
+		return; // Already in freeList
+	}
+
+	uint  lastSeen = floatBitsToUint(s.irradianceShort.w);
+	uint  framesUnused = (push.frameIndex >= lastSeen) ? (push.frameIndex - lastSeen) : 0u;
+	float distToCam = distance(s.posRadius.xyz, uCameraPosition.xyz);
+
+	vec3  gridOrigin = push.gridOriginCellSize.xyz;
+	float cellSize = push.gridOriginCellSize.w;
+
+	// Recycle surfels that have been off-screen too long or drifted out of grid bounds
+	ivec3 centerCell = surfelWorldToCell(s.posRadius.xyz, gridOrigin, cellSize);
+	bool  outOfBounds = !surfelIsValidCell(centerCell);
+	bool  expired = framesUnused > 90u;
+
+	int   currentFree = max(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 0);
+	uint  activeApprox = (push.maxSurfels > uint(currentFree)) ? (push.maxSurfels - uint(currentFree)) : 0u;
+	float poolFill = float(activeApprox) / float(max(push.maxSurfels, 1u));
+	float effortFill = float(activeApprox) / float(max(push.maxActiveSurfels, 1u));
+
+	// Probabilistic culling when pool runs low (> 85% full) or exceeds runtime effort slider budget
+	bool crowdedEvict = (poolFill > 0.85) && (framesUnused > 8u) &&
+		(surfelHash13(vec3(float(idx), float(push.frameIndex), distToCam)) < 0.08);
+	bool budgetEvict = (effortFill > 1.05) && (framesUnused > 2u) &&
+		(surfelHash13(vec3(float(idx) + 17.3, float(push.frameIndex), distToCam)) < 0.15);
+
+	if (outOfBounds || expired || crowdedEvict || budgetEvict) {
+		s.normalAge.w = 0.0;
+		uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[idx] = s;
+		int slot = atomicAdd(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 1);
+		if (slot >= 0 && uint(slot) < push.maxSurfels) {
+			uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeList[slot] = idx;
+		}
+		return;
+	}
+
+	// Increment cell occupancy counts for every 3D cell overlapped by surfel radius
+	ivec3 minC, maxC;
+	surfelGetCellBounds(s.posRadius.xyz, s.posRadius.w, gridOrigin, cellSize, minC, maxC);
+	for (int z = minC.z; z <= maxC.z; ++z) {
+		for (int y = minC.y; y <= maxC.y; ++y) {
+			for (int x = minC.x; x <= maxC.x; ++x) {
+				uint cellIdx = surfelFlattenCell(ivec3(x, y, z));
+				atomicAdd(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 1u);
+			}
+		}
+	}
+}
