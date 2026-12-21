@@ -55,13 +55,13 @@ namespace brassica {
 			p.integrateStride = 8u;
 		}
 
-		// Per-pixel resolve & bounce gather caps
-		p.maxResolveGather = std::clamp(static_cast<std::uint32_t>(std::lround(4.0f + 60.0f * e)), 4u, 64u);
-		p.maxBounceGather = std::clamp(static_cast<std::uint32_t>(std::lround(4.0f + 28.0f * e)), 4u, 32u);
+		// Per-pixel resolve & bounce gather caps (kept high enough to avoid cell truncation flicker)
+		p.maxResolveGather = std::clamp(static_cast<std::uint32_t>(std::lround(16.0f + 112.0f * e)), 16u, 128u);
+		p.maxBounceGather = std::clamp(static_cast<std::uint32_t>(std::lround(8.0f + 24.0f * e)), 8u, 32u);
 
 		// Spawn density control: larger screen radius = fewer, coarser surfels at low effort
-		p.targetScreenRadiusPx = 96.0f + (28.0f - 96.0f) * e;
-		p.coverageThreshold = 0.25f + (0.45f - 0.25f) * e;
+		p.targetScreenRadiusPx = 96.0f + (36.0f - 96.0f) * e;
+		p.coverageThreshold = 0.35f + (0.60f - 0.35f) * e;
 		p.maxTraceDistScale = 6.0f + (12.0f - 6.0f) * e;
 		return p;
 	}

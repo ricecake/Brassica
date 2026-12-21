@@ -8,7 +8,7 @@
 #define SURFEL_SCAN_BLOCK_SIZE 512u
 #define SURFEL_NUM_SCAN_BLOCKS (SURFEL_TOTAL_CELLS / SURFEL_SCAN_BLOCK_SIZE) // 256
 #define SURFEL_MAX_COUNT 131072u
-#define SURFEL_MAX_GRID_LIST_ENTRIES (SURFEL_MAX_COUNT * 8u) // 1,048,576
+#define SURFEL_MAX_GRID_LIST_ENTRIES (SURFEL_MAX_COUNT * 16u) // 2,097,152
 #define SURFEL_RAYS_PER_SURFEL 16u
 #define SURFEL_PI 3.14159265359
 
@@ -66,7 +66,7 @@ void surfelGetCellBounds(vec3 pos, float radius, vec3 gridOrigin, float cellSize
 
 float surfelComputeDesiredRadius(float linearDepth, float fovScale, float targetScreenRadiusPx, float screenHeight, float maxSurfelRadius) {
 	float r = linearDepth * fovScale * (targetScreenRadiusPx / max(screenHeight, 1.0));
-	return clamp(r, 0.12, maxSurfelRadius);
+	return clamp(r, 0.35, maxSurfelRadius);
 }
 
 // --- Orthonormal Basis & Hemi-Octahedral Projection ---

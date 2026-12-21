@@ -313,9 +313,27 @@ LightingResult evaluateClusteredLightContributionPBR(
 	vec3 fallbackAmbient = (spatialSHAmbient + ambientLight) * uAmbientLight.rgb * terrainOcc;
 	vec3 finalAmbient = fallbackAmbient;
 	if (surfelGIIndex > 0u) {
-		vec4  surfelGI = SAMPLE_NEAREST(surfelGIIndex, uv);
-		float confidence = clamp(surfelGI.a, 0.0, 1.0);
-		finalAmbient = mix(fallbackAmbient, surfelGI.rgb * surfelGIIntensity, confidence);
+		// Lightweight 5-tap edge-aware filter over resolved surfel GI to soften residual disk seams
+		vec2 texel = 2.0 / vec2(textureSize(sampler2D(uTextures2D[surfelGIIndex], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), 0));
+		vec4 c0 = SAMPLE_LINEAR(surfelGIIndex, uv);
+		vec4 c1 = SAMPLE_LINEAR(surfelGIIndex, uv + vec2(texel.x, 0.0));
+		vec4 c2 = SAMPLE_LINEAR(surfelGIIndex, uv - vec2(texel.x, 0.0));
+		vec4 c3 = SAMPLE_LINEAR(surfelGIIndex, uv + vec2(0.0, texel.y));
+		vec4 c4 = SAMPLE_LINEAR(surfelGIIndex, uv - vec2(0.0, texel.y));
+
+		float wSum = max(c0.a, 1e-4) * 2.0;
+		vec3  giSum = c0.rgb * wSum;
+		float confSum = c0.a * 2.0;
+		float confW = 2.0;
+
+		float w1 = c1.a; giSum += c1.rgb * w1; wSum += w1; confSum += c1.a; confW += 1.0;
+		float w2 = c2.a; giSum += c2.rgb * w2; wSum += w2; confSum += c2.a; confW += 1.0;
+		float w3 = c3.a; giSum += c3.rgb * w3; wSum += w3; confSum += c3.a; confW += 1.0;
+		float w4 = c4.a; giSum += c4.rgb * w4; wSum += w4; confSum += c4.a; confW += 1.0;
+
+		vec3  surfelIrr = giSum / wSum;
+		float confidence = clamp(confSum / confW, 0.0, 1.0);
+		finalAmbient = mix(fallbackAmbient, surfelIrr * surfelGIIntensity, confidence);
 	}
 
 	result.color += finalAmbient * material.albedo * multiBounceAO;

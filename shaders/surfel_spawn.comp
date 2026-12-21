@@ -32,9 +32,19 @@ void main() {
 	}
 	barrier();
 
-	uvec2 pixel = gl_GlobalInvocationID.xy;
+	uvec2 tileCoord = gl_WorkGroupID.xy;
+	// Rotate spawning across a 2x2 sub-grid of tiles each frame so neighboring tiles see each
+	// other's newly spawned surfels on subsequent frames instead of piling onto a 16x16 grid.
+	bool tileActive = (((tileCoord.x & 1u) + (tileCoord.y & 1u) * 2u) == (push.frameIndex & 3u));
+	if (!tileActive) {
+		return;
+	}
+
+	uvec2 tileJitter = uvec2((push.frameIndex * 7u) & 15u, (push.frameIndex * 11u) & 15u);
+	uvec2 pixel = gl_GlobalInvocationID.xy + tileJitter;
 	bool  inBounds = all(lessThan(pixel, push.screenSize));
 	bool  validSurface = false;
+	bool  tooClose = false;
 	float coverage = 100.0;
 	vec3  worldPos = vec3(0.0);
 	vec3  normal = vec3(0.0, 1.0, 0.0);
@@ -58,7 +68,7 @@ void main() {
 			if (surfelIsValidCell(cell)) {
 				uint cellIdx = surfelFlattenCell(cell);
 				uint start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx];
-				uint count = min(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 64u);
+				uint count = min(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 128u);
 				coverage = 0.0;
 
 				for (uint i = 0u; i < count; ++i) {
@@ -73,13 +83,21 @@ void main() {
 					}
 					float d = distance(worldPos, s.posRadius.xyz);
 					if (d < s.posRadius.w) {
-						float wDist = 1.0 - (d / s.posRadius.w);
 						float wNorm = max(dot(normal, s.normalAge.xyz), 0.0);
-						coverage += wDist * wNorm;
+						if (wNorm > 0.7 && d < s.posRadius.w * 0.5) {
+							tooClose = true;
+						}
+						float q = d / s.posRadius.w;
+						float wDist = (1.0 - q * q);
+						coverage += (wDist * wDist) * wNorm;
 					}
 				}
 			}
 		}
+	}
+
+	if (tooClose) {
+		coverage = 100.0;
 	}
 
 	// Elect pixel with lowest coverage in the 16x16 tile (jittered slightly to avoid grid bias)
@@ -90,7 +108,7 @@ void main() {
 	barrier();
 
 	uint winnerLid = sMinCoveragePacked & 0xFFFFu;
-	if (lid == winnerLid && validSurface && inBounds && coverage < push.spawnParams.w) {
+	if (lid == winnerLid && validSurface && inBounds && !tooClose && coverage < push.spawnParams.w) {
 		// Respect the runtime effort slider's active surfel budget
 		int  freeSnapshot = max(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 0);
 		uint activeApprox = (push.maxSurfels > uint(freeSnapshot)) ? (push.maxSurfels - uint(freeSnapshot)) : 0u;

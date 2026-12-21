@@ -37,18 +37,18 @@ void main() {
 	// Recycle surfels that have been off-screen too long or drifted out of grid bounds
 	ivec3 centerCell = surfelWorldToCell(s.posRadius.xyz, gridOrigin, cellSize);
 	bool  outOfBounds = !surfelIsValidCell(centerCell);
-	bool  expired = framesUnused > 90u;
+	bool  expired = framesUnused > 120u;
 
 	int   currentFree = max(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 0);
 	uint  activeApprox = (push.maxSurfels > uint(currentFree)) ? (push.maxSurfels - uint(currentFree)) : 0u;
 	float poolFill = float(activeApprox) / float(max(push.maxSurfels, 1u));
 	float effortFill = float(activeApprox) / float(max(push.maxActiveSurfels, 1u));
 
-	// Probabilistic culling when pool runs low (> 85% full) or exceeds runtime effort slider budget
-	bool crowdedEvict = (poolFill > 0.85) && (framesUnused > 8u) &&
-		(surfelHash13(vec3(float(idx), float(push.frameIndex), distToCam)) < 0.08);
-	bool budgetEvict = (effortFill > 1.05) && (framesUnused > 2u) &&
-		(surfelHash13(vec3(float(idx) + 17.3, float(push.frameIndex), distToCam)) < 0.15);
+	// Gentle culling when pool runs low (> 90% full) or exceeds runtime effort slider budget
+	bool crowdedEvict = (poolFill > 0.90) && (framesUnused > 16u) &&
+		(surfelHash13(vec3(float(idx), float(push.frameIndex), distToCam)) < 0.03);
+	bool budgetEvict = (effortFill > 1.05) && (framesUnused > 8u) &&
+		(surfelHash13(vec3(float(idx) + 17.3, float(push.frameIndex), distToCam)) < 0.04);
 
 	if (outOfBounds || expired || crowdedEvict || budgetEvict) {
 		s.normalAge.w = 0.0;

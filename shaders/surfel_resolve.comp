@@ -29,8 +29,9 @@ float evalChebyshevVisibility(uint surfelIdx, vec3 surfelPos, vec3 surfelNorm, v
 	}
 
 	vec3 dir = delta / dist;
-	// Reject surfels facing away from the receiving surface plane
-	if (dot(dir, surfelNorm) < -0.15) {
+	// Smoothly taper surfels facing slightly away from the receiving surface plane (avoids hard arcs)
+	float wPlane = smoothstep(-0.35, 0.15, dot(dir, surfelNorm));
+	if (wPlane <= 0.001) {
 		return 0.0;
 	}
 
@@ -38,13 +39,13 @@ float evalChebyshevVisibility(uint surfelIdx, vec3 surfelPos, vec3 surfelNorm, v
 	vec2 m = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[surfelIdx * 16u + mCell];
 
 	if (dist <= m.x) {
-		return 1.0;
+		return wPlane;
 	}
 
-	float variance = max(m.y - m.x * m.x, 1e-4);
+	float variance = max(m.y - m.x * m.x, 0.05 * m.x * m.x + 1e-3);
 	float d = dist - m.x;
 	float pMax = variance / (variance + d * d);
-	return smoothstep(0.2, 1.0, pMax);
+	return wPlane * mix(0.15, 1.0, smoothstep(0.15, 1.0, pMax));
 }
 
 void main() {
@@ -92,34 +93,41 @@ void main() {
 				continue;
 			}
 
+			// Mark surfel active even while still fading in so Pass 1 does not recycle it
+			if (floatBitsToUint(s.irradianceShort.w) != push.frameIndex) {
+				uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx].irradianceShort.w =
+					uintBitsToFloat(push.frameIndex);
+			}
+
+			// Ignore unintegrated (age <= 1) surfels and smoothly fade in newly integrated ones
+			float wConfidence = smoothstep(1.0, 5.0, s.normalAge.w);
+			if (wConfidence <= 0.001) {
+				continue;
+			}
+
 			float wNormal = max(dot(normal, s.normalAge.xyz), 0.0);
 			if (wNormal <= 0.001) {
 				continue;
 			}
 
-			float wDist = 1.0 - (dist / s.posRadius.w);
+			// C2 Wendland-like falloff: zero value and zero slope at dist == radius (no circle edge)
+			float q = dist / s.posRadius.w;
+			float wDist = 1.0 - q * q;
 			wDist *= wDist;
 
 			float wVis = evalChebyshevVisibility(sIdx, s.posRadius.xyz, s.normalAge.xyz, worldPos);
-			float wConfidence = clamp(s.normalAge.w / 4.0, 0.1, 1.0);
 
 			float weight = wDist * (wNormal * wNormal) * wVis * wConfidence;
 			if (weight > 1e-5) {
 				accumIrradiance += s.irradianceLong.rgb * weight;
 				totalWeight += weight;
-
-				// Mark surfel active so Pass 1 does not recycle it
-				if (floatBitsToUint(s.irradianceShort.w) != push.frameIndex) {
-					uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx].irradianceShort.w =
-						uintBitsToFloat(push.frameIndex);
-				}
 			}
 		}
 	}
 
-	// Output pure incoming irradiance in .rgb and blend confidence in .a so deferred shading
-	// can smoothly blend against sky/ambient fallback without double-multiplying albedo.
-	float confidence = clamp(totalWeight * 4.0, 0.0, 1.0);
+	// Output pure incoming irradiance in .rgb and smooth blend confidence in .a so deferred
+	// shading can blend against sky/ambient fallback without hard disk borders.
+	float confidence = smoothstep(0.0, 0.85, totalWeight);
 	vec3  resolvedIrr = (totalWeight > 1e-4) ? (accumIrradiance / totalWeight) : vec3(0.0);
 	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(resolvedIrr, confidence));
 }
