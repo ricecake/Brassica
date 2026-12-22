@@ -23,14 +23,14 @@ float getLODScale(float lod) {
 float texelSize(
 	uint  level
 ) {
-	float baseTexelSize = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
+	float baseTexelSize = (getBaseTexelSize() > 0.0) ? getBaseTexelSize() : 0.5;
 	return baseTexelSize * getLODScale(float(level));
 }
 
 vec2 terrainLevelSnappedCam(uint level) {
     float baseMeshletSize = 32.0;
     float meshletSize = baseMeshletSize * getLODScale(float(level));
-    return floor(uCameraPosition.xz / meshletSize) * meshletSize;
+    return floor(getCameraPos().xz / meshletSize) * meshletSize;
 }
 
 // -----------------------------------------------------------------------------
@@ -57,8 +57,8 @@ TerrainClipmapUpdate terrainClipmapUpdateFor(uint level, uint textureDim, bool f
     float baseMeshletSize = 32.0;
     float meshletSize = baseMeshletSize * getLODScale(float(level));
 
-    vec2 snappedCam = floor(uCameraPosition.xz / meshletSize) * meshletSize;
-    vec2 prevSnappedCam = floor(uPreviousCameraPosition.xz / meshletSize) * meshletSize;
+    vec2 snappedCam = floor(getCameraPos().xz / meshletSize) * meshletSize;
+    vec2 prevSnappedCam = floor(getPrevCameraPos().xz / meshletSize) * meshletSize;
 
     // Convert the block-snapped world positions into texel coordinates
     vec2  camGrid = floor(snappedCam / ts);

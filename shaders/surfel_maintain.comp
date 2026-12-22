@@ -30,7 +30,7 @@ void main() {
 	float ls = s.irradianceShort.w;
 	uint  lastSeen = (isnan(ls) || ls < 0.0) ? 0u : uint(ls);
 	uint  framesUnused = (push.frameIndex >= lastSeen) ? (push.frameIndex - lastSeen) : 0u;
-	float distToCam = distance(s.posRadius.xyz, uCameraPosition.xyz);
+	float distToCam = distance(s.posRadius.xyz, getCameraPos());
 
 	vec3  gridOrigin = push.gridOriginCellSize.xyz;
 	float cellSize = push.gridOriginCellSize.w;

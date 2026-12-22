@@ -45,7 +45,7 @@ void EmitVertex(uint i, vec3 localPos, vec3 localNorm, vec3 center, float scale,
     vec3 worldNorm = normalize(rotMat * localNorm);
     vec3 worldPos = center + rotMat * (localPos * scale);
 
-    float distSq = dot(worldPos.xz - uCameraPosition.xz, worldPos.xz - uCameraPosition.xz);
+    float distSq = dot(worldPos.xz - getCameraPos().xz, worldPos.xz - getCameraPos().xz);
     worldPos.y -= distSq / (2.0 * FAKE_PLANET_RADIUS);
 
     gl_MeshVerticesEXT[i].gl_Position = uViewProjMatrix * vec4(worldPos, 1.0);

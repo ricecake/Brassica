@@ -378,7 +378,7 @@ void main() {
 		vec2  worldExtentXZ = vec2(2.0 * FAKE_PLANET_RADIUS * PI);
 		vec2  cellUV        = (vec2(pos) + 0.5) / float(dim);
 		vec2  worldXZ       = (cellUV - 0.5) * worldExtentXZ;
-		float distFromCam   = length(worldXZ - uCameraPosition.xz);
+		float distFromCam   = length(worldXZ - getCameraPos().xz);
 
 		if (distFromCam <= u_lightningSpawnRadius) {
 			uint  strikeSeed = hashUint(uint(pos.x) * 73856093u ^ uint(pos.y) * 19349663u ^ uFrameIndex * 83492791u);

@@ -40,7 +40,7 @@ void main() {
 	float cascadeExtent = float(mapDim) * texelSize(cascadeLOD);
 	vec2 uv = (vec2(xy) + 0.5) / float(mapDim);
 	vec2 offsetFromCam = (uv - 0.5) * cascadeExtent;
-	vec2 worldXZ = uCameraPosition.xz + offsetFromCam;
+	vec2 worldXZ = getCameraPos().xz + offsetFromCam;
 
 	float terrainHeight = 0.0;
 	if (clipmapIndex > 0u && clipmapIndex != 0xFFFFFFFFu) {

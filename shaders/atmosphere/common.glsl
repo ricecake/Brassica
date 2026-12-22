@@ -148,11 +148,13 @@ bool isValidAtmosphereTexture(uint index) {
 }
 
 vec3 getPlanetCenter() {
-	return vec3(uCameraPosition.x, -FAKE_PLANET_RADIUS, uCameraPosition.z);
+	vec3 camPos = getCameraPos();
+	return vec3(camPos.x, -FAKE_PLANET_RADIUS, camPos.z);
 }
 
 float getCameraPlanetRadiusKM() {
-	return kEarthRadius + max(0.0, uCameraPosition.y * 0.001);
+	vec3 camPos = getCameraPos();
+	return kEarthRadius + max(0.0, camPos.y * 0.001);
 }
 
 // Parabolic spherical-world curvature drop-off relative to a given camera XZ (metres).
@@ -167,8 +169,8 @@ float worldCurvatureDropOff(vec2 worldXZ, vec2 camXZ) {
 // drop-off baked in) to its corresponding previous-frame curved-space position for projection
 // with uPreviousViewProjMatrix.
 vec3 reprojectCurvedWorldPos(vec3 currCurvedPos) {
-	float currDrop = worldCurvatureDropOff(currCurvedPos.xz, uCameraPosition.xz);
-	float prevDrop = worldCurvatureDropOff(currCurvedPos.xz, uPreviousCameraPosition.xz);
+	float currDrop = worldCurvatureDropOff(currCurvedPos.xz, getCameraPos().xz);
+	float prevDrop = worldCurvatureDropOff(currCurvedPos.xz, getPrevCameraPos().xz);
 	return vec3(currCurvedPos.x, currCurvedPos.y + currDrop - prevDrop, currCurvedPos.z);
 }
 
@@ -208,7 +210,7 @@ bool intersectCloudShell(vec3 ro, vec3 rd, float radius, float height, float thi
 	float R_floor = R_earth + height;
 	float R_ceiling = R_floor + thickness;
 
-	vec3 earthCenter = vec3(uCameraPosition.x, -R_earth, uCameraPosition.z);
+	vec3 earthCenter = getPlanetCenter();
 	vec3 relRo = ro - earthCenter;
 
 	t_start1 = 0.0;

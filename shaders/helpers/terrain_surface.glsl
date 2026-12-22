@@ -31,9 +31,9 @@ struct TerrainSurface {
 };
 
 uint resolveTerrainClipmapLOD(vec2 worldXZ, uint requestedLOD, uint textureDim, uint numLevels) {
-	float baseTexel       = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
+	float baseTexel       = (getBaseTexelSize() > 0.0) ? getBaseTexelSize() : 0.5;
 	float clipHalfExtent0 = 0.5 * float(max(textureDim, 1u)) * baseTexel;
-	float chebyshevDist   = max(abs(worldXZ.x - uCameraPosition.x), abs(worldXZ.y - uCameraPosition.z));
+	float chebyshevDist   = max(abs(worldXZ.x - getCameraPos().x), abs(worldXZ.y - getCameraPos().z));
 	uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
 	return clamp(max(requestedLOD, minValidLOD), 0u, max(numLevels, 1u) - 1u);
 }

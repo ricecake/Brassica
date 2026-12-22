@@ -72,7 +72,7 @@ void main() {
 		return;
 	}
 
-	vec3 worldPos = posSample.rgb + uCameraPosition.xyz;
+	vec3 worldPos = posSample.rgb + getCameraPos();
 	vec3 normal = normalize(normalSample.rgb);
 
 	ivec3 cell = surfelWorldToCell(worldPos, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w);

@@ -53,12 +53,12 @@ void main() {
 		uint row = tileID / tilesPerSide;
 
 		float halfExtent = float(tilesPerSide) * 0.5 * push.tileSize;
-		vec2  camSnap = floor(uCameraPosition.xz / push.tileSize) * push.tileSize;
+		vec2  camSnap = floor(getCameraPos().xz / push.tileSize) * push.tileSize;
 		vec2  tileOrigin = camSnap - vec2(halfExtent) + vec2(float(col), float(row)) * push.tileSize;
 		vec2  tileCenter = tileOrigin + vec2(push.tileSize * 0.5);
 
 		// Radial distance culling from camera in XZ plane
-		float distToCam = length(tileCenter - uCameraPosition.xz);
+		float distToCam = length(tileCenter - getCameraPos().xz);
 		if (distToCam <= halfExtent + push.tileSize) {
 			float groundH = 0.0;
 			if (push.clipmapIndex > 0u && push.clipmapIndex != 0xFFFFFFFFu) {
@@ -69,14 +69,14 @@ void main() {
 			float effH = groundH - dropOff;
 
 			vec3 relMinB = vec3(
-				tileOrigin.x - uCameraPosition.x,
-				effH - 1.0 - uCameraPosition.y,
-				tileOrigin.y - uCameraPosition.z
+				tileOrigin.x - getCameraPos().x,
+				effH - 1.0 - getCameraPos().y,
+				tileOrigin.y - getCameraPos().z
 			);
 			vec3 relMaxB = vec3(
-				tileOrigin.x + push.tileSize - uCameraPosition.x,
-				effH + 2.0 - uCameraPosition.y,
-				tileOrigin.y + push.tileSize - uCameraPosition.z
+				tileOrigin.x + push.tileSize - getCameraPos().x,
+				effH + 2.0 - getCameraPos().y,
+				tileOrigin.y + push.tileSize - getCameraPos().z
 			);
 
 			mat4 viewRel = mat4(mat3(uViewMatrix));

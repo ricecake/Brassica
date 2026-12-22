@@ -114,7 +114,7 @@ void main() {
 	}
 
 	float dt = uDeltaTime;
-	vec3 camPos = uCameraPosition.xyz;
+	vec3 camPos = getCameraPos();
 	vec3 camFwd = normalize(-uInvViewMatrix[2].xyz);
 
 	float minAlt = sampleTerrainClipmap(

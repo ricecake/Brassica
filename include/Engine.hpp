@@ -299,6 +299,8 @@ namespace brassica {
 
 		GLFWwindow* window{nullptr};
 		uint32_t    frameNumber{0};
+		vk::Extent2D lastSwapchainExtent{0, 0};
+		bool         hasRenderedFrame{false};
 		FrameData   frames[FRAME_OVERLAP]; // brassica::FRAME_OVERLAP, EngineConstants.hpp
 
 		// Vulkan Core

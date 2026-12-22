@@ -368,10 +368,10 @@ float computeColumnOpaqueDistance(
 	float d10 = maxRange;
 	float d01 = maxRange;
 	float d11 = maxRange;
-	isDirectionOccludedByTerrain(terrainOccCtx, uCameraPosition.xyz, corner00, d00);
-	isDirectionOccludedByTerrain(terrainOccCtx, uCameraPosition.xyz, corner10, d10);
-	isDirectionOccludedByTerrain(terrainOccCtx, uCameraPosition.xyz, corner01, d01);
-	isDirectionOccludedByTerrain(terrainOccCtx, uCameraPosition.xyz, corner11, d11);
+	isDirectionOccludedByTerrain(terrainOccCtx, getCameraPos(), corner00, d00);
+	isDirectionOccludedByTerrain(terrainOccCtx, getCameraPos(), corner10, d10);
+	isDirectionOccludedByTerrain(terrainOccCtx, getCameraPos(), corner01, d01);
+	isDirectionOccludedByTerrain(terrainOccCtx, getCameraPos(), corner11, d11);
 
 	return min(maxRange, max(max(d00, d10), max(d01, d11)));
 }
@@ -487,7 +487,7 @@ float evaluateSunShadowTerm(
 	outCloudTransmittance = 1.0;
 
 	if (isValidBindlessIndex(idx.cloudShadow) && sunDir.y > 0.001) {
-		outCloudShadowData    = sampleCloudShadow(idx.cloudShadow, worldPos, sunDir, uCameraPosition.xyz, 320000.0, true);
+		outCloudShadowData    = sampleCloudShadow(idx.cloudShadow, worldPos, sunDir, getCameraPos(), 320000.0, true);
 		outCloudTransmittance = pow(clamp(outCloudShadowData.a, 0.0, 1.0), 1.8);
 		shadowTerm *= outCloudTransmittance;
 	} else if (isValidBindlessIndex(idx.shadowMap)) {
@@ -589,7 +589,7 @@ vec3 evaluateLocalLightScattering(Light light, vec3 worldPos, vec3 viewRayDir, f
 
 	vec3 lightPos = light.position;
 	if ((light.flags & LIGHT_FLAG_CAMERA_RELATIVE) != 0) {
-		lightPos += uCameraPosition.xyz;
+		lightPos += getCameraPos();
 	}
 
 	vec3  L;
@@ -748,10 +748,10 @@ void main() {
 
 	float camWaterLevel = u_waterLevel;
 	if (isValidBindlessIndex(idx.terrainBiomeIndex)) {
-		vec4 camBiome = sampleTerrainBiome(idx.terrainBiomeIndex, uCameraPosition.xz, 0u, TerrainTextureDim);
+		vec4 camBiome = sampleTerrainBiome(idx.terrainBiomeIndex, getCameraPos().xz, 0u, TerrainTextureDim);
 		camWaterLevel = camBiome.g;
 	}
-	bool cameraUnderwater = uCameraPosition.y < camWaterLevel;
+	bool cameraUnderwater = getCameraPos().y < camWaterLevel;
 
 	vec3 baseSkyDome = vec3(0.20, 0.35, 0.55) * max(0.05, sDir.y) + vec3(0.01, 0.015, 0.025);
 	if (isValidBindlessIndex(idx.skyView)) {
@@ -760,7 +760,7 @@ void main() {
 		baseSkyDome     = mix(zenithSky, horizonSky, 0.35);
 	}
 
-	FogWaveProjections fogProj = initFogWaveProjections(uCameraPosition.xyz, viewRayDir, sDir);
+	FogWaveProjections fogProj = initFogWaveProjections(getCameraPos(), viewRayDir, sDir);
 
 	for (int c = 0; c < 3; ++c) {
 		uint scatIdx = idx.scat[c];
@@ -785,7 +785,7 @@ void main() {
 			float dist       = froxelNormToDist(zCenterNorm, maxDist, kFroxelExpAlpha);
 			float voxelSizeZ = max(0.001, distFar - distNear);
 
-			vec3 rawWorldPos = uCameraPosition.xyz + viewRayDir * dist;
+			vec3 rawWorldPos = getCameraPos() + viewRayDir * dist;
 			vec3 worldPos    = rawWorldPos;
 			float terrainDrop = terrainDropOff(worldPos.xz);
 			worldPos.y      += terrainDrop;
@@ -843,8 +843,8 @@ void main() {
 
 			// 2. Front-to-Back Slice Integration Across the Air/Water Boundary
 			float distFarEff = distNear + effectiveVoxelSizeZ;
-			vec3  rawNearPos = uCameraPosition.xyz + viewRayDir * distNear;
-			vec3  rawFarPos  = uCameraPosition.xyz + viewRayDir * distFarEff;
+			vec3  rawNearPos = getCameraPos() + viewRayDir * distNear;
+			vec3  rawFarPos  = getCameraPos() + viewRayDir * distFarEff;
 			float yNear      = rawNearPos.y + terrainDropOff(rawNearPos.xz);
 			float yFar       = rawFarPos.y  + terrainDropOff(rawFarPos.xz);
 

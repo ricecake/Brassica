@@ -60,7 +60,7 @@ void main() {
 		// GBufferNormal is un-packed world normal, albedo.a < 0.01 marks sky/background.
 		if (albedoSample.a >= 0.01 && length(normalSample.rgb) >= 0.1 && length(posSample.rgb) >= 0.001) {
 			validSurface = true;
-			worldPos = posSample.rgb + uCameraPosition.xyz;
+			worldPos = posSample.rgb + getCameraPos();
 			normal = normalize(normalSample.rgb);
 			linearDepth = length(posSample.rgb);
 

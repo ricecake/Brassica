@@ -112,10 +112,10 @@ void main() {
     vec3 groundPoint = vec3(sampleWorldXZ.x, groundY, sampleWorldXZ.y);
     vec3 worldPos = groundPoint + groundN * heightAboveGround;
 
-    vec2 flatXZ = worldPos.xz - uCameraPosition.xz;
+    vec2 flatXZ = worldPos.xz - getCameraPos().xz;
     worldPos.y -= dot(flatXZ, flatXZ) / (2.0 * FAKE_PLANET_RADIUS);
 
-    vec3 toParticle = worldPos - uCameraPosition.xyz;
+    vec3 toParticle = worldPos - getCameraPos();
     float distToCam = length(toParticle);
     float nearFade = smoothstep(0.35, 1.5, distToCam);
     float slopeFade = smoothstep(0.25, 0.65, groundN.y);

@@ -242,7 +242,7 @@ namespace brassica {
 				}
 
 				constexpr float R = FAKE_PLANET_RADIUS;
-				float latDeg = std::clamp((camera.position.z / R) * (180.0f / glm::pi<float>()), -90.0f, 90.0f);
+				float latDeg = std::clamp((float(camera.position.z) / R) * (180.0f / glm::pi<float>()), -90.0f, 90.0f);
 				float lonDeg = (camera.position.x / R) * (180.0f / glm::pi<float>());
 				while (lonDeg > 180.0f) lonDeg -= 360.0f;
 				while (lonDeg < -180.0f) lonDeg += 360.0f;

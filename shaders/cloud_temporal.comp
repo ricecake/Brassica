@@ -274,7 +274,7 @@ vec2 uv = (vec2(pixel) + 0.5) / vec2(push.outputWidth, push.outputHeight);
 		vec4 freshViewRay4 = uInvProjMatrix * vec4(freshClipCoord, 1.0, 1.0);
 		vec3 freshViewDir = freshViewRay4.xyz / freshViewRay4.w;
 		vec3 freshWorldRay = normalize((uInvViewMatrix * vec4(freshViewDir, 0.0)).xyz);
-		vec3 freshWorldPos = uCameraPosition.xyz + freshWorldRay * reprojDepth;
+		vec3 freshWorldPos = getCameraPos() + freshWorldRay * reprojDepth;
 		vec3 prevWorldPos = reprojectCurvedWorldPos(freshWorldPos);
 
 		vec4 prevClip = uPreviousViewProjMatrix * vec4(prevWorldPos, 1.0);

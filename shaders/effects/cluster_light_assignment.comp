@@ -18,8 +18,8 @@ void main() {
 		return;
 	}
 
-	float z_near = uNearPlane;
-	float z_far = uFarPlane;
+	float z_near = getNearPlane();
+	float z_far = getFarPlane();
 
 	// Slices in view space (negative Z)
 	float zNearSlice = -z_near * pow(z_far / z_near, float(clusterID.z) / 24.0);
@@ -143,7 +143,7 @@ void main() {
 
 		vec3 light_pos = light.position;
 		if ((light.flags & LIGHT_FLAG_CAMERA_RELATIVE) != 0) {
-			light_pos += uCameraPosition.xyz;
+			light_pos += getCameraPos();
 		}
 		vec4 light_view_pos = uViewMatrix * vec4(light_pos, 1.0);
 
@@ -193,7 +193,7 @@ void main() {
 
 		vec3 light_pos = light.position;
 		if ((light.flags & LIGHT_FLAG_CAMERA_RELATIVE) != 0) {
-			light_pos += uCameraPosition.xyz;
+			light_pos += getCameraPos();
 		}
 		vec4 light_view_pos = uViewMatrix * vec4(light_pos, 1.0);
 
