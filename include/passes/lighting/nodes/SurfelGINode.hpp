@@ -317,7 +317,11 @@ namespace brassica {
 						vk::AccessFlagBits::eTransferWrite,
 						vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite
 					);
+				} else {
+					spdlog::error("SurfelGINode: GetBuffer<SurfelGridCountsBuffer>() returned null — cellCounts not cleared!");
 				}
+			} else {
+				spdlog::error("SurfelGINode: ctx.resources is not PhysicalResourceRegistry — cellCounts not cleared!");
 			}
 
 			const std::uint32_t curFrame = ++frameIndex;

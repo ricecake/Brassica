@@ -27,7 +27,8 @@ void main() {
 		return; // Already in freeList
 	}
 
-	uint  lastSeen = floatBitsToUint(s.irradianceShort.w);
+	float ls = s.irradianceShort.w;
+	uint  lastSeen = (isnan(ls) || ls < 0.0) ? 0u : uint(ls);
 	uint  framesUnused = (push.frameIndex >= lastSeen) ? (push.frameIndex - lastSeen) : 0u;
 	float distToCam = distance(s.posRadius.xyz, uCameraPosition.xyz);
 
@@ -66,7 +67,11 @@ void main() {
 	for (int z = minC.z; z <= maxC.z; ++z) {
 		for (int y = minC.y; y <= maxC.y; ++y) {
 			for (int x = minC.x; x <= maxC.x; ++x) {
-				uint cellIdx = surfelFlattenCell(ivec3(x, y, z));
+				ivec3 c = ivec3(x, y, z);
+				if (!surfelSphereOverlapsCell(s.posRadius.xyz, s.posRadius.w, c, gridOrigin, cellSize)) {
+					continue;
+				}
+				uint cellIdx = surfelFlattenCell(c);
 				atomicAdd(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 1u);
 			}
 		}

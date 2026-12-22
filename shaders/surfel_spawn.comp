@@ -68,7 +68,7 @@ void main() {
 			if (surfelIsValidCell(cell)) {
 				uint cellIdx = surfelFlattenCell(cell);
 				uint start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx];
-				uint count = min(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 128u);
+				uint count = min(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 256u);
 				coverage = 0.0;
 
 				for (uint i = 0u; i < count; ++i) {
@@ -76,7 +76,10 @@ void main() {
 					if (listIdx >= push.maxGridListEntries) {
 						break;
 					}
-					uint   sIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
+					uint sIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
+					if (sIdx >= push.maxSurfels) {
+						continue;
+					}
 					Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
 					if (s.normalAge.w <= 0.0) {
 						continue;
@@ -84,7 +87,7 @@ void main() {
 					float d = distance(worldPos, s.posRadius.xyz);
 					if (d < s.posRadius.w) {
 						float wNorm = max(dot(normal, s.normalAge.xyz), 0.0);
-						if (wNorm > 0.7 && d < s.posRadius.w * 0.5) {
+						if (wNorm > 0.7 && d < s.posRadius.w * 0.80) {
 							tooClose = true;
 						}
 						float q = d / s.posRadius.w;
@@ -109,16 +112,32 @@ void main() {
 
 	uint winnerLid = sMinCoveragePacked & 0xFFFFu;
 	if (lid == winnerLid && validSurface && inBounds && !tooClose && coverage < push.spawnParams.w) {
-		// Respect the runtime effort slider's active surfel budget
-		int  freeSnapshot = max(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 0);
-		uint activeApprox = (push.maxSurfels > uint(freeSnapshot)) ? (push.maxSurfels - uint(freeSnapshot)) : 0u;
-		if (activeApprox >= push.maxActiveSurfels) {
-			return;
+		uint minFreeAllowed = (push.maxSurfels > push.maxActiveSurfels)
+			? (push.maxSurfels - push.maxActiveSurfels)
+			: 0u;
+
+		// CAS pop prevents freeCount from dipping negative or overshooting maxActiveSurfels.
+		int oldFree = atomicAdd(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 0);
+		int freeSlot = -1;
+		while (oldFree > int(minFreeAllowed)) {
+			int prev = atomicCompSwap(
+				uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount,
+				oldFree,
+				oldFree - 1
+			);
+			if (prev == oldFree) {
+				freeSlot = oldFree - 1;
+				break;
+			}
+			oldFree = prev;
 		}
 
-		int freeSlot = atomicAdd(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, -1) - 1;
 		if (freeSlot >= 0 && uint(freeSlot) < push.maxSurfels) {
-			uint  newSurfelIdx = uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeList[freeSlot];
+			uint newSurfelIdx = uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeList[freeSlot];
+			if (newSurfelIdx >= push.maxSurfels) {
+				return;
+			}
+
 			float radius = surfelComputeDesiredRadius(
 				linearDepth,
 				push.spawnParams.z,
@@ -130,18 +149,19 @@ void main() {
 			Surfel ns;
 			ns.posRadius = vec4(worldPos, radius);
 			ns.normalAge = vec4(normal, 1.0);
-			ns.irradianceShort = vec4(vec3(0.0), uintBitsToFloat(push.frameIndex));
+			// Plain float avoids FP32 subnormal FTZ flushing (exact up to 2^24 frames).
+			ns.irradianceShort = vec4(vec3(0.0), float(push.frameIndex));
 			ns.irradianceLong = vec4(vec3(0.0), 1.0);
 			uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[newSurfelIdx] = ns;
 
-			// Initialize 4x4 radial depth moments to large max distance
 			float initDepth = radius * 8.0;
 			for (uint m = 0u; m < 16u; ++m) {
 				uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[newSurfelIdx * 16u + m] =
 					vec2(initDepth, initDepth * initDepth);
 			}
-		} else {
-			atomicAdd(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 1); // Restore counter on pool exhaustion
 		}
 	}
+	// else {
+	// 	atomicAdd(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 1); // Restore counter on pool exhaustion
+	// }
 }

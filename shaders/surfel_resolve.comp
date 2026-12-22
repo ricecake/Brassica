@@ -21,6 +21,9 @@ layout(push_constant) uniform SurfelResolvePushConstants {
 }
 push;
 
+// 0 = normal, 1 = cellCount (magenta = truncated/overflow), 2 = surfel ID hash, 3 = age, 4 = totalWeight
+#define SURFEL_DEBUG_VIEW 0
+
 float evalChebyshevVisibility(uint surfelIdx, vec3 surfelPos, vec3 surfelNorm, vec3 pixelPos) {
 	vec3  delta = pixelPos - surfelPos;
 	float dist = length(delta);
@@ -49,6 +52,11 @@ float evalChebyshevVisibility(uint surfelIdx, vec3 surfelPos, vec3 surfelNorm, v
 }
 
 void main() {
+// #if SURFEL_DEBUG_VIEW == 1
+	uint nextStart = 0u;
+	bool scanMismatch = false;
+	bool badEntry = false;
+// #endif
 	uvec2 pixel = gl_GlobalInvocationID.xy;
 	if (any(greaterThanEqual(pixel, push.screenSize))) {
 		return;
@@ -70,22 +78,43 @@ void main() {
 	ivec3 cell = surfelWorldToCell(worldPos, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w);
 	vec3  accumIrradiance = vec3(0.0);
 	float totalWeight = 0.0;
+	uint  rawCount = 0u;
+	bool  listOverflow = false;
+	uint  dominantIdx = 0xFFFFFFFFu;
+	float dominantW = 0.0;
+	float avgAge = 0.0;
+	float curFrameF = float(push.frameIndex);
 
 	if (surfelIsValidCell(cell)) {
 		uint cellIdx = surfelFlattenCell(cell);
 		uint start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx];
-		uint count = min(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], push.maxResolveGather);
+		rawCount = uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx];
+		if (cellIdx + 1u < SURFEL_TOTAL_CELLS) {
+			nextStart = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx + 1u];
+			scanMismatch = (nextStart != (start + rawCount));
+		}
+		listOverflow = (start >= push.maxGridListEntries) || (rawCount > (push.maxGridListEntries - start));
+		uint count = min(rawCount, push.maxResolveGather);
 
 		for (uint i = 0u; i < count; ++i) {
 			uint listIdx = start + i;
 			if (listIdx >= push.maxGridListEntries) {
 				break;
 			}
-			uint   sIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
+			uint sIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
+			if (sIdx >= SURFEL_MAX_COUNT) {
+				badEntry = true;
+				continue;
+			}
 			Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
+			if (s.normalAge.w <= 0.0 ||
+				!surfelSphereOverlapsCell(s.posRadius.xyz, s.posRadius.w, cell, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w)) {
+				badEntry = true;
+			}
 			if (s.normalAge.w <= 0.0) {
 				continue;
 			}
+
 
 			vec3  offset = worldPos - s.posRadius.xyz;
 			float dist = length(offset);
@@ -94,15 +123,8 @@ void main() {
 			}
 
 			// Mark surfel active even while still fading in so Pass 1 does not recycle it
-			if (floatBitsToUint(s.irradianceShort.w) != push.frameIndex) {
-				uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx].irradianceShort.w =
-					uintBitsToFloat(push.frameIndex);
-			}
-
-			// Ignore unintegrated (age <= 1) surfels and smoothly fade in newly integrated ones
-			float wConfidence = smoothstep(1.0, 5.0, s.normalAge.w);
-			if (wConfidence <= 0.001) {
-				continue;
+			if (s.irradianceShort.w != curFrameF) {
+				uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx].irradianceShort.w = curFrameF;
 			}
 
 			float wNormal = max(dot(normal, s.normalAge.xyz), 0.0);
@@ -110,23 +132,63 @@ void main() {
 				continue;
 			}
 
-			// C2 Wendland-like falloff: zero value and zero slope at dist == radius (no circle edge)
 			float q = dist / s.posRadius.w;
 			float wDist = 1.0 - q * q;
 			wDist *= wDist;
 
-			float wVis = evalChebyshevVisibility(sIdx, s.posRadius.xyz, s.normalAge.xyz, worldPos);
+			float rawW = wDist * (wNormal * wNormal);
+			if (rawW > dominantW) {
+				dominantW = rawW;
+				dominantIdx = sIdx;
+			}
 
-			float weight = wDist * (wNormal * wNormal) * wVis * wConfidence;
+			float wConfidence = smoothstep(1.0, 5.0, s.normalAge.w);
+			if (wConfidence <= 0.001) {
+				continue;
+			}
+
+			float wVis = evalChebyshevVisibility(sIdx, s.posRadius.xyz, s.normalAge.xyz, worldPos);
+			float weight = rawW * wVis * wConfidence;
 			if (weight > 1e-5) {
 				accumIrradiance += s.irradianceLong.rgb * weight;
+				avgAge += s.normalAge.w * weight;
 				totalWeight += weight;
 			}
 		}
 	}
 
-	// Output pure incoming irradiance in .rgb and smooth blend confidence in .a so deferred
-	// shading can blend against sky/ambient fallback without hard disk borders.
+#if SURFEL_DEBUG_VIEW == 1
+	vec3 dbg;
+	if (listOverflow || scanMismatch) {
+		dbg = vec3(1.0, 0.0, 0.0); // Red: scan prefix-sum or list bounds are broken
+	} else if (badEntry) {
+		dbg = vec3(0.0, 1.0, 1.0); // Cyan: gridLists holds an inactive or wrong-cell surfel
+	} else if (rawCount > push.maxResolveGather) {
+		dbg = vec3(0.0, 1.0, 0.0); // Green: cell actually truncated by resolve
+	} else {
+		dbg = vec3(clamp(float(rawCount) / float(max(push.maxResolveGather, 1u)), 0.0, 1.0));
+	}
+	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(dbg, 1.0));
+	return;
+#elif SURFEL_DEBUG_VIEW == 2
+	vec3 dbg = (dominantIdx != 0xFFFFFFFFu)
+		? vec3(
+			surfelHash13(vec3(float(dominantIdx), 1.7, 3.1)),
+			surfelHash13(vec3(float(dominantIdx), 5.3, 9.7)),
+			surfelHash13(vec3(float(dominantIdx), 11.1, 2.9))
+		)
+		: vec3(0.0);
+	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(dbg, 1.0));
+	return;
+#elif SURFEL_DEBUG_VIEW == 3
+	float normAge = (totalWeight > 1e-4) ? clamp((avgAge / totalWeight) / 255.0, 0.0, 1.0) : 0.0;
+	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(vec3(normAge), 1.0));
+	return;
+#elif SURFEL_DEBUG_VIEW == 4
+	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(vec3(clamp(totalWeight, 0.0, 1.0)), 1.0));
+	return;
+#endif
+
 	float confidence = smoothstep(0.0, 0.85, totalWeight);
 	vec3  resolvedIrr = (totalWeight > 1e-4) ? (accumIrradiance / totalWeight) : vec3(0.0);
 	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(resolvedIrr, confidence));

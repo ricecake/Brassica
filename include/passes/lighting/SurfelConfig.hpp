@@ -56,7 +56,7 @@ namespace brassica {
 		}
 
 		// Per-pixel resolve & bounce gather caps (kept high enough to avoid cell truncation flicker)
-		p.maxResolveGather = std::clamp(static_cast<std::uint32_t>(std::lround(16.0f + 112.0f * e)), 16u, 128u);
+		p.maxResolveGather = std::clamp(static_cast<std::uint32_t>(std::lround(64.0f + 192.0f * e)), 64u, 256u);
 		p.maxBounceGather = std::clamp(static_cast<std::uint32_t>(std::lround(8.0f + 24.0f * e)), 8u, 32u);
 
 		// Spawn density control: larger screen radius = fewer, coarser surfels at low effort

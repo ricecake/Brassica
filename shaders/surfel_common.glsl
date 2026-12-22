@@ -66,7 +66,8 @@ void surfelGetCellBounds(vec3 pos, float radius, vec3 gridOrigin, float cellSize
 
 float surfelComputeDesiredRadius(float linearDepth, float fovScale, float targetScreenRadiusPx, float screenHeight, float maxSurfelRadius) {
 	float r = linearDepth * fovScale * (targetScreenRadiusPx / max(screenHeight, 1.0));
-	return clamp(r, 0.35, maxSurfelRadius);
+	float minR = min(1.0, maxSurfelRadius);
+	return clamp(r, minR, maxSurfelRadius);
 }
 
 // --- Orthonormal Basis & Hemi-Octahedral Projection ---
@@ -95,6 +96,14 @@ float surfelHash13(vec3 p3) {
 	p3 = fract(p3 * 0.1031);
 	p3 += dot(p3, p3.zyx + 31.32);
 	return fract((p3.x + p3.y) * p3.z);
+}
+
+bool surfelSphereOverlapsCell(vec3 pos, float radius, ivec3 cell, vec3 gridOrigin, float cellSize) {
+	vec3 localPos = pos - gridOrigin;
+	vec3 cellMin = vec3(cell) * cellSize;
+	vec3 cellMax = cellMin + vec3(cellSize);
+	vec3 delta = localPos - clamp(localPos, cellMin, cellMax);
+	return dot(delta, delta) <= (radius * radius);
 }
 
 #endif // BRASSICA_SURFEL_COMMON_GLSL

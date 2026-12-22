@@ -27,13 +27,19 @@ void main() {
 		return;
 	}
 
+	vec3  gridOrigin = push.gridOriginCellSize.xyz;
+	float cellSize = push.gridOriginCellSize.w;
 	ivec3 minC, maxC;
-	surfelGetCellBounds(s.posRadius.xyz, s.posRadius.w, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w, minC, maxC);
+	surfelGetCellBounds(s.posRadius.xyz, s.posRadius.w, gridOrigin, cellSize, minC, maxC);
 
 	for (int z = minC.z; z <= maxC.z; ++z) {
 		for (int y = minC.y; y <= maxC.y; ++y) {
 			for (int x = minC.x; x <= maxC.x; ++x) {
-				uint cellIdx = surfelFlattenCell(ivec3(x, y, z));
+				ivec3 c = ivec3(x, y, z);
+				if (!surfelSphereOverlapsCell(s.posRadius.xyz, s.posRadius.w, c, gridOrigin, cellSize)) {
+					continue;
+				}
+				uint cellIdx = surfelFlattenCell(c);
 				uint localOffset = atomicAdd(uSurfelUintBufs[nonuniformEXT(push.gridCursorsIndex)].data[cellIdx], 1u);
 				uint writePos = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx] + localOffset;
 				if (writePos < push.maxGridListEntries) {

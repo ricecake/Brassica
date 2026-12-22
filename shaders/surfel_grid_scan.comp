@@ -1,7 +1,4 @@
 #version 460
-#extension GL_KHR_shader_subgroup_basic : enable
-#extension GL_KHR_shader_subgroup_arithmetic : enable
-#extension GL_KHR_shader_subgroup_ballot : enable
 #include "surfel_common.glsl"
 
 layout(local_size_x = 512) in;
@@ -15,8 +12,7 @@ layout(push_constant) uniform SurfelGridScanPushConstants {
 }
 push;
 
-// Enough slots for subgroup sizes down to 8 lanes (512 / 8 = 64).
-shared uint sData[64];
+shared uint sData[SURFEL_SCAN_BLOCK_SIZE]; // 512
 
 void main() {
 	uint gid = gl_GlobalInvocationID.x;
@@ -42,32 +38,49 @@ void main() {
 			: uSurfelUintBufs[nonuniformEXT(push.scanScratchIndex)].data[gid];
 	}
 
-	// Subgroup + shared memory inclusive scan
-	uint sgPrefix = subgroupInclusiveAdd(val);
-	if (gl_SubgroupInvocationID == gl_SubgroupSize - 1u) {
-		sData[gl_SubgroupID] = sgPrefix;
-	}
+	// Blelloch exclusive scan over 512 elements (no subgroup ops).
+	sData[lid] = val;
+	memoryBarrierShared();
 	barrier();
 
-	if (gl_SubgroupID == 0u) {
-		uint numSubgroups = SURFEL_SCAN_BLOCK_SIZE / gl_SubgroupSize;
-		uint warpSum = (lid < numSubgroups) ? sData[lid] : 0u;
-		warpSum = subgroupExclusiveAdd(warpSum);
-		if (lid < numSubgroups) {
-			sData[lid] = warpSum;
+	// Up-sweep (reduction)
+	for (uint stride = 1u; stride < SURFEL_SCAN_BLOCK_SIZE; stride <<= 1u) {
+		uint idx = (lid + 1u) * (stride << 1u) - 1u;
+		if (idx < SURFEL_SCAN_BLOCK_SIZE) {
+			sData[idx] += sData[idx - stride];
 		}
+		memoryBarrierShared();
+		barrier();
 	}
+
+	uint blockTotal = 0u;
+	if (lid == SURFEL_SCAN_BLOCK_SIZE - 1u) {
+		blockTotal = sData[lid];
+		sData[lid] = 0u;
+	}
+	memoryBarrierShared();
 	barrier();
 
-	uint inclusive = sgPrefix + sData[gl_SubgroupID];
-	uint exclusive = inclusive - val;
+	// Down-sweep
+	for (uint stride = SURFEL_SCAN_BLOCK_SIZE >> 1u; stride > 0u; stride >>= 1u) {
+		uint idx = (lid + 1u) * (stride << 1u) - 1u;
+		if (idx < SURFEL_SCAN_BLOCK_SIZE) {
+			uint left = sData[idx - stride];
+			sData[idx - stride] = sData[idx];
+			sData[idx] += left;
+		}
+		memoryBarrierShared();
+		barrier();
+	}
+
+	uint exclusive = sData[lid];
 
 	if (push.stage == 0u) {
 		if (gid < SURFEL_TOTAL_CELLS) {
 			uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[gid] = exclusive;
 		}
 		if (lid == SURFEL_SCAN_BLOCK_SIZE - 1u) {
-			uSurfelUintBufs[nonuniformEXT(push.scanScratchIndex)].data[wid] = inclusive;
+			uSurfelUintBufs[nonuniformEXT(push.scanScratchIndex)].data[wid] = blockTotal;
 		}
 	} else {
 		if (gid < SURFEL_NUM_SCAN_BLOCKS) {
