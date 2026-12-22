@@ -27,6 +27,12 @@ float texelSize(
 	return baseTexelSize * getLODScale(float(level));
 }
 
+vec2 terrainLevelSnappedCam(uint level) {
+    float baseMeshletSize = 32.0;
+    float meshletSize = baseMeshletSize * getLODScale(float(level));
+    return floor(uCameraPosition.xz / meshletSize) * meshletSize;
+}
+
 // -----------------------------------------------------------------------------
 // CLIPMAP DIRTY-RECT TRACKING
 // -----------------------------------------------------------------------------

@@ -91,7 +91,7 @@ float evaluateDirectionalShadow(
 		}
 
 		if (shadowMask > 0.0 && cloudShadowIndex > 0u && cloudShadowIndex != 0xFFFFFFFFu && L.y > 0.001) {
-			vec4 cloudShadowData = sampleCloudShadow(cloudShadowIndex, fragPos, L, uCameraPosition.xyz, 320000.0);
+			vec4 cloudShadowData = sampleCloudShadow(cloudShadowIndex, fragPos, L, uCameraPosition.xyz, 320000.0, true);
 			shadowMask *= cloudShadowData.a;
 		}
 	} else if (L.y > 0.001) {

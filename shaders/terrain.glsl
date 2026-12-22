@@ -123,35 +123,31 @@ vec2 sampleTerrainMinMaxMip(
 	uint  mip,
 	uint  textureDim
 ) {
-	float baseTexelSize = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
-	float ts = baseTexelSize * getLODScale(float(level));
-	float dim = float((textureDim > 0u) ? textureDim : TerrainTextureDim);
+	int   dimInt    = int((textureDim > 0u) ? textureDim : TerrainTextureDim);
+	int   halfDim   = dimInt >> 1;
+	float ts        = texelSize(level);
+	ivec2 camGrid   = ivec2(floor(terrainLevelSnappedCam(level) / ts));
+	ivec2 worldGrid = ivec2(floor(worldXZ / ts));
 
-	vec2 worldGrid = floor(worldXZ / ts);
-	vec2 texelCoord = mod(worldGrid + dim * 0.5, dim);
+	ivec2 logical    = clamp(worldGrid - camGrid + halfDim, ivec2(0), ivec2(dimInt - 1));
+	ivec2 texelCoord = ((camGrid + logical) % dimInt + dimInt) % dimInt;
 
 	if (mip == 0u) {
-		// Mip 0 is TerrainGenNode's raw per-texel height (min == max there -- no dilation
-		// baked in on write). Dilate here on read instead, mirroring exactly the {pix, pix+1}
-		// toroidally-wrapped 2x2 combine shaders/terrain_downsample.comp's SpdLoadSourceImage
-		// already uses to build mip 1 from mip 0 (same reasoning: the interpolated surface
-		// between texels needs both corners bounded, not just one). This is terrainMarchStep's
-		// new finest fallback (m == -1) below mip 1 -- used only when mip 1 is still ambiguous,
-		// a rare case by the algorithm's own design, so the extra 3 texelFetches here are only
-		// paid when actually needed.
-		ivec2 pix = ivec2(texelCoord);
-		ivec2 pixNext = ivec2(mod(texelCoord + 1.0, dim));
+		ivec2 pixNext = ivec2(
+			(logical.x + 1 < dimInt) ? ((texelCoord.x + 1) % dimInt) : texelCoord.x,
+			(logical.y + 1 < dimInt) ? ((texelCoord.y + 1) % dimInt) : texelCoord.y
+		);
 		vec2 a = texelFetch(
 			sampler2DArray(uTextureArrays[nonuniformEXT(minMaxIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
-			ivec3(pix.x, pix.y, int(level)), 0
+			ivec3(texelCoord.x, texelCoord.y, int(level)), 0
 		).rg;
 		vec2 b = texelFetch(
 			sampler2DArray(uTextureArrays[nonuniformEXT(minMaxIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
-			ivec3(pixNext.x, pix.y, int(level)), 0
+			ivec3(pixNext.x, texelCoord.y, int(level)), 0
 		).rg;
 		vec2 c = texelFetch(
 			sampler2DArray(uTextureArrays[nonuniformEXT(minMaxIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
-			ivec3(pix.x, pixNext.y, int(level)), 0
+			ivec3(texelCoord.x, pixNext.y, int(level)), 0
 		).rg;
 		vec2 d = texelFetch(
 			sampler2DArray(uTextureArrays[nonuniformEXT(minMaxIndex)], uSamplers[BRASSICA_SAMPLER_NEAREST_CLAMP]),
@@ -160,7 +156,7 @@ vec2 sampleTerrainMinMaxMip(
 		return vec2(min(min(a.x, b.x), min(c.x, d.x)), max(max(a.y, b.y), max(c.y, d.y)));
 	}
 
-	int  mipDim = max(1, int(dim) >> int(mip));
+	int  mipDim = max(1, dimInt >> int(mip));
 	ivec2 mipTexel = clamp(ivec2(texelCoord) >> int(mip), ivec2(0), ivec2(mipDim - 1));
 
 	return texelFetch(
@@ -174,9 +170,8 @@ vec2 sampleTerrainMinMaxMip(
 // shared with the hierarchical tracer below, which needs every level's window, not just
 // level 0's.
 float terrainLevelHalfExtent(uint level, uint textureDim) {
-	const float kClipmapCoverageSafety = 0.9; // leaves slack for snapping/update lag
-	float dim = float((textureDim > 0u) ? textureDim : TerrainTextureDim);
-	return 0.5 * dim * texelSize(level) * kClipmapCoverageSafety;
+    float dim = float((textureDim > 0u) ? textureDim : TerrainTextureDim);
+    return (0.5 * dim - 2.0) * texelSize(level);
 }
 
 // Camera-centered LOD pick for a world-space point, generalizing deferred.frag's
@@ -184,15 +179,13 @@ float terrainLevelHalfExtent(uint level, uint textureDim) {
 // range) into something usable for an arbitrarily long occlusion march. Returns
 // numLevels itself as an "out of clipmap coverage" sentinel for the march to stop on.
 uint terrainClipmapLevelFor(vec2 worldXZ, uint textureDim, uint numLevels) {
-	float halfExtent0 = terrainLevelHalfExtent(0u, textureDim);
-
-	vec2  d2 = abs(worldXZ - uCameraPosition.xz);
-	float d = max(d2.x, d2.y);
-	if (d <= halfExtent0) {
-		return 0u;
-	}
-	uint level = uint(max(ceil(log2(d / halfExtent0)), 1.0));
-	return min(level, numLevels);
+    for (uint level = 0u; level < numLevels; ++level) {
+        vec2 d = abs(worldXZ - terrainLevelSnappedCam(level));
+        if (max(d.x, d.y) <= terrainLevelHalfExtent(level, textureDim)) {
+            return level;
+        }
+    }
+    return numLevels;
 }
 
 // Sample terrain clipmap (r = height, g = variance, ba = octahedral encoded normal)
@@ -316,16 +309,13 @@ int terrainMarchStep(
 
 		float cellExitT = terrainCellExitT(origin, d, p.xz, cellSize);
 		float layerHalfExtent = terrainLevelHalfExtent(L, ctx.textureDim);
-		float layerExitT = terrainLayerExitT(origin, d, camXZ, layerHalfExtent);
+		float layerExitT = terrainLayerExitT(origin, d, terrainLevelSnappedCam(L), layerHalfExtent);
 		bool  exitingLayer = layerExitT <= cellExitT;
 		float tEnd = min(min(cellExitT, layerExitT), maxDistance);
 		if (tEnd <= t) {
 			tEnd = t + cellSize * 1e-4; // degenerate (e.g. dir parallel to a cell edge through its corner)
 		}
 		t1 = tEnd;
-
-		vec2  cellMinMax = sampleTerrainMinMaxMip(ctx.minMaxIndex, p.xz, L, uint(m + 1), ctx.textureDim);
-		float gMin = terrainRaySegmentMinG(A, B, C, t, tEnd);
 
 		// Exiting the layer's own safety window takes priority over whatever gMin/cellMinMax
 		// said, at ANY mip -- not just the ones where this cell's own exit happens to be the
@@ -366,6 +356,9 @@ int terrainMarchStep(
 			m = max(m - 1, -1);
 			return TERRAIN_MARCH_ADVANCE;
 		}
+
+		vec2  cellMinMax = sampleTerrainMinMaxMip(ctx.minMaxIndex, p.xz, L, uint(m + 1), ctx.textureDim);
+		float gMin = terrainRaySegmentMinG(A, B, C, t, tEnd);
 
 		if (gMin > cellMinMax.y + kEps) {
 			// Clear: nothing in [t, tEnd] can occlude. Advance, then zoom out one mip.

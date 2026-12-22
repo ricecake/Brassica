@@ -813,7 +813,7 @@ void main() {
 				vec4 biomeSample = sampleTerrainBiome(idx.terrainBiomeIndex, worldPos.xz, clampedLod, TerrainTextureDim);
 
 				float outerHalfExtent = terrainLevelHalfExtent(TerrainLodLevels - 1u, TerrainTextureDim);
-				vec2  camDeltaXZ      = abs(worldPos.xz - uCameraPosition.xz);
+				vec2  camDeltaXZ      = abs(worldPos.xz - terrainLevelSnappedCam(TerrainLodLevels - 1u));
 				float edgeBlend       = smoothstep(outerHalfExtent * 0.85, outerHalfExtent, max(camDeltaXZ.x, camDeltaXZ.y));
 				localWaterLevel       = mix(biomeSample.g, u_waterLevel, edgeBlend);
 			}
