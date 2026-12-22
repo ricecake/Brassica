@@ -60,18 +60,28 @@ vec2 fetchMip0MinMax(ivec2 pix, uint slice) {
 	).rg;
 }
 
+ivec2 g_gridOffset;
+
 vec4 SpdLoadSourceImage(ivec2 pix, uint slice) {
-	uint dim = (cb.textureDim > 0u) ? cb.textureDim : TerrainTextureDim;
-	ivec2 pixNext = ivec2((uvec2(pix) + 1u) % dim);
+    int dim = int((cb.textureDim > 0u) ? cb.textureDim : TerrainTextureDim);
+	int col = ((pix.x - g_gridOffset.x) % dim + dim) % dim;
+	int row = ((pix.y - g_gridOffset.y) % dim + dim) % dim;
+    ivec2 pixNext = ivec2(
+        (col + 1 < dim) ? ((pix.x + 1) % dim) : pix.x,
+        (row + 1 < dim) ? ((pix.y + 1) % dim) : pix.y
+    );
 
-	vec2 a = fetchMip0MinMax(ivec2(pix.x, pix.y), slice);
-	vec2 b = fetchMip0MinMax(ivec2(pixNext.x, pix.y), slice);
-	vec2 c = fetchMip0MinMax(ivec2(pix.x, pixNext.y), slice);
-	vec2 d = fetchMip0MinMax(ivec2(pixNext.x, pixNext.y), slice);
+    vec2 a = fetchMip0MinMax(pix, slice);
+    vec2 b = fetchMip0MinMax(ivec2(pixNext.x, pix.y), slice);
+    vec2 c = fetchMip0MinMax(ivec2(pix.x, pixNext.y), slice);
+    vec2 d = fetchMip0MinMax(pixNext, slice);
 
-	float minVal = min(min(a.x, b.x), min(c.x, d.x));
-	float maxVal = max(max(a.y, b.y), max(c.y, d.y));
-	return vec4(minVal, maxVal, 0.0, 0.0);
+    return vec4(
+        min(min(a.x, b.x), min(c.x, d.x)),
+        max(max(a.y, b.y), max(c.y, d.y)),
+        0.0,
+        0.0
+    );
 }
 
 // 2. Fetch mip 6 -- the coherent handoff: the single surviving workgroup reads back every
@@ -167,6 +177,7 @@ void main() {
 	uint slice = gl_WorkGroupID.z;
 
 	TerrainClipmapUpdate update = terrainClipmapUpdateFor(slice, dim, cb.isFullRebuild != 0u);
+	g_gridOffset = update.gridOffset;
 
 	uint numWorkGroupsForSlice;
 	bool tileIsDirty;

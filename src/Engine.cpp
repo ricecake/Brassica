@@ -866,7 +866,7 @@ namespace brassica {
 				camera.position += camera.velocity * deltaTime;
 
 				// Collision check with ground using basketball radius (~0.15m)
-				constexpr float kBasketballRadius = 0.15f;
+				constexpr float kBasketballRadius = 0.25f;
 				float           minGroundHeight = groundSurfaceHeight + kBasketballRadius;
 				if (camera.position.y <= groundLevel) {
 					camera.position.y = groundLevel;
@@ -986,7 +986,7 @@ namespace brassica {
 
 		// Apply camera height constraint with basketball collision radius for free-fly modes
 		if (camera.mode != CameraMode::FirstPerson) {
-			constexpr float kBasketballRadius = 0.15f;
+			constexpr float kBasketballRadius = 0.25f;
 			float           groundSurfaceHeight = terrainManager.HasReadbackData() ? currentGroundHeight
 																				   : std::max(currentGroundHeight, 0.0f);
 			float           minHeight = groundSurfaceHeight + kBasketballRadius;
