@@ -423,7 +423,7 @@ namespace brassica {
 		constexpr float kInitialTerrainHeight = 0.0f;
 		camera.position.y = kInitialTerrainHeight + 2.0f;
 
-		float altitude = std::max(10.0f, camera.position.y);
+		float altitude = std::max(10.0, camera.position.y);
 		float horizonDist = std::sqrt(altitude * (2.0f * FAKE_PLANET_RADIUS + altitude));
 		camera.farPlane = std::max(32768.0f, horizonDist + 20000.0f);
 
@@ -467,7 +467,7 @@ namespace brassica {
 		render::EngineNodeRegistry::Instance().InitAll(nodeServices);
 
 		{
-			float altitude = std::max(10.0f, camera.position.y);
+			float altitude = std::max(10.0, camera.position.y);
 			float horizonDist = std::sqrt(altitude * (2.0f * FAKE_PLANET_RADIUS + altitude));
 			camera.farPlane = std::max(32768.0f, horizonDist + 20000.0f);
 		}
@@ -646,9 +646,13 @@ namespace brassica {
 		// Poll GPU readback data first
 		terrainManager.PollReadbackData(device);
 
-		glm::vec2 camPos2D(camera.position.x, camera.position.z);
-		// Query terrain height from TerrainManager.
-		float currentGroundHeight = terrainManager.GetInterpolatedGroundHeight(camPos2D, -1024.0f);
+		// Top of UpdateCamera:
+		camera.lastWrapShiftX = 0.0;
+		camera.pendingFlags   = kFrameFlagNone;
+
+		terrainManager.PollReadbackData(device);
+		glm::vec2 camPos2D(static_cast<float>(camera.position.x), static_cast<float>(camera.position.z));
+		float     currentGroundHeight = terrainManager.GetInterpolatedGroundHeight(camPos2D, -1024.0f);
 
 		auto* defaultHandler = dynamic_cast<DefaultInputHandler*>(inputHandler.get());
 
@@ -666,6 +670,8 @@ namespace brassica {
 			}
 
 			if (defaultHandler->IsKeyJustPressed(GLFW_KEY_EQUAL)) {
+				camera.pendingFlags |= kFrameFlagModeChanged;
+
 				camera.CycleMode();
 				if (camera.mode == CameraMode::FirstPerson) {
 					float groundSurfaceHeight = terrainManager.HasReadbackData() ? currentGroundHeight
@@ -682,6 +688,7 @@ namespace brassica {
 			}
 
 			if (defaultHandler->IsKeyJustPressed(GLFW_KEY_MINUS)) {
+				camera.pendingFlags |= kFrameFlagModeChanged;
 				if (camera.mode == CameraMode::FirstPerson) {
 					camera.mode = CameraMode::Accelerated;
 				} else {
@@ -728,17 +735,13 @@ namespace brassica {
 			lastMouseY = my;
 
 			constexpr float sensitivity = 0.002f;
-			camera.yaw -= static_cast<float>(dx) * sensitivity;
-			camera.pitch -= static_cast<float>(dy) * sensitivity;
-			camera.pitch = std::clamp(camera.pitch, -1.55f, 1.55f);
-
 			constexpr float rollSpeed = 1.5f;
-			if (defaultHandler->IsKeyPressed(GLFW_KEY_Q)) {
-				camera.roll += rollSpeed * deltaTime;
-			}
-			if (defaultHandler->IsKeyPressed(GLFW_KEY_E)) {
-				camera.roll -= rollSpeed * deltaTime;
-			}
+
+			camera.yaw  -= static_cast<float>(dx) * sensitivity;
+			camera.pitch = std::clamp(camera.pitch - static_cast<float>(dy) * sensitivity, -1.55f, 1.55f);
+			if (defaultHandler->IsKeyPressed(GLFW_KEY_Q)) camera.roll += rollSpeed * deltaTime;
+			if (defaultHandler->IsKeyPressed(GLFW_KEY_E)) camera.roll -= rollSpeed * deltaTime;
+			camera.UpdateOrientation(); // eliminates 1-frame orientation lag on moveDir
 
 			if (defaultHandler->IsKeyPressed(GLFW_KEY_W)) {
 				moveDir += camera.GetForward();
@@ -796,6 +799,10 @@ namespace brassica {
 
 				camera.currentSpeed = glm::length(camera.velocity);
 				camera.position += camera.velocity * deltaTime;
+				// Position integration (apply to FirstPerson underwater, FirstPerson land/air, Accelerated, and Instant):
+				camera.position += glm::dvec3(camera.velocity) * static_cast<double>(deltaTime);
+				// (In Instant mode: camera.position += glm::dvec3(dir) * static_cast<double>(camera.speed * deltaTime);)
+
 			} else {
 				// On land / in air
 				float targetMaxSpeed = 12.0f; // Standard run (~12 m/s)
@@ -863,7 +870,9 @@ namespace brassica {
 					camera.velocity.y -= 9.81f * deltaTime;
 				}
 
-				camera.position += camera.velocity * deltaTime;
+				// Position integration (apply to FirstPerson underwater, FirstPerson land/air, Accelerated, and Instant):
+				camera.position += glm::dvec3(camera.velocity) * static_cast<double>(deltaTime);
+				// (In Instant mode: camera.position += glm::dvec3(dir) * static_cast<double>(camera.speed * deltaTime);)
 
 				// Collision check with ground using basketball radius (~0.15m)
 				constexpr float kBasketballRadius = 0.25f;
@@ -906,7 +915,9 @@ namespace brassica {
 			}
 
 			camera.currentSpeed = speedLen;
-			camera.position += camera.velocity * deltaTime;
+			// Position integration (apply to FirstPerson underwater, FirstPerson land/air, Accelerated, and Instant):
+			camera.position += glm::dvec3(camera.velocity) * static_cast<double>(deltaTime);
+			// (In Instant mode: camera.position += glm::dvec3(dir) * static_cast<double>(camera.speed * deltaTime);)
 
 			float speedRatio = (camera.speed > 0.001f) ? std::clamp(camera.currentSpeed / camera.speed, 0.0f, 1.0f)
 													   : 0.0f;
@@ -917,7 +928,7 @@ namespace brassica {
 
 			if (glm::length(moveDir) > 0.0001f) {
 				glm::vec3 dir = glm::normalize(moveDir);
-				camera.position += dir * camera.speed * deltaTime;
+				camera.position += glm::dvec3(dir) * static_cast<double>(camera.speed * deltaTime);
 				camera.currentSpeed = camera.speed;
 			} else {
 				camera.currentSpeed = 0.0f;
@@ -932,50 +943,32 @@ namespace brassica {
 
 		// Apply world wrapping for 600km radius planet
 		constexpr float R = FAKE_PLANET_RADIUS;            // 600,000 m
-		constexpr float X_max = glm::pi<float>() * R;      // ~1,884,955.592 m
-		constexpr float Z_max = glm::half_pi<float>() * R; // ~942,477.796 m
+		constexpr double X_max = world::kWorldHalfSpanX;
+		constexpr double Z_max = world::kWorldHalfSpanZ;
 
-		// North / South seam crossing (Z axis)
-		if (camera.position.z > Z_max) {
-			float overstep = camera.position.z - Z_max;
-			camera.position.z = Z_max - overstep;
-			camera.position.z = std::clamp(camera.position.z, -Z_max, Z_max);
-			camera.yaw += glm::pi<float>();
-			while (camera.yaw > glm::pi<float>()) {
-				camera.yaw -= glm::two_pi<float>();
-			}
-			while (camera.yaw < -glm::pi<float>()) {
-				camera.yaw += glm::two_pi<float>();
-			}
+		if (camera.position.z > Z_max || camera.position.z < -Z_max) {
+			const double sign     = (camera.position.z > Z_max) ? 1.0 : -1.0;
+			const double overstep = std::abs(camera.position.z) - Z_max;
+			camera.position.z     = std::clamp(sign * (Z_max - overstep), -Z_max, Z_max);
+			camera.yaw           += glm::pi<float>();
+			while (camera.yaw > glm::pi<float>())  camera.yaw -= glm::two_pi<float>();
+			while (camera.yaw < -glm::pi<float>()) camera.yaw += glm::two_pi<float>();
+			camera.velocity.x = -camera.velocity.x;
 			camera.velocity.z = -camera.velocity.z;
-
 			camera.position.x += X_max;
-
-			camera.UpdateOrientation();
-		} else if (camera.position.z < -Z_max) {
-			float overstep = -Z_max - camera.position.z;
-			camera.position.z = -Z_max + overstep;
-			camera.position.z = std::clamp(camera.position.z, -Z_max, Z_max);
-			camera.yaw += glm::pi<float>();
-			while (camera.yaw > glm::pi<float>()) {
-				camera.yaw -= glm::two_pi<float>();
-			}
-			while (camera.yaw < -glm::pi<float>()) {
-				camera.yaw += glm::two_pi<float>();
-			}
-			camera.velocity.z = -camera.velocity.z;
-
-			camera.position.x += X_max;
-
+			camera.pendingFlags |= kFrameFlagPoleFlipped;
 			camera.UpdateOrientation();
 		}
 
-		// East / West seam crossing (X axis)
 		while (camera.position.x > X_max) {
-			camera.position.x -= 2.0f * X_max;
+			camera.position.x     -= world::kWorldSpanX;
+			camera.lastWrapShiftX -= world::kWorldSpanX;
+			camera.pendingFlags   |= kFrameFlagXWrapped;
 		}
 		while (camera.position.x < -X_max) {
-			camera.position.x += 2.0f * X_max;
+			camera.position.x     += world::kWorldSpanX;
+			camera.lastWrapShiftX += world::kWorldSpanX;
+			camera.pendingFlags   |= kFrameFlagXWrapped;
 		}
 
 		// Plans (but doesn't record) a new ground-height-and-normal readback -- the real copy
@@ -1680,48 +1673,56 @@ namespace brassica {
 			}
 		}
 
-		double currentTime;
-		float deltaTime;
-		float realDeltaTime;
+// Fixed timing guard (lastFrameTime was previously overwritten before checking == 0.0)
+const double currentTime = glfwGetTime();
+float        realDeltaTime = (lastFrameTime > 0.0) ? static_cast<float>(currentTime - lastFrameTime) : (1.0f / 60.0f);
+lastFrameTime = currentTime;
+if (realDeltaTime <= 0.0f || realDeltaTime > 1.0f) {
+	realDeltaTime = 1.0f / 60.0f;
+}
+const float deltaTime = pauseState ? 0.0001f : realDeltaTime;
+simulationTime += deltaTime;
 
-		currentTime = glfwGetTime();
-		deltaTime = static_cast<float>(currentTime - lastFrameTime);
-		lastFrameTime = currentTime;
+const float aspect = (extent.height > 0)
+	? static_cast<float>(extent.width) / static_cast<float>(extent.height)
+	: (16.0f / 9.0f);
 
-		if (lastFrameTime == 0.0 || deltaTime <= 0.0f || deltaTime > 1.0f) {
-			deltaTime = 1.0f / 60.0f;
-		}
-		realDeltaTime = deltaTime;
+std::uint32_t frameFlags = kFrameFlagNone;
+if (!hasRenderedFrame) {
+	frameFlags |= kFrameFlagFirstFrame;
+} else if (extent.width != lastSwapchainExtent.width || extent.height != lastSwapchainExtent.height) {
+	frameFlags |= kFrameFlagResized;
+}
+if (pauseState) {
+	frameFlags |= kFrameFlagPaused;
+}
+lastSwapchainExtent = extent;
 
-		if (pauseState) {
-			deltaTime = 0.0001f;
-		}
+camera.CapturePreviousState();
+UpdateCamera(deltaTime);
 
-		simulationTime += deltaTime;
-
-		float aspect = 16.0f / 9.0f;
-		if (extent.height > 0) {
-			aspect = static_cast<float>(extent.width) / static_cast<float>(extent.height);
-		}
-
-		glm::vec3 previousCameraPosition = camera.position;
-		glm::mat4 previousViewProjMatrix = camera.viewProjMatrix;
-		UpdateCamera(deltaTime);
+// Narrowed casts for downstream float32 managers / NodeFrameParams until Pass 2
+const glm::vec3 currCamPosF = glm::vec3(camera.position);
+const glm::vec3 prevCamPosF = glm::vec3(camera.prevPosition);
+// Update audioState.listenerPos = currCamPosF; audioState.altitude = std::max(0.0f, currCamPosF.y);
+// lightManager.Update(deltaTime, currCamPosF);
+// frameParams.cameraPosition = currCamPosF; frameParams.previousCameraPosition = prevCamPosF;
+// (Also cast camera.position in Engine::Run()'s printRenderGraph branch.)
 
 		AudioState audioState{};
-		audioState.listenerPos = camera.position;
+		audioState.listenerPos = currCamPosF;
 		audioState.listenerFront = camera.GetForward();
 		audioState.listenerUp = camera.GetUp();
 		audioState.listenerSpeed = camera.GetDisplayedSpeed();
 		audioState.listenerFov = glm::degrees(camera.fov);
-		audioState.altitude = std::max(0.0f, camera.position.y);
+		audioState.altitude = std::max(0.0f, currCamPosF.y);
 		audioState.speed = camera.GetDisplayedSpeed();
 		audioState.windStrength = 0.5f;
 		audioState.windVelocity = glm::vec3(5.0f, 0.0f, 0.0f) * audioState.windStrength;
 		audioManager.UpdateState(audioState);
 		audioManager.Update(deltaTime);
 
-		lightManager.Update(deltaTime, camera.position);
+		lightManager.Update(deltaTime, currCamPosF);
 
 		// Sync UI-tunable settings into the live push-constant struct before anything below
 		// reads it (the AtmosphereUBO upload and this frame's NodeFrameParams.atmosphere, used
@@ -1748,37 +1749,85 @@ namespace brassica {
 			}
 		}
 
-		{
-			float altitude = std::max(10.0f, camera.position.y);
-			float horizonDist = std::sqrt(altitude * (2.0f * FAKE_PLANET_RADIUS + altitude));
-			camera.farPlane = std::max(32768.0f, horizonDist + 20000.0f);
-		}
-		camera.UpdateMatrices(aspect);
-
 		imguiManager.NewFrame(camera);
 
-		FrameUBO ubo{};
-		ubo.viewMatrix = camera.viewMatrix;
-		ubo.invViewMatrix = camera.invViewMatrix;
-		ubo.projMatrix = camera.projMatrix;
-		ubo.invProjMatrix = camera.invProjMatrix;
-		ubo.viewProjMatrix = camera.viewProjMatrix;
-		ubo.invViewProjMatrix = camera.invViewProjMatrix;
-		ubo.cameraPosition = glm::vec4(camera.position, terrainManager.GetBaseTexelSize());
-		ubo.previousCameraPosition = glm::vec4{previousCameraPosition, 0.0f};
-		ubo.previousViewProjMatrix = previousViewProjMatrix;
-		ubo.time = static_cast<float>(simulationTime);
-		// From the double, not from the already-narrowed ubo.time -- see FrameUBO.hpp's comment.
-		ubo.timeMs = static_cast<std::uint32_t>(simulationTime * 1000.0);
-		ubo.fov = camera.fov;
-		ubo.aspectRatio = camera.aspectRatio;
-		ubo.nearPlane = camera.nearPlane;
-		ubo.farPlane = camera.farPlane;
-		ubo.frameIndex = frameNumber;
-		ubo.globalSeed = globalSeed;
-		ubo.frameRandom = static_cast<uint32_t>(rng());
-		ubo.deltaTime = deltaTime;
-		ubo.realDeltaTime = realDeltaTime;
+
+{
+	const double altitude    = std::max(10.0, camera.position.y);
+	const double horizonDist = std::sqrt(altitude * (2.0 * world::kPlanetRadius + altitude));
+	camera.farPlane          = static_cast<float>(std::max(32768.0, horizonDist + 20000.0));
+}
+camera.UpdateMatrices(aspect);
+
+if (!hasRenderedFrame) {
+	camera.SyncPreviousToCurrent();
+	hasRenderedFrame = true;
+}
+frameFlags |= camera.pendingFlags;
+
+const bool hardDiscontinuity = (frameFlags & (kFrameFlagFirstFrame | kFrameFlagTeleported |
+                                              kFrameFlagPoleFlipped | kFrameFlagModeChanged)) != 0u;
+
+const glm::dvec3 unwrappedDelta = hardDiscontinuity
+	? glm::dvec3(0.0)
+	: (camera.position - camera.prevPosition) - glm::dvec3(camera.lastWrapShiftX, 0.0, 0.0);
+
+// Transforms a point relative to the current camera (w=1) or a direction (w=0) into last frame's clip space.
+const glm::dmat4 prevViewProjRelCurrD = hardDiscontinuity
+	? (camera.projD * camera.camRelViewD)
+	: (camera.prevProjD * camera.prevCamRelViewD * glm::translate(glm::dmat4(1.0), unwrappedDelta));
+
+FrameUBO ubo{};
+ubo.viewMatrix              = camera.viewMatrix;
+ubo.invViewMatrix           = camera.invViewMatrix;
+ubo.projMatrix              = camera.projMatrix;
+ubo.invProjMatrix           = camera.invProjMatrix;
+ubo.viewProjMatrix          = camera.viewProjMatrix;
+ubo.invViewProjMatrix       = camera.invViewProjMatrix;
+
+ubo.camRelViewMatrix        = camera.camRelViewMatrix;
+ubo.camRelViewProjMatrix    = camera.camRelViewProjMatrix;
+ubo.invCamRelViewProjMatrix = camera.invCamRelViewProjMatrix;
+
+ubo.prevCamRelViewMatrix    = camera.prevCamRelViewMatrix;
+ubo.prevProjMatrix          = camera.prevProjMatrix;
+ubo.prevInvProjMatrix       = camera.prevInvProjMatrix;
+ubo.previousViewProjMatrix  = camera.prevViewProjMatrix;
+ubo.prevViewProjRelCurr     = glm::mat4(prevViewProjRelCurrD);
+
+ubo.cameraOffset            = glm::vec4(camera.cellAnchor.offset, terrainManager.GetBaseTexelSize());
+ubo.previousCameraOffset    = glm::vec4(camera.prevCellAnchor.offset, 0.0f);
+ubo.cameraDelta             = glm::vec4(glm::vec3(unwrappedDelta), 0.0f);
+ubo.cameraWorldUV           = glm::vec4(camera.cellAnchor.uv, camera.prevCellAnchor.uv);
+ubo.worldGridParams         = glm::vec4(
+	static_cast<float>(world::kCellSize),
+	static_cast<float>(world::kInvCellSize),
+	static_cast<float>(world::kInvWorldSpanX),
+	static_cast<float>(world::kInvWorldSpanZ)
+);
+
+const float invW            = (extent.width > 0)  ? (1.0f / static_cast<float>(extent.width))  : 0.0f;
+const float invH            = (extent.height > 0) ? (1.0f / static_cast<float>(extent.height)) : 0.0f;
+ubo.viewportSize            = glm::vec4(static_cast<float>(extent.width), static_cast<float>(extent.height), invW, invH);
+ubo.projParams              = camera.projParams;
+ubo.prevProjParams          = camera.prevProjParams;
+ubo.jitter                  = glm::vec4(camera.jitter, camera.prevJitter);
+ubo.zBufferParams           = glm::vec4(camera.zBufferParams, camera.prevZBufferParams);
+
+ubo.cameraCellMorton         = camera.cellAnchor.morton;
+ubo.previousCameraCellMorton = camera.prevCellAnchor.morton;
+ubo.farPlane                 = camera.farPlane;
+ubo.prevFarPlane             = camera.prevFarPlane;
+
+ubo.frameIndex              = frameNumber;
+ubo.globalSeed              = globalSeed;
+ubo.frameRandom             = static_cast<std::uint32_t>(rng());
+ubo.frameFlags              = frameFlags;
+
+ubo.time                    = static_cast<float>(simulationTime);
+ubo.timeMs                  = static_cast<std::uint32_t>(simulationTime * 1000.0);
+ubo.deltaTime               = deltaTime;
+ubo.realDeltaTime           = realDeltaTime;
 
 		if (frameUboMapped[activeFrame]) {
 			std::memcpy(frameUboMapped[activeFrame], &ubo, sizeof(FrameUBO));
@@ -1916,8 +1965,8 @@ namespace brassica {
 		glm::vec3 moonDir = moonDirGlobal;
 
 		render::NodeFrameParams frameParams{
-			.cameraPosition = camera.position,
-			.previousCameraPosition = previousCameraPosition,
+			.cameraPosition = currCamPosF,
+			.previousCameraPosition = prevCamPosF,
 			.cameraForward = camera.GetForward(),
 			.cameraUp = camera.GetUp(),
 			.cameraRight = camera.GetRight(),

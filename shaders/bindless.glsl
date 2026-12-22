@@ -3,35 +3,7 @@
 
 #extension GL_EXT_nonuniform_qualifier : require
 
-// Frame UBO in its own always-bound set 0 -- every shader gets ready access to camera/time/
-// frame data without declaring it as a graph resource dependency. Genuinely double-buffered on
-// the C++ side (Engine::frameDescriptorSets), unlike the bindless catalog below, since its
-// contents are CPU-written fresh every frame.
-layout(std140, set = 0, binding = 0) uniform FrameUBO {
-	mat4  uViewMatrix;
-	mat4  uInvViewMatrix;
-	mat4  uProjMatrix;
-	mat4  uInvProjMatrix;
-	mat4  uViewProjMatrix;
-	mat4  uInvViewProjMatrix;
-	vec4  uCameraPosition;
-	vec4  uPreviousCameraPosition;
-	float uTime;
-	float uFov;
-	float uAspectRatio;
-	float uNearPlane;
-	float uFarPlane;
-	uint  uFrameIndex;
-	uint  uGlobalSeed;
-	uint  uFrameRandom;
-	mat4  uPreviousViewProjMatrix;
-	// Milliseconds since engine startup -- see FrameUBO.hpp's own comment on why model-instance
-	// clip/startTime comparisons use this instead of uTime.
-	uint  uTimeMs;
-	float uDeltaTime;
-	float uRealDeltaTime;
-};
-
+#include "types/frame_data.glsl"
 // Bindless resource catalog in Set 1 (bindings 0..4). One descriptor set instance -- never
 // duplicated per frame, since a resource's descriptor is written once at creation and read for
 // the rest of its life.
