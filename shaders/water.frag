@@ -81,14 +81,14 @@ void main() {
 	vec4 sceneColor    = SAMPLE_NEAREST(params.sceneColorIndex, screenUV);
 	vec3 relTerrainPos = SAMPLE_NEAREST(params.gPositionIndex, screenUV).rgb;
 	vec3 relWaterPos   = inWorldPos;
-	vec3 absWaterPos   = uCameraPosition.xyz + relWaterPos;
+	vec3 absWaterPos   = getCameraPos() + relWaterPos;
 
 	float distToCamWater   = length(relWaterPos);
 	float distToCamTerrain = length(relTerrainPos);
 	bool  hasTerrain       = albedo.a >= 0.01;
 
 	vec2 glintDrift = vec2(uTime * 0.45, uTime * 0.25);
-	GlintSample waterGlintSample = glintSampleFromOffsetUV(inWorldPos.xz, uCameraPosition.xz + glintDrift);
+	GlintSample waterGlintSample = glintSampleFromOffsetUV(inWorldPos.xz, getCameraPos().xz + glintDrift);
 	float footPrint = glintFootprint(waterGlintSample.uv_J);
 
 	// 1. DEPTH CULL & OPTICAL PATH LENGTH
@@ -97,7 +97,7 @@ void main() {
 	}
 
 	float rayLengthThroughWater = isAboveWater ? 100.0 : distToCamWater;
-	float depthBelowWater       = isAboveWater ? 100.0 : max(0.0, 0.0 - uCameraPosition.y);
+	float depthBelowWater       = isAboveWater ? 100.0 : max(0.0, 0.0 - getCameraPos().y);
 
 	if (hasTerrain && isAboveWater) {
 		rayLengthThroughWater = max(0.0, distToCamTerrain - distToCamWater);

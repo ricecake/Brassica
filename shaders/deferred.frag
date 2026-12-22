@@ -41,7 +41,7 @@ void main() {
 	vec3  norm = normalSample.rgb;
 	vec4  posSample = SAMPLE_NEAREST(params.gPositionIndex, inUV);
 	vec3  relPos = posSample.rgb;
-	vec3  pos = relPos + uCameraPosition.xyz;
+	vec3  pos = relPos + getCameraPos();
 	vec3  hdrBg = SAMPLE_NEAREST(params.backgroundIndex, inUV).rgb;
 
 	vec3 hdrColor;
@@ -71,8 +71,8 @@ void main() {
 			return;
 		}
 
-		// GlintSample materialGlintSample = glintSampleFromOffsetUV(inWorldPos.xz, uCameraPosition.xz);
-		GlintSample materialGlintSample = glintSampleFromWorldTriplanar(relPos, norm, uCameraPosition.xyz);
+		// GlintSample materialGlintSample = glintSampleFromOffsetUV(inWorldPos.xz, getCameraPos().xz);
+		GlintSample materialGlintSample = glintSampleFromWorldTriplanar(relPos, norm, getCameraPos());
 		GlintProperties materialGlint = glintPropertiesRelative(
 			glint,
 			mix(100.0, 120.0, roughness),   // facets per m^2

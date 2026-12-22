@@ -267,7 +267,7 @@ void main() {
 		// Sample center for auto-exposure (unthresholded)
 		vec3 centerSample = SAMPLE_NEAREST(push.hdrColorIndex, uv).rgb;
 		float centerDepth = SAMPLE_NEAREST(push.depthIndex, uv).r;
-		float linearZ = linearizeDepth(centerDepth, uNearPlane, uFarPlane);
+		float linearZ = linearizeDepth(centerDepth, getNearPlane(), getFarPlane());
 
 		vec2 ndc = uv * 2.0 - 1.0;
 		vec4 ray_view = uInvProjMatrix * vec4(ndc, -1.0, 1.0);

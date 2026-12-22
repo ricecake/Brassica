@@ -32,7 +32,7 @@ void main() {
 		return;
 	}
 
-	float baseTexelSize = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
+	float baseTexelSize = (getBaseTexelSize() > 0.0) ? getBaseTexelSize() : 0.5;
 	float texelSize = baseTexelSize * getLODScale(float(lod));
 
 	TerrainClipmapUpdate update = terrainClipmapUpdateFor(lod, dim, push.forceRegeneration);
@@ -55,7 +55,7 @@ void main() {
 	float loddy = getLODScale(float(lod));
 	float meshletSize = baseMeshletSize * loddy;
 
-	vec2 centerWorldPos = floor(uCameraPosition.xz / meshletSize) * meshletSize;
+	vec2 centerWorldPos = floor(getCameraPos().xz / meshletSize) * meshletSize;
 
 	vec2 deltaWorld = (vec2(float(colIdx), float(rowIdx)) - vec2(float(dim) * 0.5)) * texelSize;
 	vec2 worldXZ = centerWorldPos + deltaWorld;

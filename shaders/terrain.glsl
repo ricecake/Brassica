@@ -10,7 +10,7 @@
 
 // Toroidal UV mapping helper for terrain clipmap textures
 vec2 sampleToroidalUV(vec2 worldXZ, uint level, uint textureDim) {
-    float baseTexelSize = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
+    float baseTexelSize = (getBaseTexelSize() > 0.0) ? getBaseTexelSize() : 0.5;
     float texelSize = baseTexelSize * getLODScale(float(level));
     float dim = float((textureDim > 0u) ? textureDim : TerrainTextureDim);
 
@@ -202,7 +202,7 @@ vec4 sampleTerrainDetailsAtPoint(
 // points (terrain.mesh/foliage.mesh/particle.mesh/deferred.frag) -- kept camera-centered
 // here too, consistent with how the world is actually drawn.
 float terrainDropOff(vec2 worldXZ) {
-	vec2 flatXZ = worldXZ - uCameraPosition.xz;
+	vec2 flatXZ = worldXZ - getCameraPos().xz;
 	return dot(flatXZ, flatXZ) / (2.0 * FAKE_PLANET_RADIUS);
 }
 
@@ -428,7 +428,7 @@ bool traceTerrainOcclusion(
 	}
 
 	vec3 d = normalize(dir);
-	vec2 camXZ = uCameraPosition.xz;
+	vec2 camXZ = getCameraPos().xz;
 
 	// g(t) = ray.y(t) + |ray.xz(t) - camXZ|^2 / (2R), expanded into C + B*t + A*t^2 once up
 	// front -- cheap to evaluate/minimize over any [t0, t1] from here on (terrainRaySegmentMinG).
@@ -478,7 +478,7 @@ float calculateTerrainSoftShadow(
 	}
 
 	vec3 d = normalize(dir);
-	vec2 camXZ = uCameraPosition.xz;
+	vec2 camXZ = getCameraPos().xz;
 
 	vec2  o2 = origin.xz - camXZ;
 	float A = dot(d.xz, d.xz) / (2.0 * FAKE_PLANET_RADIUS);
@@ -559,7 +559,7 @@ float evaluateTerrainShadowFromMap(
 	uint mapDim = (gridDim > 0u) ? gridDim : 1024u;
 
 	// Pick cascade based on camera-centered distance
-	vec2 offsetFromCam = worldPos.xz - uCameraPosition.xz;
+	vec2 offsetFromCam = worldPos.xz - getCameraPos().xz;
 	float distXZ = max(abs(offsetFromCam.x), abs(offsetFromCam.y));
 
 	uint cascadeLODs[3] = uint[3](1u, 3u, 6u);
@@ -629,7 +629,7 @@ bool terrainOcclusionRayHitsTarget(TerrainOcclusionContext ctx, vec3 from, vec3 
 // edges, where it can poke out past a ridge between the two sampled points without either ray
 // detecting it.
 bool isAABBOccludedByTerrain(TerrainOcclusionContext ctx, vec3 aabbMin, vec3 aabbMax, float horizonSlack) {
-	vec3 camPos = uCameraPosition.xyz;
+	vec3 camPos = getCameraPos();
 
 	float margin = texelSize(0u);
 	if (camPos.x >= aabbMin.x - margin && camPos.x <= aabbMax.x + margin &&

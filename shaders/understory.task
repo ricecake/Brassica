@@ -50,7 +50,7 @@ layout(push_constant) uniform FoliagePushConstants {
 params;
 
 struct UnderstoryPatchPayload {
-	vec3  relPatchPos;   // Patch center relative to uCameraPosition.xyz
+	vec3  relPatchPos;   // Patch center relative to getCameraPos()
 	float patchRadius;   // Scattering disk radius in world units
 	vec3  groundNormal;  // Unit terrain normal at patch center
 	uint  instanceCount; // Whole instances to emit in this patch (1..MAX)
@@ -124,10 +124,10 @@ void main() {
 		float scaleBase = max(params.lodScaleFactor, 1.1);
 		float lodScale  = pow(scaleBase, float(lodLevel));
 		float tileSize  = baseSize * lodScale;
-		float texelSize = ((uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5) * lodScale;
+		float texelSize = ((getBaseTexelSize() > 0.0) ? getBaseTexelSize() : 0.5) * lodScale;
 
-		vec2 cameraSnap    = floor(uCameraPosition.xz / texelSize) * texelSize;
-		vec2 relCameraSnap = cameraSnap - uCameraPosition.xz;
+		vec2 cameraSnap    = floor(getCameraPos().xz / texelSize) * texelSize;
+		vec2 relCameraSnap = cameraSnap - getCameraPos().xz;
 
 		vec2 tileMinRel = relCameraSnap + (vec2(float(tileCol), float(tileRow)) - float(tilesPerRow) * 0.5) * tileSize;
 		vec2 tileMaxRel = tileMinRel + vec2(tileSize);
@@ -137,9 +137,9 @@ void main() {
 		if (lodLevel > 0u) {
 			float prevScale     = pow(scaleBase, float(lodLevel - 1u));
 			float prevTileSize  = baseSize * prevScale;
-			float prevTexelSize = ((uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5) * prevScale;
-			vec2  prevSnap      = floor(uCameraPosition.xz / prevTexelSize) * prevTexelSize;
-			vec2  prevRelSnap   = prevSnap - uCameraPosition.xz;
+			float prevTexelSize = ((getBaseTexelSize() > 0.0) ? getBaseTexelSize() : 0.5) * prevScale;
+			vec2  prevSnap      = floor(getCameraPos().xz / prevTexelSize) * prevTexelSize;
+			vec2  prevRelSnap   = prevSnap - getCameraPos().xz;
 			float prevExtent    = float(tilesPerRow) * 0.5 * prevTileSize;
 
 			coveredByFinerLOD =
@@ -149,7 +149,7 @@ void main() {
 
 		if (!coveredByFinerLOD) {
 			float cellStep        = tileSize * 0.5;
-			vec2  tileMinWorld    = uCameraPosition.xz + tileMinRel;
+			vec2  tileMinWorld    = getCameraPos().xz + tileMinRel;
 			ivec2 cellCoord0      = ivec2(floor(tileMinWorld / cellStep + 0.001));
 			ivec2 cellCoord       = cellCoord0 + ivec2(int(patchLocal & 1u), int(patchLocal >> 1u));
 			uint  cellSeed        = hashUint(
@@ -162,7 +162,7 @@ void main() {
 			vec2 cellCenterWorld  = (vec2(cellCoord) + 0.5) * cellStep;
 			vec2 jitter           = (vec2(pcg_hash(cellSeed + 11u), pcg_hash(cellSeed + 23u)) * 2.0 - 1.0) * (cellStep * 0.42);
 			vec2 patchCenterWorld = cellCenterWorld + jitter;
-			vec2 patchCenterRel   = patchCenterWorld - uCameraPosition.xz;
+			vec2 patchCenterRel   = patchCenterWorld - getCameraPos().xz;
 			float patchRadius     = cellStep * 0.65;
 			float distToCam       = length(patchCenterRel);
 
@@ -174,12 +174,12 @@ void main() {
 				uint maxTerrainMip = max(params.terrainNumLevels, 1u) - 1u;
 				uint minMaxLevel   = min(lodLevel, maxTerrainMip);
 
-				float yMin = -200.0 - uCameraPosition.y;
-				float yMax = 1500.0 - uCameraPosition.y;
+				float yMin = -200.0 - getCameraPos().y;
+				float yMax = 1500.0 - getCameraPos().y;
 				if (params.minMaxIndex > 0u) {
 					vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, patchCenterWorld, minMaxLevel, params.gridParams.w);
-					yMin = minMax.x - 15.0 - uCameraPosition.y;
-					yMax = minMax.y + 25.0 - uCameraPosition.y;
+					yMin = minMax.x - 15.0 - getCameraPos().y;
+					yMax = minMax.y + 25.0 - getCameraPos().y;
 				}
 				vec3 relMinB = vec3(patchCenterRel.x - patchRadius, yMin, patchCenterRel.y - patchRadius);
 				vec3 relMaxB = vec3(patchCenterRel.x + patchRadius, yMax, patchCenterRel.y + patchRadius);
@@ -188,7 +188,7 @@ void main() {
 				if (isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(4.0, 10.0, 4.0), -20.0)) {
 					float dropOff = terrainDropOff(patchCenterWorld);
 
-					float baseTexel       = (uCameraPosition.w > 0.0) ? uCameraPosition.w : 0.5;
+					float baseTexel       = (getBaseTexelSize() > 0.0) ? getBaseTexelSize() : 0.5;
 					float clipHalfExtent0 = 0.5 * float(params.gridParams.w) * baseTexel;
 					float chebyshevDist   = max(abs(patchCenterRel.x), abs(patchCenterRel.y));
 					uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
@@ -212,8 +212,8 @@ void main() {
 
 					if (validSurface && distToCam > max(params.lodBaseRange * 2.0, 64.0) && (params.foliageFlags & 1u) != 0u) {
 						float heightHeadroom = max(12.0, patchRadius * 1.5);
-						vec3 tightMinB = vec3(patchCenterRel.x - patchRadius, terrainHeight - 2.0 - uCameraPosition.y, patchCenterRel.y - patchRadius);
-						vec3 tightMaxB = vec3(patchCenterRel.x + patchRadius, terrainHeight + heightHeadroom - uCameraPosition.y, patchCenterRel.y + patchRadius);
+						vec3 tightMinB = vec3(patchCenterRel.x - patchRadius, terrainHeight - 2.0 - getCameraPos().y, patchCenterRel.y - patchRadius);
+						vec3 tightMaxB = vec3(patchCenterRel.x + patchRadius, terrainHeight + heightHeadroom - getCameraPos().y, patchCenterRel.y + patchRadius);
 
 						if (params.hizIndex > 0u) {
 							if (isAABBOccludedByHiZ(tightMinB, tightMaxB, viewProjRel, params.hizIndex)) {
@@ -227,7 +227,7 @@ void main() {
 								0.0
 							);
 							float occlusionSlack = patchRadius * 2.0 + 25.0;
-							if (isAABBOccludedByTerrain(occCtx, tightMinB + uCameraPosition.xyz, tightMaxB + uCameraPosition.xyz, occlusionSlack)) {
+							if (isAABBOccludedByTerrain(occCtx, tightMinB + getCameraPos(), tightMaxB + getCameraPos(), occlusionSlack)) {
 								validSurface = false;
 							}
 						}
@@ -279,7 +279,7 @@ void main() {
 								float waveCrest   = 0.0;
 								vec3  rollingWind = evaluateRollingWind(patchCenterWorld, rawWind, params.windTime, waveCrest) * windInf;
 
-								outPatch.relPatchPos   = vec3(patchCenterRel.x, terrainHeight - uCameraPosition.y, patchCenterRel.y);
+								outPatch.relPatchPos   = vec3(patchCenterRel.x, terrainHeight - getCameraPos().y, patchCenterRel.y);
 								outPatch.patchRadius   = patchRadius;
 								outPatch.groundNormal  = terrainNormal;
 								outPatch.instanceCount = instCount;

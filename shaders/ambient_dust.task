@@ -64,7 +64,7 @@ void main() {
         float fwdLen = length(camFwdXZ);
         camFwdXZ = (fwdLen > 1e-4) ? (camFwdXZ / fwdLen) : vec2(0.0, 1.0);
 
-        vec2 anchorXZ = uCameraPosition.xz + camFwdXZ * (0.35 * float(halfGrid.x) * cellSize);
+        vec2 anchorXZ = getCameraPos().xz + camFwdXZ * (0.35 * float(halfGrid.x) * cellSize);
         ivec2 anchorCellXZ = ivec2(round(anchorXZ / cellSize));
         ivec2 cellOffset = ivec2(gx, gz) - halfGrid;
         worldCellXZ = anchorCellXZ + cellOffset;
@@ -91,12 +91,12 @@ void main() {
             if (topY > waterLevel + 0.05) {
                 float midY = 0.5 * (cellMinY + topY);
                 float halfH = 0.5 * (topY - cellMinY);
-                vec2 flatXZ = cellCenterXZ - uCameraPosition.xz;
+                vec2 flatXZ = cellCenterXZ - getCameraPos().xz;
                 float dropOff = dot(flatXZ, flatXZ) / (2.0 * FAKE_PLANET_RADIUS);
                 vec3 cellCenter3D = vec3(cellCenterXZ.x, midY - dropOff, cellCenterXZ.y);
                 float cellRadius = length(vec3(0.75 * cellSize, halfH, 0.75 * cellSize));
 
-                if (spSphereInFrustum(cellCenter3D, uCameraPosition.xyz, cellRadius, uViewProjMatrix)) {
+                if (spSphereInFrustum(cellCenter3D, getCameraPos(), cellRadius, uViewProjMatrix)) {
                     alive = true;
 
                     vec3 wind3 = getLocalWind(vec3(cellCenterXZ.x, hC, cellCenterXZ.y), uTimeMs);

@@ -196,7 +196,7 @@ float evaluateLeafShape(vec2 uv, vec2 cellID, out float leafHue) {
 
 void main() {
 	// Global camera proximity fade
-	float distToCam = length(inWorldPos.xz - uCameraPosition.xz);
+	float distToCam = length(inWorldPos.xz - getCameraPos().xz);
 	float distanceFade = 1.0-smoothstep(25, 35.0, distToCam) * inHeightFactor;
 	if (distanceFade <= 0.001) {
 		discard;
@@ -493,7 +493,7 @@ void main() {
 		discard;
 	}
 
-	vec3 relPos = inWorldPos - uCameraPosition.xyz;
+	vec3 relPos = inWorldPos - getCameraPos();
 
 	// G-Buffer Outputs
 	outPosition = vec4(relPos, 0.0); // .a = 0.0 (non-emissive)

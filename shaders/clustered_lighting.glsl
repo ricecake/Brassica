@@ -55,8 +55,8 @@ float evaluateDirectionalShadow(
 
 	float shadowMask = softNdotL;
 
-	vec3  V = normalize(uCameraPosition.xyz - fragPos);
-	float camDist = length(uCameraPosition.xyz - fragPos);
+	vec3  V = normalize(getCameraPos() - fragPos);
+	float camDist = length(getCameraPos() - fragPos);
 	// Scales gently with distance so LOD 1-2 chord deviation doesn't self-intersect the LOD 0 BLAS
 	float lodMargin = clamp(camDist * 0.002, 0.0, 0.12);
 	float lightBias = 0.03 + lodMargin;
@@ -91,7 +91,7 @@ float evaluateDirectionalShadow(
 		}
 
 		if (shadowMask > 0.0 && cloudShadowIndex > 0u && cloudShadowIndex != 0xFFFFFFFFu && L.y > 0.001) {
-			vec4 cloudShadowData = sampleCloudShadow(cloudShadowIndex, fragPos, L, uCameraPosition.xyz, 320000.0, true);
+			vec4 cloudShadowData = sampleCloudShadow(cloudShadowIndex, fragPos, L, getCameraPos(), 320000.0, true);
 			shadowMask *= cloudShadowData.a;
 		}
 	} else if (L.y > 0.001) {
@@ -126,7 +126,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 	float surfelGIIntensity
 ) {
 	vec3 N = normalize(normal);
-	vec3 V = normalize(uCameraPosition.xyz - frag_pos);
+	vec3 V = normalize(getCameraPos() - frag_pos);
 
 	LightingResult result = LightingResult(vec3(0.0), 0.0);
 
@@ -178,7 +178,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 
 		vec3 light_pos = light.position;
 		if ((light.flags & LIGHT_FLAG_CAMERA_RELATIVE) != 0) {
-			light_pos += uCameraPosition.xyz;
+			light_pos += getCameraPos();
 		}
 
 		vec3 L;
@@ -199,7 +199,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 
 		vec3 light_pos = light.position;
 		if ((light.flags & LIGHT_FLAG_CAMERA_RELATIVE) != 0) {
-			light_pos += uCameraPosition.xyz;
+			light_pos += getCameraPos();
 		}
 
 		vec3 L;
@@ -224,7 +224,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 
 		vec3 light_pos = light.position;
 		if ((light.flags & LIGHT_FLAG_CAMERA_RELATIVE) != 0) {
-			light_pos += uCameraPosition.xyz;
+			light_pos += getCameraPos();
 		}
 
 		vec3 L;
@@ -245,7 +245,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 
 		vec3 light_pos = light.position;
 		if ((light.flags & LIGHT_FLAG_CAMERA_RELATIVE) != 0) {
-			light_pos += uCameraPosition.xyz;
+			light_pos += getCameraPos();
 		}
 
 		vec3 L;

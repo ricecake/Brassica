@@ -515,7 +515,7 @@ void main() {
 	// vWorldPos is NOT camera-relative, despite this comment's own prior claim -- it's absolute
 	// world position. model_render.mesh's outWorldPos (and the old, now-deleted gltf_render.mesh
 	// before it) computes a genuinely camera-relative relWorldPos for gl_Position, then adds
-	// uCameraPosition.xyz *back* for this varying specifically, same reasoning foliage.mesh's own
+	// getCameraPos() *back* for this varying specifically, same reasoning foliage.mesh's own
 	// per-vertex outWorldPos writes do -- but ball.frag/foliage.frag both subtract that camera
 	// position back out before writing outPosition, while this shader never did, so every model
 	// (procedural decor and literal glTF alike) has been writing absolute position into
@@ -526,7 +526,7 @@ void main() {
 	// planet-scale world (R=600000) almost always far larger than any real cloud depth, which
 	// defeats cloud occlusion against model-rendered geometry uniformly, across every archetype,
 	// regardless of wind/culling/VRS (sgreenhusted confirmed none of those explain it alone).
-	vec3 relPos = vWorldPos - uCameraPosition.xyz;
+	vec3 relPos = vWorldPos - getCameraPos();
 	outPosition = vec4(relPos, 0.0); // w = emissivity; 0.0 matches every non-foliage GBuffer
 									  // writer (see foliage.frag's own emissivity fix this session).
 									  // Real additive glTF emissive isn't composited here yet --
