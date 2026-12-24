@@ -126,7 +126,7 @@ DecorClumpEval EvaluateDecorClump(
 	float moisture   = climate.airMoisture;
 	outEval.temp     = temp;
 	outEval.moisture = moisture;
-	outEval.biomeIdx = uint(clamp(climate.biomeIndex, 0.0, 9.0));
+	outEval.biomeIdx = uint(clamp(climate.biomeIndex, 0.0, WHITTAKER_MAX_BIOME_INDEX));
 
 	float groveNoise    = FbmGrove2D(outEval.anchorXZ);
 	outEval.groveFactor = smoothstep(0.32, 0.68, groveNoise);
