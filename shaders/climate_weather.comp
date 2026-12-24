@@ -92,7 +92,7 @@ void main() {
 
 	ivec2 outCoord = ivec2(pixel);
 	vec4 prevBiomeData = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.biomeOutStorageIdx)], outCoord);
-	float prevBiomeIndex = (prevBiomeData.a > 0.0 || prevBiomeData.r > 0.0) ? round(prevBiomeData.r * 9.0) : -1.0;
+	float prevBiomeIndex = (prevBiomeData.a > 0.0 || prevBiomeData.r > 0.0) ? round(prevBiomeData.r * WHITTAKER_MAX_BIOME_INDEX) : -1.0;
 
 	// Whittaker Biome derivation
 	float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
@@ -109,6 +109,6 @@ void main() {
 	imageStore(
 		uImageStorageRGBA32F[nonuniformEXT(push.biomeOutStorageIdx)],
 		outCoord,
-		vec4(clamp(wb.biomeIndex / 9.0, 0.0, 1.0), wb.roughness, wb.snowCover, moistureContent)
+		vec4(clamp(wb.biomeIndex / WHITTAKER_MAX_BIOME_INDEX, 0.0, 1.0), wb.roughness, wb.snowCover, moistureContent)
 	);
 }

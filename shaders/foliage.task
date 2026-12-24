@@ -351,7 +351,7 @@ void main() {
 							params.effectStateIndex,
 							patchCenterWorld
 						);
-						uint biomeIdx = uint(clamp(climate.biomeIndex, 0.0, 15.0));
+						uint biomeIdx = uint(clamp(climate.biomeIndex, 0.0, WHITTAKER_MAX_BIOME_INDEX));
 
 						// Refine coarse CA biome against meter-scale clipmap waterDepth
 						bool wasMarine    = (biomeIdx == 10u) || (biomeIdx >= 13u);

@@ -826,7 +826,7 @@ TerrainBaseSurface evaluateTerrainBaseSurface(
 		s.weather = vec4(climate.cloudCoverage, tempNorm, moisture, severity);
 
 		wb = evaluateWhittakerBiome(tempNorm, moisture, severity, precipType);
-		s.biomeIdx = uint(clamp(climate.biomeIndex, 0.0, 9.0));
+		s.biomeIdx = uint(clamp(climate.biomeIndex, 0.0, WHITTAKER_MAX_BIOME_INDEX));
 		s.treeType = getWhittakerTreeType(s.biomeIdx, tempNorm, moisture);
 	} else {
 		wb.biomeIndex = float(s.biomeIdx);
