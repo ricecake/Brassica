@@ -97,6 +97,12 @@ namespace brassica {
 			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelNumScanBlocks) * 4ull;
 	};
 
+	// 96-byte persistent GPU ambient probe (AmbientProbeData: L1 SH R/G/B + skySummary + groundUpwelling + cloudMeta)
+	// written by AmbientProbeReduceNode and consumed by SurfelGI, Deferred, Froxels, Clouds, etc.
+	struct AmbientProbeBuffer: SurfelPersistentBuffer<AmbientProbeBuffer> {
+		static constexpr std::uint64_t kByteSize = 96ull;
+	};
+
 	// Frame set binding 7 (shaders/lighting.glsl's LightningStrikePool) -- a persistent,
 	// 100%-GPU-owned strike pool. climate_ca.comp claims a ring-buffer slot and writes a fresh
 	// strike's origin/seed/lifetime when weather conditions trigger one; lightning_age.comp ages

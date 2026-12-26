@@ -134,23 +134,26 @@ namespace brassica {
 				constexpr float DefaultGTAOIntensity = 1.0f;        // linear strength multiplier on raw occlusion
 				constexpr float DefaultGTAODirectInfluence = 0.35f; // how much AO also darkens direct lighting (0 = indirect-only)
 
-				// Surfel GI Defaults
+				// Surfel GI Defaults (GIBS: 16^3 uniform inner cube + 6 x 16 x 16 x 80 log outer faces)
 				constexpr bool          DefaultSurfelGIEnabled = true;
 				constexpr float         DefaultSurfelGIEffort = 0.5f;    // [0..1] scales collection & evaluation effort at runtime
 				constexpr float         DefaultSurfelGIIntensity = 1.0f; // multiplier on resolved indirect GI irradiance
 				constexpr bool          DefaultSurfelGIDebugVisualize = false;
 				constexpr std::uint32_t SurfelMaxCount = 131072u; // 128k surfels
-				constexpr std::uint32_t SurfelGridDimX = 64u;
-				constexpr std::uint32_t SurfelGridDimY = 32u;
-				constexpr std::uint32_t SurfelGridDimZ = 64u;
-				constexpr std::uint32_t SurfelTotalCells = SurfelGridDimX * SurfelGridDimY * SurfelGridDimZ; // 131,072
+				constexpr std::uint32_t SurfelInnerDim = 16u;
+				constexpr std::uint32_t SurfelInnerCells = SurfelInnerDim * SurfelInnerDim * SurfelInnerDim; // 4,096
+				constexpr std::uint32_t SurfelOuterUV = 16u;
+				constexpr std::uint32_t SurfelOuterDepth = 80u;
+				constexpr std::uint32_t SurfelOuterCells = 6u * SurfelOuterUV * SurfelOuterUV * SurfelOuterDepth; // 122,880
+				constexpr std::uint32_t SurfelTotalCells = SurfelInnerCells + SurfelOuterCells; // 126,976
 				constexpr std::uint32_t SurfelScanBlockSize = 512u;
-				constexpr std::uint32_t SurfelNumScanBlocks = SurfelTotalCells / SurfelScanBlockSize; // 256
+				constexpr std::uint32_t SurfelNumScanBlocks = SurfelTotalCells / SurfelScanBlockSize; // 248
 				constexpr std::uint32_t SurfelGridListsMultiplier = 32u;
-				constexpr std::uint32_t SurfelMaxGridListEntries = SurfelMaxCount * SurfelGridListsMultiplier; // 2,097,152
+				constexpr std::uint32_t SurfelMaxGridListEntries = SurfelMaxCount * SurfelGridListsMultiplier; // 4,194,304
 				constexpr std::uint32_t SurfelRaysPerSurfel = 16u;
-				constexpr float         SurfelGridCellSize = 4.0f;    // 256m x 128m x 256m world grid centered on camera
-				constexpr float         SurfelMaxRadius = 2.0f;       // <= 0.625x cell size -> bounded to <= 2x2x2 cells/surfel
+				constexpr float         SurfelInnerHalfExtent = 8.0f; // 1.0m inner cells (16m x 16m x 16m)
+				constexpr float         SurfelOuterScaleBase = 1.0f + (2.0f / static_cast<float>(SurfelOuterUV)); // 1.125 (cubic cells)
+				constexpr float         SurfelMinRadius = 0.35f;
 
 				// Lightning Defaults (DefaultLightningBranchProbability/DefaultLightningColor()
 				// aren't consumed yet -- reserved for the branching/color-variety work still to

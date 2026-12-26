@@ -115,4 +115,14 @@ namespace brassica {
 
 	};
 
+	// Full-sphere 64x64 octahedral cloud-only probe: rgb = L_cloud, a = T_cloud.
+	// Updated time-sliced by CloudProbeNode and reduced by AmbientProbeReduceNode.
+	struct CloudOverheadProbe : FixedImage2D<CloudOverheadProbe, graph::Lifetime::Persistent> {
+		static constexpr std::uint32_t kWidth = 64;
+		static constexpr std::uint32_t kHeight = 64;
+		static constexpr vk::Format    kFormat = vk::Format::eR16G16B16A16Sfloat;
+		static constexpr vk::ImageUsageFlags kUsage = vk::ImageUsageFlagBits::eStorage |
+			vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+	};
+
 } // namespace brassica

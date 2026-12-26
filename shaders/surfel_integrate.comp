@@ -4,11 +4,11 @@
 #include "lighting.glsl"
 #include "terrain.glsl"
 #include "atmosphere/common.glsl"
+#include "surfel_cloud.glsl"
 
 layout(local_size_x = 16) in;
 
 layout(push_constant) uniform SurfelIntegratePushConstants {
-	vec4  gridOriginCellSize; // xyz: min world corner, w: gridCellSize
 	uvec4 terrainGridParams;  // x: numLODs, y: meshletsPerRow, z: totalMeshlets, w: textureDim
 	float maxTraceDistScale;
 	uint  surfelPoolIndex;
@@ -29,6 +29,16 @@ layout(push_constant) uniform SurfelIntegratePushConstants {
 	uint  integrateOffset;
 	uint  maxBounceGather;
 	uint  maxGridListEntries;
+	// Cloud integration (36 bytes -> total = 128 bytes exact)
+	uint  cloudProbeIndex;
+	uint  cloudShadowIndex;
+	float cloudBaseAlt;
+	float cloudTopAlt;
+	float cloudExtinction;
+	float cloudMaxDist;
+	float cloudProbeFadeStart;
+	float cloudProbeFadeEnd;
+	float cloudAlbedoScale;
 }
 push;
 
@@ -53,9 +63,22 @@ vec3 sampleBiomeProxyAlbedo(vec3 worldPos, bool isDecor) {
 	return clamp(baseAlbedo, vec3(0.03), vec3(0.85));
 }
 
-float evalSunShadow(vec3 origin, vec3 sunDir) {
-	float vis = 1.0;
+float evalCloudSunTransmittance(vec3 worldPos, vec3 sunDir) {
+	vec4 analytic = evalAnalyticCloudShell(
+		worldPos,
+		sunDir,
+		sunDir,
+		push.weatherStorageIndex,
+		push.cloudBaseAlt,
+		push.cloudTopAlt,
+		push.cloudExtinction,
+		push.cloudMaxDist,
+		push.cloudAlbedoScale
+	);
+	return analytic.a;
+}
 
+float evalSunShadow(vec3 origin, vec3 sunDir) {
 	if (push.decorTlasIndex != 0u && push.decorTlasIndex != 0xFFFFFFFFu) {
 		rayQueryEXT rq;
 		rayQueryInitializeEXT(
@@ -88,11 +111,10 @@ float evalSunShadow(vec3 origin, vec3 sunDir) {
 		}
 	}
 
-	// Hook: multiply vis by your cloud-shadow transmittance factor here.
-	return vis;
+	return evalCloudSunTransmittance(origin, sunDir);
 }
 
-vec3 evalSkyRadiance(vec3 dir, vec3 sunDir) {
+vec3 evalSkyRadiance(vec3 rayOrigin, vec3 dir, vec3 sunDir) {
 	vec3 sky = uAmbientLight.rgb;
 	if (push.skyViewIndex > 0u) {
 		vec3 sampleDir = normalize(vec3(dir.x, max(dir.y, -0.05), dir.z));
@@ -101,8 +123,38 @@ vec3 evalSkyRadiance(vec3 dir, vec3 sunDir) {
 	if (any(isnan(sky)) || any(isinf(sky))) {
 		sky = uAmbientLight.rgb;
 	}
-	// Hook: attenuate sky by cloud transmittance / overcast factor here.
-	return max(sky, vec3(0.0008, 0.0015, 0.0022));
+
+	vec4 cloudAnalytic = evalAnalyticCloudShell(
+		rayOrigin,
+		dir,
+		sunDir,
+		push.weatherStorageIndex,
+		push.cloudBaseAlt,
+		push.cloudTopAlt,
+		push.cloudExtinction,
+		push.cloudMaxDist,
+		push.cloudAlbedoScale
+	);
+
+	vec4 cloud = cloudAnalytic;
+	if (push.cloudProbeIndex > 0u) {
+		float wProbe = computeCloudProbeWeight(
+			rayOrigin,
+			getCameraPos(),
+			push.cloudBaseAlt,
+			push.cloudTopAlt,
+			push.cloudProbeFadeStart,
+			push.cloudProbeFadeEnd
+		);
+		if (wProbe > 0.001) {
+			vec2 octUV = directionToOctahedralUV(dir);
+			vec4 cloudProbe = SAMPLE_LINEAR(push.cloudProbeIndex, octUV);
+			cloud = mix(cloudAnalytic, cloudProbe, wProbe);
+		}
+	}
+
+	vec3 rad = sky * cloud.a + cloud.rgb;
+	return max(rad, vec3(0.0008, 0.0015, 0.0022));
 }
 
 RayHit traceSceneRay(vec3 origin, vec3 dir, float maxDist) {
@@ -189,12 +241,11 @@ RayHit traceSceneRay(vec3 origin, vec3 dir, float maxDist) {
 
 // Query existing surfels at hit point for infinite multi-bounce GI
 vec3 sampleSurfelBounce(vec3 pos, vec3 normal) {
-	ivec3 cell = surfelWorldToCell(pos, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w);
-	if (!surfelIsValidCell(cell)) {
+	uint cellIdx = surfelRelPosToCell(pos - getCameraPos());
+	if (!surfelIsValidCell(cellIdx)) {
 		return vec3(0.0);
 	}
 
-	uint cellIdx = surfelFlattenCell(cell);
 	uint start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx];
 	uint count = min(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], push.maxBounceGather);
 
@@ -205,7 +256,10 @@ vec3 sampleSurfelBounce(vec3 pos, vec3 normal) {
 		if (listIdx >= push.maxGridListEntries) {
 			break;
 		}
-		uint   sIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
+		uint sIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
+		if (sIdx >= push.maxSurfels) {
+			continue;
+		}
 		Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
 		if (s.normalAge.w <= 0.0) {
 			continue;
@@ -232,7 +286,7 @@ vec3 sampleCosineHemisphere(vec2 u, vec3 n) {
 shared vec3  sRayRadiance[SURFEL_RAYS_PER_SURFEL];
 shared uint  sMomentCell[SURFEL_RAYS_PER_SURFEL];
 shared float sRayDepth[SURFEL_RAYS_PER_SURFEL];
-shared bool  sActive;
+shared uint  sActiveRays;
 
 void main() {
 	uint stride = max(push.integrateStride, 1u);
@@ -241,21 +295,35 @@ void main() {
 
 	Surfel s;
 	if (rIdx == 0u) {
+		sActiveRays = 0u;
 		if (sIdx < push.maxSurfels) {
 			s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
-			sActive = (s.normalAge.w > 0.0);
-		} else {
-			sActive = false;
+			if (s.normalAge.w > 0.0) {
+				float ls = s.irradianceShort.w;
+				uint  lastSeen = (isnan(ls) || ls < 0.0) ? 0u : uint(ls);
+				uint  framesUnused = (push.frameIndex >= lastSeen) ? (push.frameIndex - lastSeen) : 0u;
+				uint  baseRays = clamp(push.raysPerSurfel, 1u, SURFEL_RAYS_PER_SURFEL);
+
+				if (s.normalAge.w <= 4.0) {
+					sActiveRays = min(baseRays * 2u, SURFEL_RAYS_PER_SURFEL);
+				} else if (framesUnused > 4u) {
+					sActiveRays = 0u; // Retain cached irradiance while off-screen
+				} else {
+					float lumLong = dot(s.irradianceLong.rgb, vec3(0.2126, 0.7152, 0.0722));
+					float relStd = sqrt(max(s.irradianceLong.w, 0.0)) / max(lumLong, 0.05);
+					sActiveRays = (relStd > 0.25) ? baseRays : max(baseRays / 2u, 2u);
+				}
+			}
 		}
 	}
 	barrier();
 
-	if (!sActive) {
+	uint activeRays = sActiveRays;
+	if (activeRays == 0u) {
 		return;
 	}
 
 	s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
-	uint activeRays = clamp(push.raysPerSurfel, 1u, SURFEL_RAYS_PER_SURFEL);
 
 	if (rIdx < activeRays) {
 		vec3  sunDir = normalize(uSunDirAndIntensity.xyz);
@@ -279,25 +347,26 @@ void main() {
 		);
 
 		vec3  rayDir = sampleCosineHemisphere(jitter, s.normalAge.xyz);
-		vec3  rayOrigin = s.posRadius.xyz + s.normalAge.xyz * (s.posRadius.w * 0.15);
-		float maxTraceDist = max(s.posRadius.w * push.maxTraceDistScale, 12.0);
+		float rayBias = clamp(s.posRadius.w * 0.08, 0.05, 8.0);
+		vec3  rayOrigin = s.posRadius.xyz + s.normalAge.xyz * rayBias;
+		float maxTraceDist = clamp(s.posRadius.w * push.maxTraceDistScale, 12.0, 2000.0);
 
 		RayHit hit = traceSceneRay(rayOrigin, rayDir, maxTraceDist);
 
 		vec3 rad = vec3(0.0);
 		if (hit.hit) {
 			float ndotl = max(dot(hit.normal, sunDir), 0.0);
+			float shadowBias = clamp(hit.t * 0.002, 0.08, 4.0);
 			float vis = (ndotl > 0.001 && sunIntensity > 0.001)
-				? evalSunShadow(hit.pos + hit.normal * 0.08, sunDir)
+				? evalSunShadow(hit.pos + hit.normal * shadowBias, sunDir)
 				: 0.0;
 			// irradianceLong averages cosine-weighted radiance (= E / PI), matching miss rays (L_sky).
 			// Divide direct by PI here; do not divide bounce by PI again.
-			// (If your deferred pass divides SurfelIndirectTexture by PI instead, multiply L_sky by PI.)
 			vec3 direct = hit.albedo * (sunRadiance * ndotl * vis) / SURFEL_PI;
 			vec3 bounce = hit.albedo * sampleSurfelBounce(hit.pos, hit.normal);
 			rad = hit.emissive + direct + bounce;
 		} else {
-			rad = evalSkyRadiance(rayDir, sunDir);
+			rad = evalSkyRadiance(rayOrigin, rayDir, sunDir);
 		}
 
 		if (any(isnan(rad)) || any(isinf(rad))) {

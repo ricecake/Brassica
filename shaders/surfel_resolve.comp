@@ -4,7 +4,6 @@
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(push_constant) uniform SurfelResolvePushConstants {
-	vec4  gridOriginCellSize; // xyz: min world corner, w: gridCellSize
 	uvec2 screenSize;
 	uint  surfelPoolIndex;
 	uint  momentsIndex;
@@ -21,7 +20,7 @@ layout(push_constant) uniform SurfelResolvePushConstants {
 }
 push;
 
-// 0 = normal, 1 = cellCount (magenta = truncated/overflow), 2 = surfel ID hash, 3 = age, 4 = totalWeight
+// 0 = normal, 1 = cellCount (red = overflow/scan, cyan = bad entry, green = truncated), 2 = surfel ID hash, 3 = age, 4 = totalWeight, 5 = GIBS faces & depth slices
 #define SURFEL_DEBUG_VIEW 0
 
 float evalChebyshevVisibility(uint surfelIdx, vec3 surfelPos, vec3 surfelNorm, vec3 pixelPos) {
@@ -72,10 +71,11 @@ void main() {
 		return;
 	}
 
-	vec3 worldPos = posSample.rgb + getCameraPos();
+	vec3 relPos = posSample.rgb;
+	vec3 worldPos = relPos + getCameraPos();
 	vec3 normal = normalize(normalSample.rgb);
 
-	ivec3 cell = surfelWorldToCell(worldPos, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w);
+	uint  cellIdx = surfelRelPosToCell(relPos);
 	vec3  accumIrradiance = vec3(0.0);
 	float totalWeight = 0.0;
 	uint  rawCount = 0u;
@@ -85,15 +85,14 @@ void main() {
 	float avgAge = 0.0;
 	float curFrameF = float(push.frameIndex);
 
-	if (surfelIsValidCell(cell)) {
-		uint cellIdx = surfelFlattenCell(cell);
+	if (surfelIsValidCell(cellIdx)) {
 		uint start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx];
 		rawCount = uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx];
+		listOverflow = (start >= push.maxGridListEntries) || (rawCount > (push.maxGridListEntries - start));
 		if (cellIdx + 1u < SURFEL_TOTAL_CELLS) {
 			nextStart = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx + 1u];
 			scanMismatch = (nextStart != (start + rawCount));
 		}
-		listOverflow = (start >= push.maxGridListEntries) || (rawCount > (push.maxGridListEntries - start));
 		uint count = min(rawCount, push.maxResolveGather);
 
 		for (uint i = 0u; i < count; ++i) {
@@ -107,16 +106,16 @@ void main() {
 				continue;
 			}
 			Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
-			if (s.normalAge.w <= 0.0 ||
-				!surfelSphereOverlapsCell(s.posRadius.xyz, s.posRadius.w, cell, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w)) {
-				badEntry = true;
-			}
 			if (s.normalAge.w <= 0.0) {
+				badEntry = true;
 				continue;
 			}
+			vec3 sRelPos = s.posRadius.xyz - getCameraPos();
+			if (!surfelCellContainsSphere(sRelPos, s.posRadius.w, cellIdx)) {
+				badEntry = true;
+			}
 
-
-			vec3  offset = worldPos - s.posRadius.xyz;
+			vec3  offset = relPos - sRelPos;
 			float dist = length(offset);
 			if (dist >= s.posRadius.w) {
 				continue;
@@ -186,6 +185,27 @@ void main() {
 	return;
 #elif SURFEL_DEBUG_VIEW == 4
 	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(vec3(clamp(totalWeight, 0.0, 1.0)), 1.0));
+	return;
+#elif SURFEL_DEBUG_VIEW == 5
+	vec3 dbg = vec3(0.0);
+	if (!surfelIsValidCell(cellIdx)) {
+		dbg = vec3(1.0, 0.0, 1.0); // Out of 99km range
+	} else if (cellIdx < SURFEL_INNER_CELLS) {
+		dbg = vec3(0.95); // Inner uniform cube
+	} else {
+		uint o = cellIdx - SURFEL_INNER_CELLS;
+		o /= uint(SURFEL_OUTER_UV * SURFEL_OUTER_UV);
+		int k = int(o % uint(SURFEL_OUTER_DEPTH));
+		int f = int(o / uint(SURFEL_OUTER_DEPTH));
+		const vec3 faceColors[6] = vec3[6](
+			vec3(1.0, 0.25, 0.25), vec3(0.45, 0.1, 0.1), // +X / -X
+			vec3(0.25, 1.0, 0.25), vec3(0.1, 0.45, 0.1), // +Y / -Y
+			vec3(0.25, 0.45, 1.0), vec3(0.1, 0.18, 0.55) // +Z / -Z
+		);
+		float stripe = ((k & 1) == 0) ? 1.0 : 0.65;
+		dbg = faceColors[f] * stripe;
+	}
+	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(dbg, 1.0));
 	return;
 #endif
 

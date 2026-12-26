@@ -9,6 +9,7 @@
 #include "helpers/cloud_shadow.glsl"
 #include "atmosphere/common.glsl"
 #include "helpers/whittaker.glsl"
+#include "ambient_probe.glsl"
 #include "external/lygia/lighting/common/gtaoMultiBounce.glsl"
 
 // Decor (trees/bushes/rocks) shadow occlusion test against DecorTLAS.
@@ -123,7 +124,8 @@ LightingResult evaluateClusteredLightContributionPBR(
 	uint  cloudShadowIndex,
 	uint  decorTlasIndex,
 	uint  surfelGIIndex,
-	float surfelGIIntensity
+	float surfelGIIntensity,
+	uint  ambientProbeIndex
 ) {
 	vec3 N = normalize(normal);
 	vec3 V = normalize(getCameraPos() - frag_pos);
@@ -310,7 +312,9 @@ LightingResult evaluateClusteredLightContributionPBR(
 	result.color *= mix(vec3(1.0), multiBounceAO, clamp(aoDirectInfluence, 0.0, 1.0));
 
 	vec3 spatialSHAmbient = getSpatialAmbientSH(frag_pos, N);
-	vec3 fallbackAmbient = (spatialSHAmbient + ambientLight) * uAmbientLight.rgb * terrainOcc;
+	vec3 fallbackAmbient = (ambientProbeIndex > 0u)
+		? evalAmbientSH(ambientProbeIndex, N) * terrainOcc
+		: (spatialSHAmbient + ambientLight) * uAmbientLight.rgb * terrainOcc;
 	vec3 finalAmbient = fallbackAmbient;
 	if (surfelGIIndex > 0u) {
 		// Lightweight 5-tap edge-aware filter over resolved surfel GI to soften residual disk seams
@@ -343,6 +347,32 @@ LightingResult evaluateClusteredLightContributionPBR(
 }
 
 // Backwards-compatible overloads for unshadowed callers (e.g. forward/translucency passes).
+LightingResult evaluateClusteredLightContributionPBR(
+	vec3  frag_pos,
+	vec3  normal,
+	Material material,
+	uint  skyViewIndex,
+	uint  weatherStorageIdx,
+	uint  gtaoIndex,
+	vec2  uv,
+	float aoDirectInfluence,
+	uint  minMaxIndex,
+	uvec4 gridParams,
+	uint  cpuLightsIndex,
+	uint  gpuLightsIndex,
+	uint  shadowMapIndex,
+	uint  cloudShadowIndex,
+	uint  decorTlasIndex,
+	uint  surfelGIIndex,
+	float surfelGIIntensity
+) {
+	return evaluateClusteredLightContributionPBR(
+		frag_pos, normal, material, skyViewIndex, weatherStorageIdx, gtaoIndex, uv,
+		aoDirectInfluence, minMaxIndex, gridParams, cpuLightsIndex, gpuLightsIndex,
+		shadowMapIndex, cloudShadowIndex, decorTlasIndex, surfelGIIndex, surfelGIIntensity, 0u
+	);
+}
+
 LightingResult evaluateClusteredLightContributionPBR(
 	vec3  frag_pos,
 	vec3  normal,

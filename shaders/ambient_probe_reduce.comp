@@ -1,0 +1,210 @@
+#version 460
+#include "ambient_probe.glsl"
+#include "surfel_cloud.glsl"
+#include "lighting.glsl"
+
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(push_constant) uniform AmbientProbeReducePushConstants {
+	uint  cloudProbeIndex;      // sampled CloudOverheadProbe (RGBA16F: rgb = L_cloud, a = T_cloud)
+	uint  skyViewIndex;         // SkyViewLUT
+	uint  weatherIndex;         // WeatherTexture
+	uint  cpuLightsIndex;       // CpuLightsBuffer (for sun radiance)
+	uint  ambientProbeIndex;    // output AmbientProbeBuffer SSBO index
+	uint  probeDim;             // e.g. 64
+	uint  frameIndex;
+	float cloudBaseAlt;
+	float cloudTopAlt;
+	float cloudExtinction;
+	float cloudMaxDist;
+	float cloudAlbedoScale;
+	float cloudBaseReflectance; // e.g. 0.58
+	float groundBounceScale;    // e.g. 1.0
+	uint  pad0;
+	uint  pad1;
+}
+push;
+
+// 7 * vec4 * 128 threads = 14,336 bytes (< 16 KB Vulkan minimum).
+shared vec4 sAcc0[128]; // xyz: sumL0,             w: gOmega
+shared vec4 sAcc1[128]; // xyz: sumLx,             w: sumUpperCloudT
+shared vec4 sAcc2[128]; // xyz: sumLy,             w: sumUpperCosOmega
+shared vec4 sAcc3[128]; // xyz: sumLz,             w: sumTotalOmega
+shared vec4 sAcc4[128]; // xyz: gVec,              w: unused
+shared vec4 sAcc5[128]; // xyz: sumClearSkyDown,   w: unused
+shared vec4 sAcc6[128]; // xyz: sumUpperSkyCloud,  w: unused
+
+void main() {
+	uint tid = gl_LocalInvocationIndex;
+	uint dim = max(push.probeDim, 8u);
+	uint totalTexels = dim * dim;
+	float invDim = 1.0 / float(dim);
+	float halfStep = 0.25 * invDim; // strictly inside texel -> never crosses octahedral folds
+
+	vec3  camPos = getCameraPos();
+	vec3  planetCenter = vec3(0.0, -FAKE_PLANET_RADIUS, 0.0);
+	vec3  planetUp = normalize(camPos - planetCenter);
+	float horizonSinY = ambientHorizonSinY(camPos);
+
+	vec3 sunDir = normalize(uSunDirAndIntensity.xyz);
+	vec3 sunRadiance = vec3(2.5, 2.3, 2.0) * max(uSunDirAndIntensity.w, 0.0);
+	if (push.cpuLightsIndex > 0u && uCpuLightsBuffers[nonuniformEXT(push.cpuLightsIndex)].count > 0u) {
+		Light sunLight = uCpuLightsBuffers[nonuniformEXT(push.cpuLightsIndex)].lights[0];
+		sunDir = normalize(-sunLight.direction);
+		sunRadiance = sunLight.color * max(sunLight.intensity, 0.0);
+	}
+
+	vec3  sumL0 = vec3(0.0);
+	vec3  sumLx = vec3(0.0);
+	vec3  sumLy = vec3(0.0);
+	vec3  sumLz = vec3(0.0);
+	vec3  sumClearSkyDown = vec3(0.0);
+	vec3  sumUpperSkyCloud = vec3(0.0);
+	vec3  gVec = vec3(0.0);
+	float gOmega = 0.0;
+	float sumUpperCloudT = 0.0;
+	float sumUpperCosOmega = 0.0;
+	float sumTotalOmega = 0.0;
+
+	for (uint idx = tid; idx < totalTexels; idx += 128u) {
+		uint x = idx % dim;
+		uint y = idx / dim;
+		vec2 uv = (vec2(float(x), float(y)) + 0.5) * invDim;
+
+		vec3 dir = normalize(octahedralUVToDirection(uv));
+		vec3 dPdu = 2.0 * (
+			normalize(octahedralUVToDirection(uv + vec2(halfStep, 0.0))) -
+			normalize(octahedralUVToDirection(uv - vec2(halfStep, 0.0)))
+		);
+		vec3 dPdv = 2.0 * (
+			normalize(octahedralUVToDirection(uv + vec2(0.0, halfStep))) -
+			normalize(octahedralUVToDirection(uv - vec2(0.0, halfStep)))
+		);
+		float dOmega = length(cross(dPdu, dPdv));
+		if (isnan(dOmega) || isinf(dOmega) || dOmega <= 0.0) {
+			continue;
+		}
+
+		vec4 cloud = vec4(0.0, 0.0, 0.0, 1.0);
+		if (push.cloudProbeIndex > 0u) {
+			cloud = SAMPLE_NEAREST(push.cloudProbeIndex, uv);
+			if (any(isnan(cloud)) || any(isinf(cloud))) {
+				cloud = vec4(0.0, 0.0, 0.0, 1.0);
+			}
+			cloud.rgb = clamp(cloud.rgb, vec3(0.0), vec3(4.0));
+			cloud.a = clamp(cloud.a, 0.0, 1.0);
+		}
+
+		float cosUp = dot(dir, planetUp);
+		// Smooth narrow band across the geometric horizon to prevent twinkling at grazing angles.
+		float wSky = smoothstep(horizonSinY - 0.03, horizonSinY + 0.03, cosUp);
+		float wGround = 1.0 - wSky;
+
+		vec3 clearSky = vec3(0.0);
+		if (wSky > 0.001 && push.skyViewIndex > 0u) {
+			vec3 sampleDir = normalize(vec3(dir.x, max(dir.y, -0.05), dir.z));
+			clearSky = sampleSkyView(push.skyViewIndex, sampleDir, sunDir);
+			if (any(isnan(clearSky)) || any(isinf(clearSky))) {
+				clearSky = vec3(0.0);
+			}
+		}
+
+		// Above horizon: sky * T_c + L_c.
+		// Below horizon: L_c (sunlit cloud tops when above deck; 0 below deck) + T_c * L_upwelling.
+		vec3 visibleRad = wSky * (clearSky * cloud.a + cloud.rgb) + wGround * cloud.rgb;
+		float wUpwelling = wGround * cloud.a;
+
+		sumL0 += visibleRad * dOmega;
+		sumLx += visibleRad * (dir.x * dOmega);
+		sumLy += visibleRad * (dir.y * dOmega);
+		sumLz += visibleRad * (dir.z * dOmega);
+		gOmega += wUpwelling * dOmega;
+		gVec += dir * (wUpwelling * dOmega);
+		sumTotalOmega += dOmega;
+
+		if (cosUp > 0.0) {
+			float cosW = cosUp * dOmega;
+			sumUpperCloudT += cloud.a * cosW;
+			sumClearSkyDown += clearSky * cosW;
+			sumUpperSkyCloud += (clearSky * cloud.a + cloud.rgb) * cosW;
+			sumUpperCosOmega += cosW;
+		}
+	}
+
+	sAcc0[tid] = vec4(sumL0, gOmega);
+	sAcc1[tid] = vec4(sumLx, sumUpperCloudT);
+	sAcc2[tid] = vec4(sumLy, sumUpperCosOmega);
+	sAcc3[tid] = vec4(sumLz, sumTotalOmega);
+	sAcc4[tid] = vec4(gVec, 0.0);
+	sAcc5[tid] = vec4(sumClearSkyDown, 0.0);
+	sAcc6[tid] = vec4(sumUpperSkyCloud, 0.0);
+	memoryBarrierShared();
+	barrier();
+
+	for (uint stride = 64u; stride > 0u; stride >>= 1u) {
+		if (tid < stride) {
+			sAcc0[tid] += sAcc0[tid + stride];
+			sAcc1[tid] += sAcc1[tid + stride];
+			sAcc2[tid] += sAcc2[tid + stride];
+			sAcc3[tid] += sAcc3[tid + stride];
+			sAcc4[tid] += sAcc4[tid + stride];
+			sAcc5[tid] += sAcc5[tid + stride];
+			sAcc6[tid] += sAcc6[tid + stride];
+		}
+		memoryBarrierShared();
+		barrier();
+	}
+
+	if (tid == 0u) {
+		float totalOmega = max(sAcc3[0].w, 1e-4);
+		float upperCosOmega = max(sAcc2[0].w, 1e-4);
+		float meanCloudT = clamp(sAcc1[0].w / upperCosOmega, 0.0, 1.0);
+		vec3  clearSkyDown = sAcc5[0].xyz / upperCosOmega;
+		vec3  upperSkyCloud = sAcc6[0].xyz / upperCosOmega;
+
+		// Analytical sun transmittance through the cloud shell overhead for ground upwelling.
+		vec4 sunCloud = evalAnalyticCloudShell(
+			camPos,
+			sunDir,
+			sunDir,
+			push.weatherIndex,
+			push.cloudBaseAlt,
+			push.cloudTopAlt,
+			push.cloudExtinction,
+			push.cloudMaxDist,
+			push.cloudAlbedoScale
+		);
+		float sunUp = dot(planetUp, sunDir);
+		vec3  groundAlbedo = ambientEstimateGroundAlbedo(camPos, push.weatherIndex);
+		vec3  upwelling = evalAmbientGroundUpwelling(
+			groundAlbedo,
+			sunRadiance,
+			sunUp,
+			sunCloud.a,
+			clearSkyDown,
+			meanCloudT,
+			push.cloudBaseReflectance,
+			push.groundBounceScale
+		);
+
+		// Add closed-form upwelling into the planet-visible mask (below-horizon gaps / terrain).
+		vec3  L0 = (sAcc0[0].xyz + upwelling * sAcc0[0].w) / totalOmega;
+		vec3  Lx = 2.0 * (sAcc1[0].xyz + upwelling * sAcc4[0].x) / totalOmega;
+		vec3  Ly = 2.0 * (sAcc2[0].xyz + upwelling * sAcc4[0].y) / totalOmega;
+		vec3  Lz = 2.0 * (sAcc3[0].xyz + upwelling * sAcc4[0].z) / totalOmega;
+
+		float rCam = length(camPos - planetCenter);
+		float camAlt = (dot(camPos, camPos) + 2.0 * FAKE_PLANET_RADIUS * camPos.y) / (rCam + FAKE_PLANET_RADIUS);
+		float camDeckFrac = clamp((camAlt - push.cloudBaseAlt) / max(push.cloudTopAlt - push.cloudBaseAlt, 100.0), 0.0, 1.0);
+
+		AmbientProbeData outData;
+		outData.shR = vec4(Lx.r, Ly.r, Lz.r, L0.r);
+		outData.shG = vec4(Lx.g, Ly.g, Lz.g, L0.g);
+		outData.shB = vec4(Lx.b, Ly.b, Lz.b, L0.b);
+		outData.skySummary = vec4(upperSkyCloud, meanCloudT);
+		outData.groundUpwelling = vec4(upwelling, dot(groundAlbedo, vec3(0.2126, 0.7152, 0.0722)));
+		outData.cloudMeta = vec4(sunCloud.a, horizonSinY, camDeckFrac, float(push.frameIndex));
+
+		uAmbientProbes[nonuniformEXT(push.ambientProbeIndex)].data = outData;
+	}
+}

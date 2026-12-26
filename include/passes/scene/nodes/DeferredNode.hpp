@@ -61,6 +61,7 @@ namespace brassica {
 		std::uint32_t surfelGIIndex{0};
 		float         surfelGIIntensity{1.0f};
 		std::uint32_t debugVisualizeSurfelGI{0};
+		std::uint32_t ambientProbeIndex{0};
 	};
 
 	struct DeferredNode: render::NodeRegistrar<DeferredNode> {
@@ -148,6 +149,7 @@ namespace brassica {
 			r.Read<SkyViewLUT>();
 			r.Read<GTAOTexture>();
 			r.Read<SurfelIndirectTexture>();
+			r.Read<AmbientProbeBuffer>();
 			r.Read<CloudShadowMap>();
 			r.Read<AtmosphereRadiance>();
 			r.Read<TerrainShadowMap>();
@@ -181,6 +183,7 @@ namespace brassica {
 			push.gpuLightsIndex = ctx.BufferIndex<GpuLightsBuffer>();
 			push.decorTlasIndex = ctx.Index<DecorTLAS>();
 			push.surfelGIIndex = enableSurfelGI ? ctx.Index<SurfelIndirectTexture>() : 0u;
+			push.ambientProbeIndex = ctx.BufferIndex<AmbientProbeBuffer>();
 
 			std::array<GraphicsShader*, 2> stages{&vertShader, &fragShader};
 			std::array<vk::Format, 1>      colorFormats{vk::Format::eR16G16B16A16Sfloat};

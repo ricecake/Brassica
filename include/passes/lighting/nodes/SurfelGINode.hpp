@@ -15,6 +15,7 @@
 #include "graph/SetupBuilder.hpp"
 #include "passes/atmosphere/resources.hpp"
 #include "passes/biome/resources.hpp"
+#include "passes/clouds/resources.hpp"
 #include "passes/lighting/ILightManager.hpp"
 #include "passes/lighting/resources.hpp"
 #include "passes/lighting/SurfelConfig.hpp"
@@ -38,7 +39,7 @@ namespace brassica {
 	};
 
 	struct SurfelMaintainPushConstants {
-		glm::vec4     gridOriginCellSize{0.0f}; // xyz: min world corner, w: cell size
+		glm::vec4     spawnParams{0.0f}; // x: targetScreenRadiusPx, y: fovScale, z: screenHeight, w: 0
 		std::uint32_t surfelPoolIndex{0};
 		std::uint32_t poolStateIndex{0};
 		std::uint32_t gridCountsIndex{0};
@@ -58,7 +59,6 @@ namespace brassica {
 	};
 
 	struct SurfelGridScatterPushConstants {
-		glm::vec4     gridOriginCellSize{0.0f};
 		std::uint32_t surfelPoolIndex{0};
 		std::uint32_t gridOffsetsIndex{0};
 		std::uint32_t gridCursorsIndex{0};
@@ -70,8 +70,7 @@ namespace brassica {
 	};
 
 	struct SurfelSpawnPushConstants {
-		glm::vec4     gridOriginCellSize{0.0f};
-		glm::vec4     spawnParams{0.0f}; // x: targetScreenRadiusPx, y: maxSurfelRadius, z: fovScale, w: coverageThreshold
+		glm::vec4     spawnParams{0.0f}; // x: targetScreenRadiusPx, y: fovScale, z: coverageThreshold, w: 0
 		glm::uvec2    screenSize{0, 0};
 		std::uint32_t surfelPoolIndex{0};
 		std::uint32_t momentsIndex{0};
@@ -89,7 +88,6 @@ namespace brassica {
 	};
 
 	struct SurfelIntegratePushConstants {
-		glm::vec4     gridOriginCellSize{0.0f};
 		glm::uvec4    terrainGridParams{0};
 		float         maxTraceDistScale{12.0f};
 		std::uint32_t surfelPoolIndex{0};
@@ -110,10 +108,19 @@ namespace brassica {
 		std::uint32_t integrateOffset{0u};
 		std::uint32_t maxBounceGather{16u};
 		std::uint32_t maxGridListEntries{constants::Class::Lighting::SurfelMaxGridListEntries};
+		// Cloud integration (36 bytes -> total = 128 bytes exact)
+		std::uint32_t cloudProbeIndex{0};
+		std::uint32_t cloudShadowIndex{0};
+		float         cloudBaseAlt{5000.0f};
+		float         cloudTopAlt{20000.0f};
+		float         cloudExtinction{1.8f};
+		float         cloudMaxDist{40000.0f};
+		float         cloudProbeFadeStart{1500.0f};
+		float         cloudProbeFadeEnd{4500.0f};
+		float         cloudAlbedoScale{0.6f};
 	};
 
 	struct SurfelResolvePushConstants {
-		glm::vec4     gridOriginCellSize{0.0f};
 		glm::uvec2    screenSize{0, 0};
 		std::uint32_t surfelPoolIndex{0};
 		std::uint32_t momentsIndex{0};
@@ -213,6 +220,8 @@ namespace brassica {
 			r.Read<TerrainClipmapTexture>();
 			r.Read<WeatherTexture>();
 			r.Read<SkyViewLUT>();
+			r.Read<CloudOverheadProbe>();
+			r.Read<CloudShadowMap>();
 
 			r.Create<SurfelIndirectTexture>();
 
@@ -253,8 +262,6 @@ namespace brassica {
 			constexpr std::uint32_t kScanBlockSize = constants::Class::Lighting::SurfelScanBlockSize;
 			constexpr std::uint32_t kNumScanBlocks = constants::Class::Lighting::SurfelNumScanBlocks;
 			constexpr std::uint32_t kMaxGridListEntries = constants::Class::Lighting::SurfelMaxGridListEntries;
-			constexpr float         kCellSize = constants::Class::Lighting::SurfelGridCellSize;
-			constexpr float         kMaxRadius = constants::Class::Lighting::SurfelMaxRadius;
 
 			const SurfelEffortParams ep = ComputeSurfelEffortParams(effort);
 
@@ -276,19 +283,13 @@ namespace brassica {
 			const std::uint32_t clipmapIdx = ctx.Index<TerrainClipmapTexture>();
 			const std::uint32_t weatherIdx = ctx.Index<WeatherTexture>();
 			const std::uint32_t skyViewIdx = ctx.Index<SkyViewLUT>();
+			const std::uint32_t cloudProbeIdx = ctx.Index<CloudOverheadProbe>();
+			const std::uint32_t cloudShadowIdx = ctx.Index<CloudShadowMap>();
 			const std::uint32_t outIndirectIdx = ctx.StorageIndex<SurfelIndirectTexture>();
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
 
-			// Snap the 3D spatial grid origin to cell boundaries centered on the camera
-			const glm::vec3 gridDims(
-				static_cast<float>(constants::Class::Lighting::SurfelGridDimX),
-				static_cast<float>(constants::Class::Lighting::SurfelGridDimY),
-				static_cast<float>(constants::Class::Lighting::SurfelGridDimZ)
-			);
-			const glm::vec3 snappedCenter = glm::floor(cameraPos / kCellSize) * kCellSize;
-			const glm::vec3 gridOrigin = snappedCenter - gridDims * 0.5f * kCellSize;
-			const glm::vec4 gridOriginCellSize(gridOrigin, kCellSize);
+			const float fovScale = 2.0f * std::tan(std::max(fov, 0.1f) * 0.5f);
 
 			// Pass 0: One-time GPU pool initialization (freeList = [0..MAX_SURFELS-1], freeCount = MAX_SURFELS)
 			if (!initialized) {
@@ -329,7 +330,7 @@ namespace brassica {
 			// Pass 1: Aging, recycling & grid cell counting
 			{
 				SurfelMaintainPushConstants maintainPush{
-					.gridOriginCellSize = gridOriginCellSize,
+					.spawnParams = glm::vec4(ep.targetScreenRadiusPx, fovScale, static_cast<float>(height), 0.0f),
 					.surfelPoolIndex = surfelPoolIdx,
 					.poolStateIndex = poolStateIdx,
 					.gridCountsIndex = gridCountsIdx,
@@ -372,10 +373,9 @@ namespace brassica {
 				ComputeBarrier(vkCmd);
 			}
 
-			// Pass 3: Scatter active surfels into overlapping 3D grid cells
+			// Pass 3: Scatter active surfels into overlapping GIBS grid cells
 			{
 				SurfelGridScatterPushConstants scatterPush{
-					.gridOriginCellSize = gridOriginCellSize,
 					.surfelPoolIndex = surfelPoolIdx,
 					.gridOffsetsIndex = gridOffsetsIdx,
 					.gridCursorsIndex = gridCursorsIdx,
@@ -393,10 +393,8 @@ namespace brassica {
 
 			// Pass 4: Screen-space coverage evaluation & surfel spawning
 			{
-				const float fovScale = 2.0f * std::tan(std::max(fov, 0.1f) * 0.5f);
 				SurfelSpawnPushConstants spawnPush{
-					.gridOriginCellSize = gridOriginCellSize,
-					.spawnParams = glm::vec4(ep.targetScreenRadiusPx, kMaxRadius, fovScale, ep.coverageThreshold),
+					.spawnParams = glm::vec4(ep.targetScreenRadiusPx, fovScale, ep.coverageThreshold, 0.0f),
 					.screenSize = glm::uvec2(width, height),
 					.surfelPoolIndex = surfelPoolIdx,
 					.momentsIndex = momentsIdx,
@@ -424,7 +422,6 @@ namespace brassica {
 			{
 				const std::uint32_t integrateGroups = (kMaxSurfels + ep.integrateStride - 1u) / ep.integrateStride;
 				SurfelIntegratePushConstants integratePush{
-					.gridOriginCellSize = gridOriginCellSize,
 					.terrainGridParams = terrainGridParams,
 					.maxTraceDistScale = ep.maxTraceDistScale,
 					.surfelPoolIndex = surfelPoolIdx,
@@ -445,6 +442,15 @@ namespace brassica {
 					.integrateOffset = curFrame % ep.integrateStride,
 					.maxBounceGather = ep.maxBounceGather,
 					.maxGridListEntries = kMaxGridListEntries,
+					.cloudProbeIndex = cloudProbeIdx,
+					.cloudShadowIndex = cloudShadowIdx,
+					.cloudBaseAlt = 5000.0f,
+					.cloudTopAlt = 20000.0f,
+					.cloudExtinction = 1.8f,
+					.cloudMaxDist = 40000.0f,
+					.cloudProbeFadeStart = 1500.0f,
+					.cloudProbeFadeEnd = 4500.0f,
+					.cloudAlbedoScale = 0.6f,
 				};
 				render::ResolvedPipeline res =
 					render::BindCompute(ctx, *pipelineLibrary, integrateShader, integratePush);
@@ -458,7 +464,6 @@ namespace brassica {
 			// Pass 6: Screen-space resolve with Chebyshev leak filtering
 			{
 				SurfelResolvePushConstants resolvePush{
-					.gridOriginCellSize = gridOriginCellSize,
 					.screenSize = glm::uvec2(width, height),
 					.surfelPoolIndex = surfelPoolIdx,
 					.momentsIndex = momentsIdx,

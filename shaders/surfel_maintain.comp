@@ -4,7 +4,7 @@
 layout(local_size_x = 64) in;
 
 layout(push_constant) uniform SurfelMaintainPushConstants {
-	vec4 gridOriginCellSize; // xyz: min world corner of 3D grid, w: gridCellSize
+	vec4 spawnParams; // x: targetScreenRadiusPx, y: fovScale, z: screenHeight, w: 0
 	uint surfelPoolIndex;
 	uint poolStateIndex;
 	uint gridCountsIndex;
@@ -30,28 +30,33 @@ void main() {
 	float ls = s.irradianceShort.w;
 	uint  lastSeen = (isnan(ls) || ls < 0.0) ? 0u : uint(ls);
 	uint  framesUnused = (push.frameIndex >= lastSeen) ? (push.frameIndex - lastSeen) : 0u;
-	float distToCam = distance(s.posRadius.xyz, getCameraPos());
 
-	vec3  gridOrigin = push.gridOriginCellSize.xyz;
-	float cellSize = push.gridOriginCellSize.w;
+	vec3  relPos = s.posRadius.xyz - getCameraPos();
+	float distToCam = length(relPos);
 
-	// Recycle surfels that have been off-screen too long or drifted out of grid bounds
-	ivec3 centerCell = surfelWorldToCell(s.posRadius.xyz, gridOrigin, cellSize);
-	bool  outOfBounds = !surfelIsValidCell(centerCell);
-	bool  expired = framesUnused > 120u;
+	uint centerCell = surfelRelPosToCell(relPos);
+	bool outOfBounds = !surfelIsValidCell(centerCell);
+	bool expired = framesUnused > 120u;
+
+	// Radius-mismatch recycling: evict oversized surfels immediately (prevents grid bloat
+	// on rapid descent/teleport), and probabilistically shed mild mismatches.
+	float desiredR = surfelComputeDesiredRadius(distToCam, push.spawnParams.y, push.spawnParams.x, push.spawnParams.z);
+	float ratio = s.posRadius.w / max(desiredR, 1e-4);
+	bool  severeMismatch = (ratio < 0.25) || (ratio > 3.00);
+	bool  mildMismatch = ((ratio < 0.45) || (ratio > 2.20)) &&
+		(surfelHash13(vec3(float(idx) + 3.1, float(push.frameIndex), distToCam)) < 0.08);
 
 	int   currentFree = max(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 0);
 	uint  activeApprox = (push.maxSurfels > uint(currentFree)) ? (push.maxSurfels - uint(currentFree)) : 0u;
 	float poolFill = float(activeApprox) / float(max(push.maxSurfels, 1u));
 	float effortFill = float(activeApprox) / float(max(push.maxActiveSurfels, 1u));
 
-	// Gentle culling when pool runs low (> 90% full) or exceeds runtime effort slider budget
 	bool crowdedEvict = (poolFill > 0.90) && (framesUnused > 16u) &&
 		(surfelHash13(vec3(float(idx), float(push.frameIndex), distToCam)) < 0.03);
 	bool budgetEvict = (effortFill > 1.05) && (framesUnused > 8u) &&
 		(surfelHash13(vec3(float(idx) + 17.3, float(push.frameIndex), distToCam)) < 0.04);
 
-	if (outOfBounds || expired || crowdedEvict || budgetEvict) {
+	if (outOfBounds || expired || severeMismatch || mildMismatch || crowdedEvict || budgetEvict) {
 		s.normalAge.w = 0.0;
 		uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[idx] = s;
 		int slot = atomicAdd(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 1);
@@ -61,19 +66,7 @@ void main() {
 		return;
 	}
 
-	// Increment cell occupancy counts for every 3D cell overlapped by surfel radius
-	ivec3 minC, maxC;
-	surfelGetCellBounds(s.posRadius.xyz, s.posRadius.w, gridOrigin, cellSize, minC, maxC);
-	for (int z = minC.z; z <= maxC.z; ++z) {
-		for (int y = minC.y; y <= maxC.y; ++y) {
-			for (int x = minC.x; x <= maxC.x; ++x) {
-				ivec3 c = ivec3(x, y, z);
-				if (!surfelSphereOverlapsCell(s.posRadius.xyz, s.posRadius.w, c, gridOrigin, cellSize)) {
-					continue;
-				}
-				uint cellIdx = surfelFlattenCell(c);
-				atomicAdd(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 1u);
-			}
-		}
-	}
+	SURFEL_FOR_EACH_OVERLAPPING_CELL(relPos, s.posRadius.w, cellIdx, {
+		atomicAdd(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 1u);
+	});
 }

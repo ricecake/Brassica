@@ -4,8 +4,7 @@
 layout(local_size_x = 16, local_size_y = 16) in;
 
 layout(push_constant) uniform SurfelSpawnPushConstants {
-	vec4  gridOriginCellSize; // xyz: min world corner, w: gridCellSize
-	vec4  spawnParams;        // x: targetScreenRadiusPx, y: maxSurfelRadius, z: fovScale, w: coverageThreshold
+	vec4  spawnParams; // x: targetScreenRadiusPx, y: fovScale, z: coverageThreshold, w: 0
 	uvec2 screenSize;
 	uint  surfelPoolIndex;
 	uint  momentsIndex;
@@ -59,14 +58,14 @@ void main() {
 		// Match brassica G-buffer contract: GBufferPosition is camera-relative,
 		// GBufferNormal is un-packed world normal, albedo.a < 0.01 marks sky/background.
 		if (albedoSample.a >= 0.01 && length(normalSample.rgb) >= 0.1 && length(posSample.rgb) >= 0.001) {
-			validSurface = true;
-			worldPos = posSample.rgb + getCameraPos();
-			normal = normalize(normalSample.rgb);
-			linearDepth = length(posSample.rgb);
+			vec3 relPos = posSample.rgb;
+			uint cellIdx = surfelRelPosToCell(relPos);
+			if (surfelIsValidCell(cellIdx)) {
+				validSurface = true;
+				worldPos = relPos + getCameraPos();
+				normal = normalize(normalSample.rgb);
+				linearDepth = length(relPos);
 
-			ivec3 cell = surfelWorldToCell(worldPos, push.gridOriginCellSize.xyz, push.gridOriginCellSize.w);
-			if (surfelIsValidCell(cell)) {
-				uint cellIdx = surfelFlattenCell(cell);
 				uint start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx];
 				uint count = min(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 256u);
 				coverage = 0.0;
@@ -84,7 +83,7 @@ void main() {
 					if (s.normalAge.w <= 0.0) {
 						continue;
 					}
-					float d = distance(worldPos, s.posRadius.xyz);
+					float d = distance(relPos, s.posRadius.xyz - getCameraPos());
 					if (d < s.posRadius.w) {
 						float wNorm = max(dot(normal, s.normalAge.xyz), 0.0);
 						if (wNorm > 0.7 && d < s.posRadius.w * 0.80) {
@@ -111,7 +110,7 @@ void main() {
 	barrier();
 
 	uint winnerLid = sMinCoveragePacked & 0xFFFFu;
-	if (lid == winnerLid && validSurface && inBounds && !tooClose && coverage < push.spawnParams.w) {
+	if (lid == winnerLid && validSurface && inBounds && !tooClose && coverage < push.spawnParams.z) {
 		uint minFreeAllowed = (push.maxSurfels > push.maxActiveSurfels)
 			? (push.maxSurfels - push.maxActiveSurfels)
 			: 0u;
@@ -140,10 +139,9 @@ void main() {
 
 			float radius = surfelComputeDesiredRadius(
 				linearDepth,
-				push.spawnParams.z,
+				push.spawnParams.y,
 				push.spawnParams.x,
-				float(push.screenSize.y),
-				push.spawnParams.y
+				float(push.screenSize.y)
 			);
 
 			Surfel ns;

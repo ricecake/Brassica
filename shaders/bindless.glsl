@@ -54,6 +54,7 @@ layout(set = 1, binding = 3) writeonly uniform image2DArray uImageArraysGenericW
 layout(set = 1, binding = 3) writeonly uniform image3D uImages3DGenericWrite[];
 layout(set = 1, binding = 3, rgba16f) readonly uniform image3D uImages3DRGBA16FRead[];
 layout(set = 1, binding = 3, rgba16f) readonly uniform image2DArray uImagesArrayRGBA16FRead[];
+layout(set = 1, binding = 3, rgba16f) uniform image2D uImagesRGBA16F[];
 // A real, format-qualified, coherent, read-write alias of the same binding 3 catalog -- for the
 // one case the writeonly formatless aliases above can't cover: a shader that needs to imageLoad
 // its own earlier imageStore within the same dispatch. FidelityFX SPD's single-surviving-

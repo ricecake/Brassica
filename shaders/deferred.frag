@@ -33,6 +33,7 @@ layout(push_constant) uniform DeferredPushConstants {
 	uint  surfelGIIndex;
 	float surfelGIIntensity;
 	uint  debugVisualizeSurfelGI;
+	uint  ambientProbeIndex;
 } params;
 
 void main() {
@@ -101,7 +102,8 @@ void main() {
 			params.cloudShadowIndex,
 			params.decorTlasIndex,
 			params.surfelGIIndex,
-			params.surfelGIIntensity
+			params.surfelGIIntensity,
+			params.ambientProbeIndex
 		).color;
 	}
 

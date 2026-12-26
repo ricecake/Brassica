@@ -9,6 +9,7 @@
 #include "helpers/cloud_shadow.glsl"
 #include "helpers/cloud_density.glsl"
 #include "helpers/ambient.glsl"
+#include "ambient_probe.glsl"
 #include "lygia/generative/psrdnoise.glsl"
 #include "common.glsl"
 #include "terrain.glsl"
@@ -41,6 +42,7 @@ layout(push_constant) uniform CloudRaymarchPushConstants {
 	uint  velocityStorageIdx;
 	uint  outputWidth;
 	uint  outputHeight;
+	uint  ambientProbeIndex;
 } push;
 
 vec4 sampleCloudShadow(vec3 p) {
@@ -389,7 +391,10 @@ CloudMarchResult marchClouds(
 				vec3 skyAttenuation = vec3(1.0) / (vec3(1.0) + downwardOD);
 				vec3 groundAttenuation = vec3(1.0) / (vec3(1.0) + upwardOD);
 
-				vec3 ambientGlow = ((ambientTop * skyAttenuation) + (groundAmbient * groundAttenuation)) * powder;
+				float baseWeight = exp(-2.8 * clamp(cloudHeightFrac, 0.0, 1.0));
+				float bottomPowder = mix(0.55, 1.0, 1.0 - exp(-2.0 * stepDensity.g * stepSize));
+				vec3  probeGroundBounce = evalAmbientGroundBounce(push.ambientProbeIndex) * (0.58 * baseWeight * bottomPowder);
+				vec3  ambientGlow = ((ambientTop * skyAttenuation) + (groundAmbient * groundAttenuation)) * powder + probeGroundBounce;
 
 				vec3  emissiveGlow = vec3(0.0);
 				float lightningPulse = lightningPulseColor.w;

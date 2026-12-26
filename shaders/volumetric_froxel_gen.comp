@@ -10,6 +10,7 @@
 #include "helpers/tonemapping.glsl"
 #include "terrain.glsl"
 #include "atmosphere/common.glsl"
+#include "ambient_probe.glsl"
 #include "helpers/wind.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
@@ -21,7 +22,7 @@ layout(push_constant) uniform VolumetricFroxelGenPushConstants {
 	vec4  sunColor;    // rgb = sun color/radiance, w = phase anisotropy g
 	uvec4 indices0;    // x = scat0|scat1, y = scat2|ext0, z = ext1|ext2, w = numTerrainLevels|skyView
 	uvec4 indices1;    // x = clipmap|minMax, y = cloudShadow|weatherBiome, z = shadowMap|gridTextureDim, w = cpuLights|gpuLights
-	uvec4 indices2;    // x = hizIndex|transmittanceLUTIndex, y = multiScatteringLUTIndex|climateBiome, z = weatherEffect|terrainBiome]
+	uvec4 indices2;    // x = hizIndex|transmittanceLUTIndex, y = multiScatteringLUTIndex|climateBiome, z = weatherEffect|terrainBiome, w = ambientProbe|0
 } push;
 
 const float kInvKmToM          = 0.001;
@@ -94,6 +95,7 @@ struct FroxelIndices {
 	uint transmittanceLUT;
 	uint multiScatteringLUT;
 	uint terrainBiomeIndex;
+	uint ambientProbe;
 };
 
 struct FogNoiseFrame {
@@ -174,6 +176,7 @@ FroxelIndices unpackFroxelIndices() {
 	idx.climateBiome       = unpackHigh16(push.indices2.y);
 	idx.weatherEffect      = unpackLow16(push.indices2.z);
 	idx.terrainBiomeIndex  = unpackHigh16(push.indices2.z);
+	idx.ambientProbe       = unpackLow16(push.indices2.w);
 	return idx;
 }
 
@@ -977,6 +980,14 @@ void main() {
 			vec3 skyIrradiance = evaluateSkyAndCloudAmbient(
 				baseSkyDome, worldPos, sDir, sunRadiance, fog, cloudShadowData, cloudTransmittance, upSunClimate, rawSkyDome
 			);
+			if (isValidBindlessIndex(idx.ambientProbe) && idx.ambientProbe > 0u) {
+				vec3 probeAmbient = mix(
+					evalAmbientIsotropic(idx.ambientProbe),
+					evalAmbientSH(idx.ambientProbe, viewRayDir),
+					0.25
+				);
+				skyIrradiance = mix(skyIrradiance, probeAmbient * kInvFourPi * 3.14159265, 0.5);
+			}
 
 			// 2. Front-to-Back Slice Integration Across the Air/Water Boundary
 			float distFarEff = distNear + effectiveVoxelSizeZ;
