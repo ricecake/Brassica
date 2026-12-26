@@ -10,6 +10,7 @@
 #include "helpers/tonemapping.glsl"
 #include "terrain.glsl"
 #include "atmosphere/common.glsl"
+#include "helpers/wind.glsl"
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
@@ -23,26 +24,57 @@ layout(push_constant) uniform VolumetricFroxelGenPushConstants {
 	uvec4 indices2;    // x = hizIndex|transmittanceLUTIndex, y = multiScatteringLUTIndex|climateBiome, z = weatherEffect|terrainBiome]
 } push;
 
-const int   NUM_FOG_PAIRS      = 3;
 const float kInvKmToM          = 0.001;
 const float kInvFourPi         = 1.0 / (4.0 * PI);
 const float kInvPi             = 1.0 / PI;
 
-// Orthogonal wave pairs rotated by golden-angle azimuth increments (137.5 deg)
-// so no two normals align mod 180 deg and each basis element forms 3D puffs rather than lines.
-const vec3 FOG_WAVE_K1[NUM_FOG_PAIRS] = vec3[](
-	vec3( 0.00241,  0.00063,  0.00074), // ~1.2 km puffs (az 17 deg)
-	vec3(-0.00511, -0.00228,  0.00244), // ~520 m puffs  (az 154.5 deg)
-	vec3( 0.00483,  0.00600, -0.01195)  // ~220 m puffs  (az 292 deg)
+// --- Fog Spatial Distribution & Remap Tuning ---
+const float kNoisePeriod          = 256.0;
+const float kGradNoiseVar         = 0.164;  // ~0.405^2 variance of one periodicGradNoise3D octave
+const float kFogDetailFullDist    = 60.0;   // m: full close-up sparse patches up to here
+const float kFogDetailFadeDist    = 240.0;  // m: fully merged into far fog past here
+const float kFogNearFloor         = 0.08;   // density multiplier inside clear gaps (close up)
+const float kFogNearPeakBoost     = 3.30;   // max added density multiplier inside dense patches
+const float kFogNearClearThresh   = -0.02;  // close-up lower threshold (~47% clear floor)
+const float kFogNearDenseThresh   =  0.34;  // close-up upper threshold (~11% full peak)
+const float kFogRemapFarClear     = -0.90;  // lower threshold fades down here so gaps fill in
+const float kFogRemapFarDense     =  0.05;  // upper threshold widens toward here as fadeT -> 1
+
+// --- Prevailing Wind & Dual-Phase Advection ---
+const float kFogNearWindSpeedScale = 0.75;   // m/s per unit of getPrevailingWind3()
+const float kFogFarWindSpeedScale  = 1.0;
+const float kFogWindUpdraft        = 0.04;   // gentle m/s upward drift/churn
+const float kFogNearWindPeriod     = 28.0;   // s: keeps |wind * dt| bounded as camera crosses latitudes
+const float kFogFarWindPeriod      = 240.0;
+
+// Slow far-field drift (set kFogFarVariation to 0.0 for completely constant distant fog)
+const float kFogFarVariation     = 0.15;
+const float kFogFarInvScaleXZ    = 1.0 / 260.0;
+const float kFogFarInvScaleY     = 1.0 / 90.0;
+const vec2  kFogFarRotCS         = vec2(0.39073, 0.92050); // cos/sin 67 deg
+const float kFogFarFadeStart     = 1200.0;
+const float kFogFarFadeEnd       = 3600.0;
+const float kFogFarNyquistStart  = 260.0;  // cell-sized anti-alias window for thick far slices
+const float kFogFarNyquistEnd    = 600.0;
+const uint  kFogFarSeed          = 97u;
+
+// Close-up octaves: golden-angle XZ rotations (~23, 160.5, 298 deg), flattened vertically.
+// Octave fades are distance-driven so overlapping cascades evaluate the same density at a given dist;
+// Nyquist windows match actual lattice cell sizes to suppress wild single-tap spikes on thick far cascades.
+const int   NUM_FOG_OCTAVES                        = 3;
+const float FOG_OCT_INV_SCALE_XZ[NUM_FOG_OCTAVES]  = float[](1.0 / 14.0, 1.0 / 5.5, 1.0 / 2.4);
+const float FOG_OCT_INV_SCALE_Y[NUM_FOG_OCTAVES]   = float[](1.0 / 6.5,  1.0 / 3.2, 1.0 / 1.6);
+const vec2  FOG_OCT_ROT_CS[NUM_FOG_OCTAVES]        = vec2[](
+	vec2( 0.92050,  0.39073),
+	vec2(-0.94264,  0.33381),
+	vec2( 0.46947, -0.88295)
 );
-const vec3 FOG_WAVE_K2[NUM_FOG_PAIRS] = vec3[](
-	vec3(-0.00081, -0.00090,  0.00264), // orthogonal to K1[0] (az 107 deg)
-	vec3(-0.00273,  0.00218, -0.00572), // orthogonal to K1[1] (az 244.5 deg)
-	vec3( 0.01312, -0.00630,  0.00530)  // orthogonal to K1[2] (az 22 deg)
-);
-const float FOG_PAIR_AMP[NUM_FOG_PAIRS]    = float[](0.45, 0.35, 0.20);
-const float FOG_PAIR_SPEED1[NUM_FOG_PAIRS] = float[]( 0.09, -0.17,  0.29);
-const float FOG_PAIR_SPEED2[NUM_FOG_PAIRS] = float[](-0.11,  0.21, -0.33);
+const float FOG_OCT_WEIGHT[NUM_FOG_OCTAVES]        = float[](0.62, 0.26, 0.12);
+const float FOG_OCT_FADE_START[NUM_FOG_OCTAVES]    = float[](0.0,  45.0, 16.0);  // [0] handled by remap
+const float FOG_OCT_FADE_END[NUM_FOG_OCTAVES]      = float[](0.0, 130.0, 48.0);
+const float FOG_OCT_NYQUIST_START[NUM_FOG_OCTAVES] = float[](14.0,  5.5,  2.4);
+const float FOG_OCT_NYQUIST_END[NUM_FOG_OCTAVES]   = float[](32.0, 14.0,  6.0);
+const uint  FOG_OCT_SEED[NUM_FOG_OCTAVES]          = uint[](0u, 17u, 53u);
 
 struct FroxelIndices {
 	uint scat[3];
@@ -64,13 +96,23 @@ struct FroxelIndices {
 	uint terrainBiomeIndex;
 };
 
-struct FogWaveProjections {
-	float k1DotCam[NUM_FOG_PAIRS];
-	float k1DotView[NUM_FOG_PAIRS];
-	float k1DotSun[NUM_FOG_PAIRS];
-	float k2DotCam[NUM_FOG_PAIRS];
-	float k2DotView[NUM_FOG_PAIRS];
-	float k2DotSun[NUM_FOG_PAIRS];
+struct FogNoiseFrame {
+	vec2  camXZ0[NUM_FOG_OCTAVES];
+	vec2  camXZ1[NUM_FOG_OCTAVES];
+	vec2  rayStepXZ[NUM_FOG_OCTAVES];
+	float windY0[NUM_FOG_OCTAVES];
+	float windY1[NUM_FOG_OCTAVES];
+	float nearW0;
+	float nearW1;
+	float nearNorm;
+	vec2  farCamXZ0;
+	vec2  farCamXZ1;
+	vec2  farRayStepXZ;
+	float farWindY0;
+	float farWindY1;
+	float farW0;
+	float farW1;
+	float farNorm;
 };
 
 struct WeatherFogState {
@@ -147,78 +189,233 @@ float froxelHistoryRejection(vec4 curr, vec4 prev) {
     return max(lightDiff, densityDiff);
 }
 
-// --- Cellular Fog Wave & Weather Helpers ---
+// --- Multi-Scale Periodic Noise & Weather Helpers ---
 
-float fogSinc(float x) {
-	if (abs(x) < 1e-3) {
-		float x2 = x * x;
-		return 1.0 - x2 * (1.0 / 6.0 - x2 * (1.0 / 120.0));
+float wrapMod(float x, float period) {
+	return x - period * floor(x / period);
+}
+
+uint pcgHash3(uvec3 v, uint seed) {
+	v = v * 1664525u + (1013904223u + seed * 0x9E3779B9u);
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	v ^= v >> 16u;
+	v.x += v.y * v.z;
+	v.y += v.z * v.x;
+	v.z += v.x * v.y;
+	return v.x ^ v.y ^ v.z;
+}
+
+float grad3(uint h, vec3 d) {
+	uint  g = h & 15u;
+	float u = (g < 8u) ? d.x : d.y;
+	float v = (g < 4u) ? d.y : ((g == 12u || g == 14u) ? d.x : d.z);
+	return (((g & 1u) == 0u) ? u : -u) + (((g & 2u) == 0u) ? v : -v);
+}
+
+// Seamless 3D gradient noise on a 256^3 toroidal lattice (scaled so std dev ~0.405)
+float periodicGradNoise3D(vec3 p, uint seed) {
+	vec3  i = floor(p);
+	vec3  f = p - i;
+	vec3  w = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+
+	uvec3 u0 = uvec3(ivec3(i) & 255);
+	uvec3 u1 = (u0 + 1u) & 255u;
+
+	float n000 = grad3(pcgHash3(uvec3(u0.x, u0.y, u0.z), seed), f - vec3(0.0, 0.0, 0.0));
+	float n100 = grad3(pcgHash3(uvec3(u1.x, u0.y, u0.z), seed), f - vec3(1.0, 0.0, 0.0));
+	float n010 = grad3(pcgHash3(uvec3(u0.x, u1.y, u0.z), seed), f - vec3(0.0, 1.0, 0.0));
+	float n110 = grad3(pcgHash3(uvec3(u1.x, u1.y, u0.z), seed), f - vec3(1.0, 1.0, 0.0));
+	float n001 = grad3(pcgHash3(uvec3(u0.x, u0.y, u1.z), seed), f - vec3(0.0, 0.0, 1.0));
+	float n101 = grad3(pcgHash3(uvec3(u1.x, u0.y, u1.z), seed), f - vec3(1.0, 0.0, 1.0));
+	float n011 = grad3(pcgHash3(uvec3(u0.x, u1.y, u1.z), seed), f - vec3(0.0, 1.0, 1.0));
+	float n111 = grad3(pcgHash3(uvec3(u1.x, u1.y, u1.z), seed), f - vec3(1.0, 1.0, 1.0));
+
+	float nx00 = mix(n000, n100, w.x);
+	float nx10 = mix(n010, n110, w.x);
+	float nx01 = mix(n001, n101, w.x);
+	float nx11 = mix(n011, n111, w.x);
+
+	float nxy0 = mix(nx00, nx10, w.y);
+	float nxy1 = mix(nx01, nx11, w.y);
+
+	return 1.5 * mix(nxy0, nxy1, w.z);
+}
+
+// Precision-safe world-space dot product wrapped onto [0, period)
+float fogCoordDot2DMod(vec2 kXZ, vec2 camPosXZ, float period) {
+	vec2  base = floor(camPosXZ / 4096.0);
+	vec2  rem  = camPosXZ - base * 4096.0;
+	float pHi  = wrapMod(wrapMod(kXZ.x * 4096.0, period) * base.x, period)
+	           + wrapMod(wrapMod(kXZ.y * 4096.0, period) * base.y, period);
+	return wrapMod(pHi + dot(kXZ, rem), period);
+}
+
+FogNoiseFrame initFogNoiseFrame(vec3 camPos, vec3 viewRayDir, float time) {
+	FogNoiseFrame frame;
+
+	// Sample prevailing wind once per column rather than per froxel; planetary circulation
+	// varies over hundreds of km and is constant across the froxel detail range.
+	vec3 prevWind = getPrevailingWind3(camPos);
+	vec3 nearVel  = prevWind * kFogNearWindSpeedScale + vec3(0.0, kFogWindUpdraft, 0.0);
+	vec3 farVel   = prevWind * kFogFarWindSpeedScale  + vec3(0.0, kFogWindUpdraft * 0.5, 0.0);
+
+	// Dual-phase centered advection keeps |wind * dt| bounded so wind changes never tear/boil over long uTime
+	float nearP0   = fract(time / kFogNearWindPeriod);
+	float nearP1   = fract(nearP0 + 0.5);
+	float nearT0   = (nearP0 - 0.5) * kFogNearWindPeriod;
+	float nearT1   = (nearP1 - 0.5) * kFogNearWindPeriod;
+	frame.nearW0   = 0.5 - 0.5 * cos(2.0 * PI * nearP0);
+	frame.nearW1   = 1.0 - frame.nearW0;
+	frame.nearNorm = inversesqrt(frame.nearW0 * frame.nearW0 + frame.nearW1 * frame.nearW1);
+
+	float farP0   = fract(time / kFogFarWindPeriod);
+	float farP1   = fract(farP0 + 0.5);
+	float farT0   = (farP0 - 0.5) * kFogFarWindPeriod;
+	float farT1   = (farP1 - 0.5) * kFogFarWindPeriod;
+	frame.farW0   = 0.5 - 0.5 * cos(2.0 * PI * farP0);
+	frame.farW1   = 1.0 - frame.farW0;
+	frame.farNorm = inversesqrt(frame.farW0 * frame.farW0 + frame.farW1 * frame.farW1);
+
+	for (int i = 0; i < NUM_FOG_OCTAVES; ++i) {
+		float c    = FOG_OCT_ROT_CS[i].x;
+		float s    = FOG_OCT_ROT_CS[i].y;
+		vec2  dirU = vec2( c, s) * FOG_OCT_INV_SCALE_XZ[i];
+		vec2  dirW = vec2(-s, c) * FOG_OCT_INV_SCALE_XZ[i];
+
+		float baseU  = fogCoordDot2DMod(dirU, camPos.xz, kNoisePeriod);
+		float baseW  = fogCoordDot2DMod(dirW, camPos.xz, kNoisePeriod);
+		float speedU = dot(dirU, nearVel.xz);
+		float speedW = dot(dirW, nearVel.xz);
+
+		frame.camXZ0[i] = vec2(
+			wrapMod(baseU - speedU * nearT0, kNoisePeriod),
+			wrapMod(baseW - speedW * nearT0, kNoisePeriod)
+		);
+		frame.camXZ1[i] = vec2(
+			wrapMod(baseU - speedU * nearT1, kNoisePeriod),
+			wrapMod(baseW - speedW * nearT1, kNoisePeriod)
+		);
+		frame.rayStepXZ[i] = vec2(dot(dirU, viewRayDir.xz), dot(dirW, viewRayDir.xz));
+
+		float speedY    = nearVel.y * FOG_OCT_INV_SCALE_Y[i] + float(i) * 0.025;
+		frame.windY0[i] = wrapMod(speedY * nearT0, kNoisePeriod);
+		frame.windY1[i] = wrapMod(speedY * nearT1, kNoisePeriod);
 	}
-	return sin(x) / x;
+
+	vec2  farU   = vec2( kFogFarRotCS.x, kFogFarRotCS.y) * kFogFarInvScaleXZ;
+	vec2  farW   = vec2(-kFogFarRotCS.y, kFogFarRotCS.x) * kFogFarInvScaleXZ;
+	float farBU  = fogCoordDot2DMod(farU, camPos.xz, kNoisePeriod);
+	float farBW  = fogCoordDot2DMod(farW, camPos.xz, kNoisePeriod);
+	float farSU  = dot(farU, farVel.xz);
+	float farSW  = dot(farW, farVel.xz);
+
+	frame.farCamXZ0 = vec2(
+		wrapMod(farBU - farSU * farT0, kNoisePeriod),
+		wrapMod(farBW - farSW * farT0, kNoisePeriod)
+	);
+	frame.farCamXZ1 = vec2(
+		wrapMod(farBU - farSU * farT1, kNoisePeriod),
+		wrapMod(farBW - farSW * farT1, kNoisePeriod)
+	);
+	frame.farRayStepXZ = vec2(dot(farU, viewRayDir.xz), dot(farW, viewRayDir.xz));
+
+	float farSY     = farVel.y * kFogFarInvScaleY;
+	frame.farWindY0 = wrapMod(farSY * farT0, kNoisePeriod);
+	frame.farWindY1 = wrapMod(farSY * farT1, kNoisePeriod);
+
+	return frame;
 }
 
-// Closed-form average of 4 * cos^2(c1 + w1*s) * cos^2(c2 + w2*s) over s in [0, d]
-float evalPairSliceMean(float c1, float w1, float c2, float w2, float d) {
-	float cPlus  = c1 + c2;
-	float wPlus  = w1 + w2;
-	float cMinus = c1 - c2;
-	float wMinus = w1 - w2;
+float evalFogDensityMod(float sampleFlatY, float midDist, float sliceThickness, FogNoiseFrame noise) {
+	float distFadeT      = smoothstep(kFogDetailFullDist, kFogDetailFadeDist, midDist);
+	float macroAliasFade = smoothstep(FOG_OCT_NYQUIST_START[0], FOG_OCT_NYQUIST_END[0], sliceThickness);
+	float fadeT          = max(distFadeT, macroAliasFade);
 
-	float t1     = cos(2.0 * c1     + w1     * d) * fogSinc(w1     * d);
-	float t2     = cos(2.0 * c2     + w2     * d) * fogSinc(w2     * d);
-	float tPlus  = cos(2.0 * cPlus  + wPlus  * d) * fogSinc(wPlus  * d);
-	float tMinus = cos(2.0 * cMinus + wMinus * d) * fogSinc(wMinus * d);
+	bool needNear = fadeT < 0.999;
+	bool needFar  = (kFogFarVariation > 0.0) && (fadeT > 0.001);
 
-	return 1.0 + t1 + t2 + 0.5 * (tPlus + tMinus);
-}
-
-// Closed-form Laplace integral: beta * int_0^inf exp(-beta*s) * 4*cos^2(c1+w1*s)*cos^2(c2+w2*s) ds
-float evalPairExpMean(float c1, float w1, float c2, float w2, float beta) {
-	float b2 = beta * beta;
-
-	float twoC1 = 2.0 * c1;
-	float m1    = (b2 * cos(twoC1) - 2.0 * w1 * beta * sin(twoC1)) / (b2 + 4.0 * w1 * w1);
-
-	float twoC2 = 2.0 * c2;
-	float m2    = (b2 * cos(twoC2) - 2.0 * w2 * beta * sin(twoC2)) / (b2 + 4.0 * w2 * w2);
-
-	float cPlus = 2.0 * (c1 + c2);
-	float wPlus = w1 + w2;
-	float mPlus = (b2 * cos(cPlus) - 2.0 * wPlus * beta * sin(cPlus)) / (b2 + 4.0 * wPlus * wPlus);
-
-	float cMinus = 2.0 * (c1 - c2);
-	float wMinus = w1 - w2;
-	float mMinus = (b2 * cos(cMinus) - 2.0 * wMinus * beta * sin(cMinus)) / (b2 + 4.0 * wMinus * wMinus);
-
-	return 1.0 + m1 + m2 + 0.5 * (mPlus + mMinus);
-}
-
-FogWaveProjections initFogWaveProjections(vec3 camPos, vec3 viewRayDir, vec3 sunDir) {
-	FogWaveProjections proj;
-	for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
-		proj.k1DotCam[i]  = dot(FOG_WAVE_K1[i], camPos);
-		proj.k1DotView[i] = dot(FOG_WAVE_K1[i], viewRayDir);
-		proj.k1DotSun[i]  = dot(FOG_WAVE_K1[i], sunDir);
-		proj.k2DotCam[i]  = dot(FOG_WAVE_K2[i], camPos);
-		proj.k2DotView[i] = dot(FOG_WAVE_K2[i], viewRayDir);
-		proj.k2DotSun[i]  = dot(FOG_WAVE_K2[i], sunDir);
+	float farMod = 1.0;
+	if (needFar) {
+		float farDistFade  = 1.0 - smoothstep(kFogFarFadeStart, kFogFarFadeEnd, midDist);
+		float farAliasFade = 1.0 - smoothstep(kFogFarNyquistStart, kFogFarNyquistEnd, sliceThickness);
+		float farWeight    = fadeT * farDistFade * farAliasFade;
+		if (farWeight > 0.001) {
+			float nFar = 0.0;
+			if (noise.farW0 > 0.005) {
+				vec3 pFar0 = vec3(
+					noise.farCamXZ0.x + noise.farRayStepXZ.x * midDist,
+					wrapMod(sampleFlatY * kFogFarInvScaleY - noise.farWindY0, kNoisePeriod),
+					noise.farCamXZ0.y + noise.farRayStepXZ.y * midDist
+				);
+				nFar += noise.farW0 * periodicGradNoise3D(pFar0, kFogFarSeed);
+			}
+			if (noise.farW1 > 0.005) {
+				vec3 pFar1 = vec3(
+					noise.farCamXZ1.x + noise.farRayStepXZ.x * midDist,
+					wrapMod(sampleFlatY * kFogFarInvScaleY - noise.farWindY1, kNoisePeriod),
+					noise.farCamXZ1.y + noise.farRayStepXZ.y * midDist
+				);
+				nFar += noise.farW1 * periodicGradNoise3D(pFar1, kFogFarSeed + 101u);
+			}
+			nFar   = clamp(nFar * noise.farNorm, -1.0, 1.0);
+			farMod = 1.0 + kFogFarVariation * farWeight * nFar;
+		}
 	}
-	return proj;
-}
 
-// Exact slice-averaged cellular puff modulation over [distNear, distNear + sliceLen] (mean = 1.0)
-float evalFogSliceWave(float distNear, float sliceLen, FogWaveProjections proj, float time) {
-	float waveSum = 0.0;
-	for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
-		float c1 = mod(proj.k1DotCam[i] + proj.k1DotView[i] * distNear + time * FOG_PAIR_SPEED1[i], PI);
-		float c2 = mod(proj.k2DotCam[i] + proj.k2DotView[i] * distNear + time * FOG_PAIR_SPEED2[i], PI);
-		waveSum += FOG_PAIR_AMP[i] * evalPairSliceMean(c1, proj.k1DotView[i], c2, proj.k2DotView[i], sliceLen);
+	if (!needNear) {
+		return farMod;
 	}
-	return 0.35 + 0.65 * waveSum;
+
+	float fbm            = 0.0;
+	float activeWeightSq = 0.0;
+	for (int i = 0; i < NUM_FOG_OCTAVES; ++i) {
+		float distOct   = (i == 0) ? 1.0 : (1.0 - smoothstep(FOG_OCT_FADE_START[i], FOG_OCT_FADE_END[i], midDist));
+		float aliasOct  = (i == 0) ? 1.0 : (1.0 - smoothstep(FOG_OCT_NYQUIST_START[i], FOG_OCT_NYQUIST_END[i], sliceThickness));
+		float octWeight = FOG_OCT_WEIGHT[i] * distOct * aliasOct;
+		if (octWeight <= 0.001) continue;
+
+		float nOct = 0.0;
+		if (noise.nearW0 > 0.005) {
+			vec3 p0 = vec3(
+				noise.camXZ0[i].x + noise.rayStepXZ[i].x * midDist,
+				wrapMod(sampleFlatY * FOG_OCT_INV_SCALE_Y[i] - noise.windY0[i], kNoisePeriod),
+				noise.camXZ0[i].y + noise.rayStepXZ[i].y * midDist
+			);
+			nOct += noise.nearW0 * periodicGradNoise3D(p0, FOG_OCT_SEED[i]);
+		}
+		if (noise.nearW1 > 0.005) {
+			vec3 p1 = vec3(
+				noise.camXZ1[i].x + noise.rayStepXZ[i].x * midDist,
+				wrapMod(sampleFlatY * FOG_OCT_INV_SCALE_Y[i] - noise.windY1[i], kNoisePeriod),
+				noise.camXZ1[i].y + noise.rayStepXZ[i].y * midDist
+			);
+			nOct += noise.nearW1 * periodicGradNoise3D(p1, FOG_OCT_SEED[i] + 101u);
+		}
+
+		fbm            += octWeight * (nOct * noise.nearNorm);
+		activeWeightSq += octWeight * octWeight;
+	}
+
+	// Remap the threshold down across fadeT in [0, 1] so clear pockets fill in organically
+	float clearThresh = mix(kFogNearClearThresh, kFogRemapFarClear, fadeT);
+	float denseThresh = mix(kFogNearDenseThresh, kFogRemapFarDense, fadeT);
+	float patchMask   = smoothstep(clearThresh, denseThresh, fbm);
+
+	// Track expected patch coverage analytically so mean density holds near 1.0 across the transition
+	float estMid    = 0.5 * (clearThresh + denseThresh);
+	float bandWidth = max(0.0, denseThresh - clearThresh);
+	float effSigma  = sqrt(kGradNoiseVar * activeWeightSq + (bandWidth * 0.29) * (bandWidth * 0.29));
+	float estMean   = 1.0 / (1.0 + exp(1.702 * estMid / max(effSigma, 0.05)));
+
+	float floorMult = mix(kFogNearFloor, 1.0, fadeT * fadeT);
+	float peakBoost = clamp((1.0 - floorMult) / max(estMean, 0.12), 0.0, kFogNearPeakBoost);
+	float nearMod   = floorMult + peakBoost * patchMask;
+
+	return nearMod * farMod;
 }
 
-// Unified weather-fog parameterization shared between voxel density and sun self-shadowing
-// Replace evalWeatherFogState and evalFogSelfShadowTransmittance:
 WeatherFogState evalWeatherFogState(ClimateState climate, float worldY) {
 	WeatherFogState w;
 	w.climate  = climate;
@@ -248,64 +445,6 @@ WeatherFogState evalWeatherFogState(ClimateState climate, float worldY) {
 	float heightDiff = max(0.0, worldY - u_fogBaseHeight);
 	w.density = w.sigmaBase * exp(-w.falloff * heightDiff);
 	return w;
-}
-
-float evalFogSelfShadowTransmittance(
-	vec3               worldPos,
-	vec3               sDir,
-	WeatherFogState    localFog,
-	FroxelIndices      idx,
-	FogWaveProjections proj,
-	float              dist,
-	float              time,
-	out ClimateState   outUpSunClimate
-) {
-	outUpSunClimate = localFog.climate;
-	if (sDir.y <= 0.001) return 1.0;
-
-	float raySunY = max(sDir.y, 0.05);
-	float fogBase = u_fogBaseHeight;
-	float dSlab   = max(0.0, fogBase - worldPos.y) / raySunY;
-	float beta    = max(localFog.falloff * raySunY, 1e-5);
-	float invBeta = 1.0 / beta;
-
-	float sEff = (0.5 * dSlab * dSlab + invBeta * (dSlab + invBeta)) / (dSlab + invBeta);
-	float sTap = min(2.0 * sEff, 50000.0);
-
-	float upSunSigmaBase = localFog.sigmaBase;
-	if (isValidBindlessIndex(idx.weatherStorage)) {
-		vec3 upSunPos   = worldPos + sDir * sTap;
-		outUpSunClimate = sampleClimateState(idx.weatherStorage, idx.climateBiome, idx.weatherEffect, upSunPos.xz);
-		upSunSigmaBase  = evalWeatherFogState(outUpSunClimate, upSunPos.y).sigmaBase;
-	}
-
-	float effSigmaBase = 0.5 * (localFog.sigmaBase + upSunSigmaBase);
-	if (effSigmaBase <= 1e-6) return 1.0;
-
-	float yStart = max(worldPos.y, fogBase);
-	float sigma0 = effSigmaBase * exp(-localFog.falloff * (yStart - fogBase));
-
-	float tauSlabWave = 0.0;
-	float tauExpWave  = 0.0;
-
-	for (int i = 0; i < NUM_FOG_PAIRS; ++i) {
-		float c1 = mod(proj.k1DotCam[i] + proj.k1DotView[i] * dist + time * FOG_PAIR_SPEED1[i], PI);
-		float c2 = mod(proj.k2DotCam[i] + proj.k2DotView[i] * dist + time * FOG_PAIR_SPEED2[i], PI);
-		float w1 = proj.k1DotSun[i];
-		float w2 = proj.k2DotSun[i];
-
-		if (dSlab > 0.0) {
-			tauSlabWave += FOG_PAIR_AMP[i] * evalPairSliceMean(c1, w1, c2, w2, dSlab);
-			c1 = mod(c1 + w1 * dSlab, PI);
-			c2 = mod(c2 + w2 * dSlab, PI);
-		}
-
-		tauExpWave += FOG_PAIR_AMP[i] * evalPairExpMean(c1, w1, c2, w2, beta);
-	}
-
-	float tauSlab = effSigmaBase * dSlab * (0.35 + 0.65 * tauSlabWave);
-	float tauExp  = (sigma0 * invBeta)   * (0.35 + 0.65 * tauExpWave);
-	return exp(-(tauSlab + tauExp));
 }
 
 // --- Frustum & Terrain Occlusion Helpers ---
@@ -403,15 +542,16 @@ float evalMultiScatterMiePhase(float cosTheta, float g, float msOrderWeight) {
 }
 
 MediumSample evaluateMediumAtPoint(
-	vec3               worldPos,
-	float              sampleFlatY,
-	float              localWaterLevel,
-	bool               isUnderwater,
-	WeatherFogState    fog,
-	float              segStartDist,
-	float              segLen,
-	FogWaveProjections proj,
-	float              sunAnisotropyG
+	vec3            worldPos,
+	float           sampleFlatY,
+	float           localWaterLevel,
+	bool            isUnderwater,
+	WeatherFogState fog,
+	float           segStartDist,
+	float           segLen,
+	float           sliceThickness,
+	FogNoiseFrame   noise,
+	float           sunAnisotropyG
 ) {
 	MediumSample m;
 
@@ -430,7 +570,9 @@ MediumSample evaluateMediumAtPoint(
 	vec3  extraMieScatM      = neutralHazeTint * (kMieScattering * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
 	vec3  extraMieExtM       = neutralHazeTint * (kMieExtinction * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
 
-	float cellularDensity       = fog.density * evalFogSliceWave(segStartDist, segLen, proj, uTime);
+	float midDist               = segStartDist + 0.5 * segLen;
+	float densityMod            = evalFogDensityMod(sampleFlatY, midDist, sliceThickness, noise);
+	float cellularDensity       = fog.density * densityMod;
 	vec3  baseScatteringCoeff   = vec3(0.90, 0.95, 1.0);
 	vec3  rainScatteringCoeff   = vec3(0.96, 0.98, 1.0);
 	vec3  snowScatteringCoeff   = vec3(1.0, 1.0, 1.0);
@@ -452,9 +594,8 @@ MediumSample evaluateMediumAtPoint(
 	m.waterBlend = waterFactor;
 
 	if (waterFactor > 0.0) {
-		float waveMod = (1.0 + 0.25 * sin(cellularDensity * uTime * 0.1 + length(worldPos))) *
-		                evalFogSliceWave(segStartDist, segLen, proj, uTime);
-		float modBlend   = mix(1.0, waveMod, waterFactor);
+		float waveMod  = (1.0 + 0.25 * sin(cellularDensity * uTime * 0.1 + length(worldPos))) * clamp(densityMod, 0.5, 1.5);
+		float modBlend = mix(1.0, waveMod, waterFactor);
 		m.scatMieAndFog *= modBlend;
 		m.extinction    *= modBlend;
 
@@ -472,19 +613,18 @@ MediumSample evaluateMediumAtPoint(
 }
 
 float evaluateSunShadowTerm(
-	vec3               worldPos,
-	vec3               sunDir,
-	FroxelIndices      idx,
-	WeatherFogState    fog,
-	FogWaveProjections proj,
-	float              dist,
-	out vec4           outCloudShadowData,
-	out float          outCloudTransmittance,
-	out ClimateState   outUpSunClimate
+	vec3             worldPos,
+	vec3             sunDir,
+	FroxelIndices    idx,
+	WeatherFogState  fog,
+	out vec4         outCloudShadowData,
+	out float        outCloudTransmittance,
+	out ClimateState outUpSunClimate
 ) {
 	float shadowTerm      = 1.0;
 	outCloudShadowData    = vec4(0.0, 0.0, 0.0, 1.0);
 	outCloudTransmittance = 1.0;
+	outUpSunClimate       = fog.climate;
 
 	if (isValidBindlessIndex(idx.cloudShadow) && sunDir.y > 0.001) {
 		outCloudShadowData    = sampleCloudShadow(idx.cloudShadow, worldPos, sunDir, getCameraPos(), 320000.0, true);
@@ -494,10 +634,6 @@ float evaluateSunShadowTerm(
 		float softVal = evaluateTerrainShadowFromMap(idx.shadowMap, worldPos, sunDir, idx.gridTextureDim);
 		shadowTerm *= mix(0.15, 1.0, softVal);
 	}
-
-	shadowTerm *= evalFogSelfShadowTransmittance(
-		worldPos, sunDir, fog, idx, proj, dist, uTime, outUpSunClimate
-	);
 
 	// shadowTerm = clamp(3*dot(sunDir, abcVelAndTrig(vec3(projectToLightPlane(worldPos, sunDir), 0.0)*0.051, uTime*0.1).xyz), 0.0, 4.0);
 	return shadowTerm;
@@ -636,38 +772,39 @@ vec3 evaluateClusterLocalLights(FroxelIndices idx, vec3 worldPos, vec3 viewRayDi
 }
 
 float integrateFroxelSegment(
-	vec3               segWorldPos,
-	float              segFlatY,
-	float              localWaterLevel,
-	bool               isUnderwater,
-	float              segStartDist,
-	float              segLen,
-	float              opaqueDist,
-	vec3               viewRayDir,
-	vec3               sDir,
-	vec3               sunRadiance,
-	float              cosTheta,
-	float              baseDirectSunScatteringBoost,
-	float              sunAnisotropyG,
-	FroxelIndices      idx,
-	WeatherFogState    fog,
-	FogWaveProjections proj,
-	vec4               cloudShadowData,
-	float              cloudTransmittance,
-	ClimateState       upSunClimate,
-	float              shadowTerm,
-	vec3               atmTransmittance,
-	float              r_km,
-	float              mu,
-	vec3               rawSkyDome,
-	vec3               skyIrradiance,
-	inout vec3         accumulatedScattering,
-	inout vec3         accumulatedTransmittance
+	vec3            segWorldPos,
+	float           segFlatY,
+	float           localWaterLevel,
+	bool            isUnderwater,
+	float           segStartDist,
+	float           segLen,
+	float           sliceThickness,
+	float           opaqueDist,
+	vec3            viewRayDir,
+	vec3            sDir,
+	vec3            sunRadiance,
+	float           cosTheta,
+	float           baseDirectSunScatteringBoost,
+	float           sunAnisotropyG,
+	FroxelIndices   idx,
+	WeatherFogState fog,
+	FogNoiseFrame   noise,
+	vec4            cloudShadowData,
+	float           cloudTransmittance,
+	ClimateState    upSunClimate,
+	float           shadowTerm,
+	vec3            atmTransmittance,
+	float           r_km,
+	float           mu,
+	vec3            rawSkyDome,
+	vec3            skyIrradiance,
+	inout vec3      accumulatedScattering,
+	inout vec3      accumulatedTransmittance
 ) {
 	if (segLen <= 1e-5) return 0.0;
 
 	MediumSample medium = evaluateMediumAtPoint(
-		segWorldPos, segFlatY, localWaterLevel, isUnderwater, fog, segStartDist, segLen, proj, sunAnisotropyG
+		segWorldPos, segFlatY, localWaterLevel, isUnderwater, fog, segStartDist, segLen, sliceThickness, noise, sunAnisotropyG
 	);
 
 	float msOrderWeight = clamp(
@@ -760,7 +897,7 @@ void main() {
 		baseSkyDome     = mix(zenithSky, horizonSky, 0.35);
 	}
 
-	FogWaveProjections fogProj = initFogWaveProjections(getCameraPos(), viewRayDir, sDir);
+	FogNoiseFrame fogNoise = initFogNoiseFrame(getCameraPos(), viewRayDir, uTime);
 
 	for (int c = 0; c < 3; ++c) {
 		uint scatIdx = idx.scat[c];
@@ -828,7 +965,7 @@ void main() {
 			float        cloudTransmittance;
 			ClimateState upSunClimate;
 			float shadowTerm = evaluateSunShadowTerm(
-				worldPos, sDir, idx, fog, fogProj, dist,
+				worldPos, sDir, idx, fog,
 				cloudShadowData, cloudTransmittance, upSunClimate
 			);
 
@@ -862,18 +999,18 @@ void main() {
 			if (submergedFrac <= 0.0) {
 				scalarEmissivity = integrateFroxelSegment(
 					worldPos, worldPos.y, localWaterLevel, false,
-					distNear, effectiveVoxelSizeZ, opaqueDist,
+					distNear, effectiveVoxelSizeZ, voxelSizeZ, opaqueDist,
 					viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
-					idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+					idx, fog, fogNoise, cloudShadowData, cloudTransmittance, upSunClimate,
 					shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
 					accumulatedScattering, accumulatedTransmittance
 				);
 			} else if (submergedFrac >= 1.0) {
 				scalarEmissivity = integrateFroxelSegment(
 					worldPos, worldPos.y, localWaterLevel, true,
-					distNear, effectiveVoxelSizeZ, opaqueDist,
+					distNear, effectiveVoxelSizeZ, voxelSizeZ, opaqueDist,
 					viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
-					idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+					idx, fog, fogNoise, cloudShadowData, cloudTransmittance, upSunClimate,
 					shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
 					accumulatedScattering, accumulatedTransmittance
 				);
@@ -894,17 +1031,17 @@ void main() {
 
 					float emAir = integrateFroxelSegment(
 						airPos, airMidY, localWaterLevel, false,
-						distNear, lenAir, opaqueDist,
+						distNear, lenAir, voxelSizeZ, opaqueDist,
 						viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
-						idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+						idx, fog, fogNoise, cloudShadowData, cloudTransmittance, upSunClimate,
 						shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
 						accumulatedScattering, accumulatedTransmittance
 					);
 					float emWat = integrateFroxelSegment(
 						watPos, watMidY, localWaterLevel, true,
-						tCross, lenWater, opaqueDist,
+						tCross, lenWater, voxelSizeZ, opaqueDist,
 						viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
-						idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+						idx, fog, fogNoise, cloudShadowData, cloudTransmittance, upSunClimate,
 						shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
 						accumulatedScattering, accumulatedTransmittance
 					);
@@ -918,17 +1055,17 @@ void main() {
 
 					float emWat = integrateFroxelSegment(
 						watPos, watMidY, localWaterLevel, true,
-						distNear, lenWater, opaqueDist,
+						distNear, lenWater, voxelSizeZ, opaqueDist,
 						viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
-						idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+						idx, fog, fogNoise, cloudShadowData, cloudTransmittance, upSunClimate,
 						shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
 						accumulatedScattering, accumulatedTransmittance
 					);
 					float emAir = integrateFroxelSegment(
 						airPos, airMidY, localWaterLevel, false,
-						tCross, lenAir, opaqueDist,
+						tCross, lenAir, voxelSizeZ, opaqueDist,
 						viewRayDir, sDir, sunRadiance, cosTheta, baseDirectSunScatteringBoost, sunAnisotropyG,
-						idx, fog, fogProj, cloudShadowData, cloudTransmittance, upSunClimate,
+						idx, fog, fogNoise, cloudShadowData, cloudTransmittance, upSunClimate,
 						shadowTerm, atmTransmittance, r_km, mu, rawSkyDome, skyIrradiance,
 						accumulatedScattering, accumulatedTransmittance
 					);
