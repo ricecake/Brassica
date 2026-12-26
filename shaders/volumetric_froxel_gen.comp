@@ -42,9 +42,9 @@ const float kFogRemapFarClear     = -0.90;  // lower threshold fades down here s
 const float kFogRemapFarDense     =  0.05;  // upper threshold widens toward here as fadeT -> 1
 
 // --- Prevailing Wind & Dual-Phase Advection ---
-const float kFogNearWindSpeedScale = 0.75;   // m/s per unit of getPrevailingWind3()
+const float kFogNearWindSpeedScale = 5.75;   // m/s per unit of getPrevailingWind3()
 const float kFogFarWindSpeedScale  = 1.0;
-const float kFogWindUpdraft        = 0.04;   // gentle m/s upward drift/churn
+const float kFogWindUpdraft        = 1.04;   // gentle m/s upward drift/churn
 const float kFogNearWindPeriod     = 28.0;   // s: keeps |wind * dt| bounded as camera crosses latitudes
 const float kFogFarWindPeriod      = 240.0;
 

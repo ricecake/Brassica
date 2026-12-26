@@ -84,7 +84,7 @@ namespace brassica {
 		std::uint32_t maxSurfels{constants::Class::Lighting::SurfelMaxCount};
 		std::uint32_t maxActiveSurfels{65536u};
 		std::uint32_t maxGridListEntries{constants::Class::Lighting::SurfelMaxGridListEntries};
-		std::uint32_t frameIndex{0};
+		std::uint32_t ambientProbeIndex{0};
 	};
 
 	struct SurfelIntegratePushConstants {
@@ -222,6 +222,7 @@ namespace brassica {
 			r.Read<SkyViewLUT>();
 			r.Read<CloudOverheadProbe>();
 			r.Read<CloudShadowMap>();
+			r.Read<AmbientProbeBuffer>();
 
 			r.Create<SurfelIndirectTexture>();
 
@@ -286,6 +287,7 @@ namespace brassica {
 			const std::uint32_t cloudProbeIdx = ctx.Index<CloudOverheadProbe>();
 			const std::uint32_t cloudShadowIdx = ctx.Index<CloudShadowMap>();
 			const std::uint32_t outIndirectIdx = ctx.StorageIndex<SurfelIndirectTexture>();
+			const std::uint32_t ambientIdx = initialized ? ctx.BufferIndex<AmbientProbeBuffer>() : 0u;
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
 
@@ -408,7 +410,7 @@ namespace brassica {
 					.maxSurfels = kMaxSurfels,
 					.maxActiveSurfels = ep.maxActiveSurfels,
 					.maxGridListEntries = kMaxGridListEntries,
-					.frameIndex = curFrame,
+					.ambientProbeIndex = ambientIdx,
 				};
 				render::ResolvedPipeline res = render::BindCompute(ctx, *pipelineLibrary, spawnShader, spawnPush);
 				if (!res.pipeline) {
