@@ -139,6 +139,13 @@ void camRelToWorldCell(vec3 posRelCam, out uint outMorton, out vec3 outOffset) {
 	outOffset = vec3(localXZ.x, posRelCam.y + uCameraOffset.y, localXZ.y);
 }
 
+vec3 camRelToWorldPos(vec3 posRelCam) {
+	uint cell;
+	vec3 offset;
+	camRelToWorldCell(posRelCam, cell, offset);
+	return worldCellToWorldPos(cell, offset);
+}
+
 // Normalized world UV [0,1] for weather / cloud shadow maps without FP32 world-meter loss
 vec2 getCameraWorldUV()     { return uCameraWorldUV.xy; }
 vec2 getPrevCameraWorldUV() { return uCameraWorldUV.zw; }
@@ -204,7 +211,7 @@ bool reprojectCamRelToPrevUV(vec3 posRelCam, out vec2 prevUV, out float prevDept
 	       prevDepth >= 0.0 && prevDepth <= 1.0;
 }
 
-// Direction-only variant (sky, atmosphere, distant clouds)
+// Direction-only reprojection (sky, atmosphere, distant clouds)
 bool reprojectDirToPrevUV(vec3 worldDir, out vec2 prevUV) {
 	vec4 prevClip = uPrevViewProjRelCurr * vec4(worldDir, 0.0);
 	if (prevClip.w <= 0.0) {
@@ -222,4 +229,36 @@ bool isHistoryInvalid() {
 	return (uFrameFlags & (FRAME_FLAG_FIRST_FRAME | FRAME_FLAG_RESIZED |
 	                       FRAME_FLAG_TELEPORTED | FRAME_FLAG_POLE_FLIPPED |
 	                       FRAME_FLAG_MODE_CHANGED)) != 0u;
+}
+
+// Previous-camera symmetric version of worldCellToCamRel (for moving-object velocity buffers)
+vec3 worldCellToPrevCamRel(uint objMorton, vec3 objOffset) {
+	uvec2 objCell  = mortonDecode2D(objMorton);
+	uvec2 camCell  = mortonDecode2D(uPreviousCameraCellMorton);
+	int   dx       = bitfieldExtract(int(objCell.x) - int(camCell.x), 0, 16);
+	int   dz       = int(objCell.y) - int(camCell.y);
+	float cellSize = uWorldGridParams.x;
+	return vec3(
+		float(dx) * cellSize + (objOffset.x - uPreviousCameraOffset.x),
+		objOffset.y - uPreviousCameraOffset.y,
+		float(dz) * cellSize + (objOffset.z - uPreviousCameraOffset.z)
+	);
+}
+
+// Absolute elevation from a camera-relative point (use for water level, height fog, atmosphere)
+float getWorldY(vec3 posRelCam) {
+	return posRelCam.y + uCameraOffset.y;
+}
+
+// --- Infinite Reverse-Z Depth & Reconstruction ---
+bool isSkyDepth(float depth) { return depth <= 0.0; }
+
+// Finite variants clamped to CPU culling far plane (safe for fog / blur / exposure without branching).
+float linearizeDepthSafe(float depth)     { return (depth > 0.0) ? (uProjParams.w / depth) : uFarPlane; }
+float linearizePrevDepthSafe(float depth) { return (depth > 0.0) ? (uPrevProjParams.w / depth) : uPrevFarPlane; }
+
+// Exact normalized camera-relative world ray (independent of depth; zero division-by-zero risk).
+vec3 reconstructCamRelRay(vec2 uv) {
+	vec4 rel = uInvViewProjMatrix * vec4(uv * 2.0 - 1.0, 0.0, 1.0);
+	return normalize(rel.xyz);
 }

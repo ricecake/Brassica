@@ -58,9 +58,10 @@ vec4 sampleTerrainBiome(
 
 // Sample planar weather and Whittaker biome texture
 vec4 sampleTerrainWeatherBiome(uint weatherStorageIdx, vec3 worldPos) {
-	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * 3.14159265359;
-	vec2 uv = (worldPos.xz / worldExtent) + 0.5;
-	return SAMPLE_LINEAR(weatherStorageIdx, fract(uv));
+	vec2 worldSpanXZ = vec2(2.0 * FAKE_PLANET_RADIUS * 3.14159265359, FAKE_PLANET_RADIUS * 3.14159265359);
+	vec2 uv          = (worldPos.xz / worldSpanXZ) + 0.5;
+	uv               = vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0));
+	return SAMPLE_LINEAR_EQUIR(weatherStorageIdx, uv);
 }
 
 // -----------------------------------------------------------------------------
@@ -194,7 +195,7 @@ vec4 sampleTerrainDetailsAtPoint(
 	vec2  worldXZ,
 	uint  textureDim
 ) {
-	uint level = terrainClipmapLevelFor(worldXZ, textureDim, 11);
+	uint level = min(terrainClipmapLevelFor(worldXZ, textureDim, TerrainLodLevels), TerrainLodLevels - 1u);
 	return sampleTerrainClipmap(clipmapIndex, worldXZ, level, textureDim);
 }
 

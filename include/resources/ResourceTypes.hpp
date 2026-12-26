@@ -170,7 +170,7 @@ namespace brassica {
 			return graph::ResourceDesc{
 				.kind = graph::ResourceDesc::Kind::Image2D,
 				.width = Derived::kDim,
-				.height = Derived::kDim,
+				.height = Derived::kDim/2,
 				.layers = kLayers,
 				.formatCode = static_cast<std::uint32_t>(kFormat),
 				.usageMask = static_cast<std::uint32_t>(kUsage),

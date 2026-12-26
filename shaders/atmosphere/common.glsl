@@ -175,8 +175,9 @@ vec3 reprojectCurvedWorldPos(vec3 currCurvedPos) {
 }
 
 vec2 worldToWeatherUV(vec2 worldXZ) {
-	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * PI;
-	return fract((worldXZ / worldExtent) + 0.5);
+	vec2 worldSpanXZ = vec2(2.0 * FAKE_PLANET_RADIUS * PI, FAKE_PLANET_RADIUS * PI);
+	vec2 uv          = (worldXZ / worldSpanXZ) + 0.5;
+	return vec2(fract(uv.x), clamp(uv.y, 0.0, 1.0));
 }
 
 vec3 evaluateTerrainBounceAlbedo(float snowFraction) {

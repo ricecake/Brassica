@@ -176,17 +176,19 @@ layout(std430, set = 0, binding = 3) readonly buffer ClusterGridBuffer {
 // #include "lighting.glsl") so any shader that just needs to look lights up in uClusters[] --
 // e.g. shaders/volumetric_froxel_gen.comp -- doesn't have to pull in clustered_lighting.glsl's
 // whole PBR/GTAO evaluation machinery just for this one function.
-uint getClusterIndex(vec3 frag_pos) {
-	vec4 view_pos = uViewMatrix * vec4(frag_pos, 1.0);
-	float z_val = -view_pos.z;
+// Expects camera-relative position (uViewMatrix is rotation-only in Pass 2).
+uint getClusterIndex(vec3 relPos) {
+	vec4  view_pos = uViewMatrix * vec4(relPos, 1.0);
+	float z_val    = -view_pos.z;
 
-	float z_near = getNearPlane();
-	float z_far = getFarPlane();
+	float z_near = max(getNearPlane(), 1e-4);
+	// Confirm getFarPlane() stays finite under infinite reverse-Z (or swap in kClusterFar).
+	float z_far  = max(getFarPlane(), z_near + 1.0);
 
-	int z_slice = int(clamp(log(max(z_val, 0.001) / z_near) / log(z_far / z_near) * 24.0, 0.0, 23.0));
+	int z_slice = int(clamp(log(max(z_val, z_near) / z_near) / log(z_far / z_near) * 24.0, 0.0, 23.0));
 
-	vec4 clip_pos = uProjMatrix * view_pos;
-	vec3 ndc_pos = clip_pos.xyz / max(0.0001, clip_pos.w);
+	vec4 clip_pos  = uProjMatrix * view_pos;
+	vec3 ndc_pos   = clip_pos.xyz / max(0.0001, clip_pos.w);
 	vec2 screen_uv = ndc_pos.xy * 0.5 + 0.5;
 
 	int x_slice = int(clamp(screen_uv.x * 16.0, 0.0, 15.0));

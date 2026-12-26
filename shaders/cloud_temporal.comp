@@ -258,16 +258,18 @@ vec2 uv = (vec2(pixel) + 0.5) / vec2(push.outputWidth, push.outputHeight);
 		reprojDepth = closestCloudDepth;
 	}
 
-	// If the entire neighborhood is sky, borrow the fading history's depth
-	if (reprojDepth > 1e8 && !isForeground) {
+	// If the entire neighborhood is sky, borrow the fading history's depth (skip on discontinuity)
+	if (reprojDepth > 1e8 && !isForeground && !isHistoryInvalid()) {
 		float staticHistDepth = SAMPLE_NEAREST(push.historyMomentsIndex, uv).w;
-		if (staticHistDepth < 1e8) reprojDepth = staticHistDepth;
+		if (staticHistDepth >= 0.0 && staticHistDepth < 1e8) {
+			reprojDepth = staticHistDepth;
+		}
 	}
 
-	// 5. Calculate Motion
-	vec2 historyUV = uv;
+	// 5. Calculate Motion (camera-relative + infinite Reverse-Z)
+	vec2 historyUV   = uv;
 	vec2 totalMotion = vec2(0.0);
-	bool inBounds = true;
+	bool inBounds    = true;
 
 	if (reprojDepth < 1e8) {
 		vec2 freshClipCoord = reprojFreshUV * 2.0 - 1.0;
@@ -279,23 +281,18 @@ vec2 uv = (vec2(pixel) + 0.5) / vec2(push.outputWidth, push.outputHeight);
 
 		vec4 prevClip = uPreviousViewProjMatrix * vec4(prevWorldPos, 1.0);
 		if (prevClip.w > 0.001) {
-			vec2 prevFreshUV = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
-
+			vec2 prevFreshUV  = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
 			vec2 cameraMotion = prevFreshUV - reprojFreshUV;
-			totalMotion = cameraMotion - reprojVelocity;
-			historyUV = uv + totalMotion;
-			inBounds = all(greaterThanEqual(historyUV, vec2(0.0))) && all(lessThanEqual(historyUV, vec2(1.0)));
+			totalMotion       = cameraMotion - reprojVelocity;
+			historyUV         = uv + totalMotion;
+			inBounds = all(greaterThanEqual(historyUV, vec2(0.0))) &&
+			           all(lessThanEqual(historyUV, vec2(1.0)));
 		} else {
 			inBounds = false;
 		}
 	}
 
-	// FIX 2: Treat empty sky as VALID history so fuzzy edges can accumulate!
-	// ONLY invalidate if a tree is in the way or we went off screen. Also invalidate on
-	// freshOccluded: a foreground thread whose bilateral-matched fresh sample turned out to be
-	// surface-occluded has a definite answer (no cloud, full stop) -- same "just use this
-	// frame's value directly" treatment as the disocclusion case, not blended with history.
-	bool validHistory = inBounds;
+	bool validHistory = inBounds && !isHistoryInvalid();
 	if (isForeground && (curDepth > 1e8 || freshOccluded)) {
 		validHistory = false;
 	}

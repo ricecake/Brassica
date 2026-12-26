@@ -110,17 +110,43 @@ RayHorizProj initRayHorizProj(vec3 worldRay) {
 	RayHorizProj proj;
 	proj.horizSpeed = length(worldRay.xz);
 	if (proj.horizSpeed < 1e-5) {
-		// Near-zenith/nadir ray: stays inside camera's own cell (covered by bit 0)
 		proj.guideMask = uvec4(0u);
 		proj.rOrigin   = 0.0;
 		proj.hasGuide  = false;
 		return proj;
 	}
-	vec2 horizDir    = worldRay.xz / proj.horizSpeed;
-	vec2 cellCenter  = snapToWeatherCellCenter(getCameraPos().xz, uint(textureSize(uTextures2D[nonuniformEXT(push.weatherStorageIdx)], 0).x));
-	proj.rOrigin     = dot(getCameraPos().xz - cellCenter, horizDir);
-	proj.guideMask   = fetchAzimuthGuideMask(push.azimuthGuideIndex, horizDir);
-	proj.hasGuide    = true;
+	vec2  horizDir    = worldRay.xz / proj.horizSpeed;
+	ivec2 weatherSize = textureSize(uTextures2D[nonuniformEXT(push.weatherStorageIdx)], 0);
+	uvec2 camCell     = getCameraCell();
+	vec3  camOffset   = getCameraOffset();
+	float cellSize    = uWorldGridParams.x;
+
+	uint wX = uint(max(weatherSize.x, 1));
+	uint wZ = uint(max(weatherSize.y, 1));
+	bool potGrid = (wX <= 65536u) && ((wX & (wX - 1u)) == 0u) &&
+	               (wZ <= 32768u) && ((wZ & (wZ - 1u)) == 0u);
+
+	vec2 camFromCellCenter;
+	if (potGrid) {
+		uint cellsPerTexX = 65536u / wX;
+		// Assumes 2:1 weather map matching 65536:32768. If weatherStorage is square with
+		// square world cells centered at Z=0, change cellsPerTexZ to cellsPerTexX.
+		uint cellsPerTexZ = 32768u / wZ;
+		uint subCellX     = camCell.x & (cellsPerTexX - 1u);
+		uint subCellZ     = camCell.y & (cellsPerTexZ - 1u);
+		camFromCellCenter = vec2(
+			(float(subCellX) + 0.5 - 0.5 * float(cellsPerTexX)) * cellSize + camOffset.x,
+			(float(subCellZ) + 0.5 - 0.5 * float(cellsPerTexZ)) * cellSize + camOffset.z
+		);
+	} else {
+		vec2 camPosXZ     = getCameraPos().xz;
+		vec2 cellCenter   = snapToWeatherCellCenter(camPosXZ, wX);
+		camFromCellCenter = camPosXZ - cellCenter;
+	}
+
+	proj.rOrigin   = dot(camFromCellCenter, horizDir);
+	proj.guideMask = fetchAzimuthGuideMask(push.azimuthGuideIndex, horizDir);
+	proj.hasGuide  = true;
 	return proj;
 }
 
@@ -325,8 +351,10 @@ CloudMarchResult marchClouds(
 				float opacityBoost = 1.0;
 				vec3  stepTransmittance = exp(-stepOpticalDepth * opacityBoost);
 
-				vec4 cloudShadowData = sampleCloudShadow(p_cloud);
-				vec3 opticalDepthToLight = cloudShadowData.b * u_cloudShadowOpticalDepthMultiplier * rgbExtinction;
+				vec4  cloudShadowData     = sampleCloudShadow(p_cloud);
+				float scalarExt           = max((rgbExtinction.r + rgbExtinction.g + rgbExtinction.b) / 3.0, 1e-6);
+				vec3  extTint             = rgbExtinction / scalarExt;
+				vec3  opticalDepthToLight = cloudShadowData.b * u_cloudShadowOpticalDepthMultiplier * extTint;
 
 				float r_km = r_world / 1000.0;
                 float mu = dot(surfaceDir, sunDir);

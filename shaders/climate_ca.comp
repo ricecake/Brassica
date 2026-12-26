@@ -87,7 +87,10 @@ void main() {
 	bool  hasLakeNeighbor  = false;
 
 	for (int i = 0; i < 4; i++) {
-		ivec2 nPos = ivec2((pos.x + neighbors[i].x + dim) % dim, (pos.y + neighbors[i].y + dim) % dim);
+		ivec2 nPos = ivec2(
+			(pos.x + neighbors[i].x + dim) % dim,
+			clamp(pos.y + neighbors[i].y, 0, dim - 1)
+		);
 		n1[i] = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], nPos);
 		n2[i] = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx2)], nPos);
 		bool nIsOc   = (n1[i].r <= kSeaLevelNorm);
@@ -172,8 +175,10 @@ void main() {
 
 	// 3. ADVECTION, OPEN-WATER BOUNDARIES & CONDENSATION
 	ivec2 upwindPos     = pos - windDir;
-	ivec2 wrappedUpwind = ivec2((upwindPos.x + dim) % dim, (upwindPos.y + dim) % dim);
-
+	ivec2 wrappedUpwind = ivec2(
+		(upwindPos.x + dim) % dim,
+		clamp(upwindPos.y, 0, dim - 1)
+	);
 	vec4  upwind1Data    = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx1)], wrappedUpwind);
 	vec4  upwind2Data    = imageLoad(uImageStorageRGBA32F[nonuniformEXT(push.inMapStorageIdx2)], wrappedUpwind);
 	float incomingAir    = upwind1Data.g;

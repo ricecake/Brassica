@@ -5,23 +5,23 @@
 #include <cstdint>
 
 #include <glm/glm.hpp>
-#include <glm/gtc/constants.hpp>
 
 #include "EngineConstants.hpp" // FAKE_PLANET_RADIUS
+#include <glm/gtc/constants.hpp>
 
 namespace brassica::world {
 
-	inline constexpr double        kPlanetRadius   = static_cast<double>(FAKE_PLANET_RADIUS); // 600,000.0 m
-	inline constexpr double        kWorldSpanX     = 2.0 * glm::pi<double>() * kPlanetRadius; // ~3,769,911.184 m
-	inline constexpr double        kWorldSpanZ     = glm::pi<double>() * kPlanetRadius;       // ~1,884,955.592 m
+	inline constexpr double        kPlanetRadius = static_cast<double>(FAKE_PLANET_RADIUS); // 600,000.0 m
+	inline constexpr double        kWorldSpanX = 2.0 * glm::pi<double>() * kPlanetRadius;   // ~3,769,911.184 m
+	inline constexpr double        kWorldSpanZ = glm::pi<double>() * kPlanetRadius;         // ~1,884,955.592 m
 	inline constexpr double        kWorldHalfSpanX = 0.5 * kWorldSpanX;
 	inline constexpr double        kWorldHalfSpanZ = 0.5 * kWorldSpanZ;
-	inline constexpr std::uint32_t kGridResX       = 65536u; // 2^16, wraps cleanly mod 65536
-	inline constexpr std::uint32_t kGridResZ       = 32768u; // 2^15, square cells matching kGridResX
-	inline constexpr double        kCellSize       = kWorldSpanX / static_cast<double>(kGridResX); // ~57.5243 m
-	inline constexpr double        kInvCellSize    = 1.0 / kCellSize;
-	inline constexpr double        kInvWorldSpanX  = 1.0 / kWorldSpanX;
-	inline constexpr double        kInvWorldSpanZ  = 1.0 / kWorldSpanZ;
+	inline constexpr std::uint32_t kGridResX = 65536u; // 2^16, wraps cleanly mod 65536
+	inline constexpr std::uint32_t kGridResZ = 32768u; // 2^15, square cells matching kGridResX
+	inline constexpr double        kCellSize = kWorldSpanX / static_cast<double>(kGridResX); // ~57.5243 m
+	inline constexpr double        kInvCellSize = 1.0 / kCellSize;
+	inline constexpr double        kInvWorldSpanX = 1.0 / kWorldSpanX;
+	inline constexpr double        kInvWorldSpanZ = 1.0 / kWorldSpanZ;
 
 	[[nodiscard]] constexpr std::uint32_t MortonPart1By1(std::uint32_t v) {
 		v &= 0x0000FFFFu;
@@ -71,20 +71,20 @@ namespace brassica::world {
 		const double offsetZ = (pos.z + kWorldHalfSpanZ) - (static_cast<double>(iz) + 0.5) * kCellSize;
 
 		const double rawU = (pos.x + kWorldHalfSpanX) * kInvWorldSpanX;
-		const double u    = rawU - std::floor(rawU);
-		const double v    = std::clamp((pos.z + kWorldHalfSpanZ) * kInvWorldSpanZ, 0.0, 1.0);
+		const double u = rawU - std::floor(rawU);
+		const double v = std::clamp((pos.z + kWorldHalfSpanZ) * kInvWorldSpanZ, 0.0, 1.0);
 
 		return CellAnchor{
 			.morton = MortonEncode2D(ix, iz),
 			.offset = glm::vec3(static_cast<float>(offsetX), static_cast<float>(pos.y), static_cast<float>(offsetZ)),
-			.uv     = glm::vec2(static_cast<float>(u), static_cast<float>(v)),
+			.uv = glm::vec2(static_cast<float>(u), static_cast<float>(v)),
 		};
 	}
 
 	[[nodiscard]] inline glm::dvec3 DecodeWorldPosition(std::uint32_t morton, const glm::vec3& offset) {
 		const glm::uvec2 cell = MortonDecode2D(morton);
-		const double     x    = -kWorldHalfSpanX + (static_cast<double>(cell.x) + 0.5) * kCellSize + offset.x;
-		const double     z    = -kWorldHalfSpanZ + (static_cast<double>(cell.y) + 0.5) * kCellSize + offset.z;
+		const double     x = -kWorldHalfSpanX + (static_cast<double>(cell.x) + 0.5) * kCellSize + offset.x;
+		const double     z = -kWorldHalfSpanZ + (static_cast<double>(cell.y) + 0.5) * kCellSize + offset.z;
 		return glm::dvec3(x, static_cast<double>(offset.y), z);
 	}
 
@@ -106,4 +106,9 @@ namespace brassica::world {
 		);
 	}
 
+	[[nodiscard]] inline glm::mat4 MakeCamRelModelMatrix(const glm::dmat4& worldModel, const glm::dvec3& camPos) {
+		glm::dmat4 rel = worldModel;
+		rel[3] -= glm::dvec4(camPos, 0.0);
+		return glm::mat4(rel);
+	}
 } // namespace brassica::world

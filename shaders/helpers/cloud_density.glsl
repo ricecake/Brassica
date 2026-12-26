@@ -17,11 +17,14 @@
 // Normalized [0,1] fraction through the cloud band, curved for planet horizon drop-off the same
 // way every other curved-world consumer is (terrain.mesh/foliage.mesh/particle.mesh/
 // deferred.frag/terrain.glsl's terrainDropOff).
-float heightFraction(vec3 worldPos, float distFromCam) {
-	float distSq = distFromCam * distFromCam;
-	float dropOff = distSq / (2.0 * FAKE_PLANET_RADIUS);
+float heightFraction(vec3 worldPos, vec2 camXZ) {
+	float dropOff = worldCurvatureDropOff(worldPos.xz, camXZ);
 	float adjustedY = worldPos.y + dropOff;
 	return (adjustedY - CLOUD_LAYER_BOTTOM) / CLOUD_LAYER_THICKNESS;
+}
+
+float heightFraction(vec3 worldPos, float distFromCam) {
+	return heightFraction(worldPos, getCameraPos().xz); // transitional fallback
 }
 
 float smoothMaxZeroSafe(float a, float b, float k) {

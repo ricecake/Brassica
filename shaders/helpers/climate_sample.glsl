@@ -25,16 +25,18 @@ ClimateState sampleClimateState(
 	uint effectsIdx,
 	vec2 worldXZ
 ) {
-	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * 3.14159265359;
-	vec2  uv          = fract((worldXZ / worldExtent) + 0.5);
+	vec2 worldSpanXZ = vec2(2.0 * FAKE_PLANET_RADIUS * 3.14159265359, FAKE_PLANET_RADIUS * 3.14159265359);
+	vec2 uv          = (worldXZ / worldSpanXZ) + 0.5;
+	uv.x             = fract(uv.x);
+	uv.y             = clamp(uv.y, 0.0, 1.0);
 
 	bool hasW = (weatherIdx > 0u && weatherIdx != 0xFFFFFFFFu);
 	bool hasB = (biomeIdx   > 0u && biomeIdx   != 0xFFFFFFFFu);
 	bool hasE = (effectsIdx > 0u && effectsIdx != 0xFFFFFFFFu);
 
-	vec4 w = hasW ? SAMPLE_LINEAR(weatherIdx, uv) : vec4(0.0, 0.0, 0.5, 0.0);
-	vec4 b = hasB ? SAMPLE_LINEAR(biomeIdx,   uv) : vec4(2.0 / WHITTAKER_MAX_BIOME_INDEX, 0.75, 0.0, 0.5);
-	vec4 e = hasE ? SAMPLE_LINEAR(effectsIdx, uv) : vec4(0.0);
+	vec4  w     = hasW ? SAMPLE_LINEAR_EQUIR(weatherIdx, uv) : vec4(0.0, 0.0, 0.5, 0.0);
+	vec4  b = hasB ? SAMPLE_LINEAR_EQUIR(biomeIdx,   uv) : vec4(2.0 / WHITTAKER_MAX_BIOME_INDEX, 0.75, 0.0, 0.5);
+	vec4  e     = hasE ? SAMPLE_LINEAR_EQUIR(effectsIdx, uv) : vec4(0.0);
 
 	ClimateState s;
 	s.hasClimate          = (hasW || hasB);

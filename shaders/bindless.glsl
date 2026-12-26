@@ -96,6 +96,8 @@ layout(set = 1, binding = 7) uniform utexture2D uUTextures2D[];
 #define BRASSICA_SAMPLER_LINEAR_CLAMP [[BRASSICA_SAMPLER_LINEAR_CLAMP]]
 #define BRASSICA_SAMPLER_LINEAR_REPEAT_MIP [[BRASSICA_SAMPLER_LINEAR_REPEAT_MIP]]
 #define BRASSICA_SAMPLER_NEAREST_REPEAT [[BRASSICA_SAMPLER_NEAREST_REPEAT]]
+#define BRASSICA_SAMPLER_LINEAR_REPEAT_U_CLAMP_V [[BRASSICA_SAMPLER_LINEAR_REPEAT_U_CLAMP_V]]
+#define BRASSICA_SAMPLER_NEAREST_REPEAT_U_CLAMP_V [[BRASSICA_SAMPLER_NEAREST_REPEAT_U_CLAMP_V]]
 
 // idx is a bindless index into uTextures2D/uTextureArrays (NodeContext::Index<K>() on the C++
 // side) -- always wrapped in nonuniformEXT here, once, rather than trusting every call site to
@@ -111,6 +113,12 @@ layout(set = 1, binding = 7) uniform utexture2D uUTextures2D[];
 
 #define SAMPLE_LINEAR(idx, uv)                                                                                         \
 	texture(sampler2D(uTextures2D[idx], uSamplers[BRASSICA_SAMPLER_LINEAR_CLAMP]), uv)
+
+#define SAMPLE_NEAREST_EQUIR(idx, uv)                                                                                        \
+	texture(sampler2D(uTextures2D[idx], uSamplers[BRASSICA_SAMPLER_NEAREST_REPEAT_U_CLAMP_V]), uv)
+
+#define SAMPLE_LINEAR_EQUIR(idx, uv)                                                                                         \
+	texture(sampler2D(uTextures2D[idx], uSamplers[BRASSICA_SAMPLER_LINEAR_REPEAT_U_CLAMP_V]), uv)
 
 #define SAMPLE_ARRAY_WRAP(idx, uvw)                                                                                    \
 	texture(sampler2DArray(uTextureArrays[idx], uSamplers[BRASSICA_SAMPLER_LINEAR_REPEAT_MIP]), uvw)

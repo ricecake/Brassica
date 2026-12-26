@@ -21,10 +21,10 @@ void main() {
 		return;
 	}
 
-	vec2 uv = (vec2(pixel) + 0.5) / float(push.textureDim);
-	float worldExtent = 2.0 * FAKE_PLANET_RADIUS * PI;
-	vec2 worldXZ = (uv - 0.5) * worldExtent;
-	vec3 worldP = vec3(worldXZ.x, 0.0, worldXZ.y);
+	vec2 uv          = (vec2(pixel) + 0.5) / float(push.textureDim);
+	vec2 worldSpanXZ = vec2(2.0 * FAKE_PLANET_RADIUS * PI, FAKE_PLANET_RADIUS * PI);
+	vec2 worldXZ     = (uv - 0.5) * worldSpanXZ;
+	vec3 worldP      = vec3(worldXZ.x, 0.0, worldXZ.y);
 
 	vec3 terrainNormal = vec3(0.0, 1.0, 0.0);
 	float waterLevel;

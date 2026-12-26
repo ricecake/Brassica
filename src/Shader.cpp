@@ -405,6 +405,12 @@ namespace brassica {
 		if (replacements.find("[[BRASSICA_SAMPLER_NEAREST_REPEAT]]") == replacements.end()) {
 			RegisterConstant("BRASSICA_SAMPLER_NEAREST_REPEAT", 3u);
 		}
+		if (replacements.find("[[BRASSICA_SAMPLER_LINEAR_REPEAT_U_CLAMP_V]]") == replacements.end()) {
+			RegisterConstant("BRASSICA_SAMPLER_LINEAR_REPEAT_U_CLAMP_V", 4u);
+		}
+		if (replacements.find("[[BRASSICA_SAMPLER_NEAREST_REPEAT_U_CLAMP_V]]") == replacements.end()) {
+			RegisterConstant("BRASSICA_SAMPLER_NEAREST_REPEAT_U_CLAMP_V", 5u);
+		}
 		// Default/pre-device-selection values for shading_rate.comp's local_size_x/y -- Engine.cpp's
 		// InitVulkan() overrides these with the real device-clamped tile size well before this
 		// function's own call site (InitGlobalDescriptors) ever runs, so the "if not already
