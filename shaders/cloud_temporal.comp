@@ -271,15 +271,20 @@ vec2 uv = (vec2(pixel) + 0.5) / vec2(push.outputWidth, push.outputHeight);
 	vec2 totalMotion = vec2(0.0);
 	bool inBounds    = true;
 
-	if (reprojDepth < 1e8) {
-		vec2 freshClipCoord = reprojFreshUV * 2.0 - 1.0;
-		vec4 freshViewRay4 = uInvProjMatrix * vec4(freshClipCoord, 1.0, 1.0);
-		vec3 freshViewDir = freshViewRay4.xyz / freshViewRay4.w;
-		vec3 freshWorldRay = normalize((uInvViewMatrix * vec4(freshViewDir, 0.0)).xyz);
-		vec3 freshWorldPos = getCameraPos() + freshWorldRay * reprojDepth;
-		vec3 prevWorldPos = reprojectCurvedWorldPos(freshWorldPos);
+	if (reprojDepth < 1e8 && !isHistoryInvalid()) {
+		vec3 freshWorldRay = reconstructCamRelRay(reprojFreshUV);
+		vec3 freshRelPos   = freshWorldRay * reprojDepth;
 
-		vec4 prevClip = uPreviousViewProjMatrix * vec4(prevWorldPos, 1.0);
+		// Isolate curvature Y delta so horizontal coords stay camera-relative.
+		// If reprojectCurvedWorldPos() also shifts XZ, return prev-camera-relative pos
+		// and multiply by uPrevViewProjMatrix instead of uPrevViewProjRelCurr.
+		vec3 camPos       = getCameraPos();
+		vec3 prevWorldPos = reprojectCurvedWorldPos(camPos + freshRelPos);
+		vec3 curvedRelPos = freshRelPos + vec3(0.0, prevWorldPos.y - (camPos.y + freshRelPos.y), 0.0);
+
+		// Uses raw clip check instead of reprojectCamRelToPrevUV() so an edge neighbor whose
+		// prevFreshUV lands slightly outside [0,1] doesn't falsely reject an in-bounds historyUV.
+		vec4 prevClip = uPrevViewProjRelCurr * vec4(curvedRelPos, 1.0);
 		if (prevClip.w > 0.001) {
 			vec2 prevFreshUV  = (prevClip.xy / prevClip.w) * 0.5 + 0.5;
 			vec2 cameraMotion = prevFreshUV - reprojFreshUV;

@@ -1773,61 +1773,62 @@ const glm::dvec3 unwrappedDelta = hardDiscontinuity
 	: (camera.position - camera.prevPosition) - glm::dvec3(camera.lastWrapShiftX, 0.0, 0.0);
 
 // Transforms a point relative to the current camera (w=1) or a direction (w=0) into last frame's clip space.
-const glm::dmat4 prevViewProjRelCurrD = hardDiscontinuity
-	? (camera.projD * camera.camRelViewD)
-	: (camera.prevProjD * camera.prevCamRelViewD * glm::translate(glm::dmat4(1.0), unwrappedDelta));
+const glm::dmat4 prevVPD = camera.prevProjD * camera.prevViewD;
+glm::dmat4       prevViewProjRelCurrD = hardDiscontinuity
+	? (camera.projD * camera.viewD)
+	: prevVPD;
+if (!hardDiscontinuity) {
+	// Equivalent to prevVPD * translate(unwrappedDelta) without multiplying all 4 columns.
+	prevViewProjRelCurrD[3] = prevVPD * glm::dvec4(unwrappedDelta, 1.0);
+}
 
 FrameUBO ubo{};
-ubo.viewMatrix              = camera.viewMatrix;
-ubo.invViewMatrix           = camera.invViewMatrix;
-ubo.projMatrix              = camera.projMatrix;
-ubo.invProjMatrix           = camera.invProjMatrix;
-ubo.viewProjMatrix          = camera.viewProjMatrix;
-ubo.invViewProjMatrix       = camera.invViewProjMatrix;
+ubo.viewMatrix          = camera.viewMatrix;
+ubo.invViewMatrix       = camera.invViewMatrix;
+ubo.projMatrix          = camera.projMatrix;
+ubo.invProjMatrix       = camera.invProjMatrix;
+ubo.viewProjMatrix      = camera.viewProjMatrix;
+ubo.invViewProjMatrix   = camera.invViewProjMatrix;
 
-ubo.camRelViewMatrix        = camera.camRelViewMatrix;
-ubo.camRelViewProjMatrix    = camera.camRelViewProjMatrix;
-ubo.invCamRelViewProjMatrix = camera.invCamRelViewProjMatrix;
+ubo.prevViewMatrix      = camera.prevViewMatrix;
+ubo.prevProjMatrix      = camera.prevProjMatrix;
+ubo.prevInvProjMatrix   = camera.prevInvProjMatrix;
+ubo.prevViewProjMatrix  = camera.prevViewProjMatrix;
+ubo.prevViewProjRelCurr = glm::mat4(prevViewProjRelCurrD);
 
-ubo.prevCamRelViewMatrix    = camera.prevCamRelViewMatrix;
-ubo.prevProjMatrix          = camera.prevProjMatrix;
-ubo.prevInvProjMatrix       = camera.prevInvProjMatrix;
-ubo.previousViewProjMatrix  = camera.prevViewProjMatrix;
-ubo.prevViewProjRelCurr     = glm::mat4(prevViewProjRelCurrD);
-
-ubo.cameraOffset            = glm::vec4(camera.cellAnchor.offset, terrainManager.GetBaseTexelSize());
-ubo.previousCameraOffset    = glm::vec4(camera.prevCellAnchor.offset, 0.0f);
-ubo.cameraDelta             = glm::vec4(glm::vec3(unwrappedDelta), 0.0f);
-ubo.cameraWorldUV           = glm::vec4(camera.cellAnchor.uv, camera.prevCellAnchor.uv);
-ubo.worldGridParams         = glm::vec4(
+ubo.cameraOffset         = glm::vec4(camera.cellAnchor.offset, terrainManager.GetBaseTexelSize());
+ubo.previousCameraOffset = glm::vec4(camera.prevCellAnchor.offset, 0.0f);
+ubo.cameraDelta          = glm::vec4(glm::vec3(unwrappedDelta), 0.0f);
+ubo.cameraWorldUV        = glm::vec4(camera.cellAnchor.uv, camera.prevCellAnchor.uv);
+ubo.worldGridParams      = glm::vec4(
 	static_cast<float>(world::kCellSize),
 	static_cast<float>(world::kInvCellSize),
 	static_cast<float>(world::kInvWorldSpanX),
 	static_cast<float>(world::kInvWorldSpanZ)
 );
 
-const float invW            = (extent.width > 0)  ? (1.0f / static_cast<float>(extent.width))  : 0.0f;
-const float invH            = (extent.height > 0) ? (1.0f / static_cast<float>(extent.height)) : 0.0f;
-ubo.viewportSize            = glm::vec4(static_cast<float>(extent.width), static_cast<float>(extent.height), invW, invH);
-ubo.projParams              = camera.projParams;
-ubo.prevProjParams          = camera.prevProjParams;
-ubo.jitter                  = glm::vec4(camera.jitter, camera.prevJitter);
-ubo.zBufferParams           = glm::vec4(camera.zBufferParams, camera.prevZBufferParams);
+const float invW = (extent.width > 0)  ? (1.0f / static_cast<float>(extent.width))  : 0.0f;
+const float invH = (extent.height > 0) ? (1.0f / static_cast<float>(extent.height)) : 0.0f;
+ubo.viewportSize   = glm::vec4(static_cast<float>(extent.width), static_cast<float>(extent.height), invW, invH);
+ubo.projParams     = camera.projParams;
+ubo.prevProjParams = camera.prevProjParams;
+ubo.jitter         = glm::vec4(camera.jitter, camera.prevJitter);
+ubo.zBufferParams  = glm::vec4(camera.zBufferParams, camera.prevZBufferParams);
 
 ubo.cameraCellMorton         = camera.cellAnchor.morton;
 ubo.previousCameraCellMorton = camera.prevCellAnchor.morton;
 ubo.farPlane                 = camera.farPlane;
 ubo.prevFarPlane             = camera.prevFarPlane;
 
-ubo.frameIndex              = frameNumber;
-ubo.globalSeed              = globalSeed;
-ubo.frameRandom             = static_cast<std::uint32_t>(rng());
-ubo.frameFlags              = frameFlags;
+ubo.frameIndex    = frameNumber;
+ubo.globalSeed    = globalSeed;
+ubo.frameRandom   = static_cast<std::uint32_t>(rng());
+ubo.frameFlags    = frameFlags;
 
-ubo.time                    = static_cast<float>(simulationTime);
-ubo.timeMs                  = static_cast<std::uint32_t>(simulationTime * 1000.0);
-ubo.deltaTime               = deltaTime;
-ubo.realDeltaTime           = realDeltaTime;
+ubo.time          = static_cast<float>(simulationTime);
+ubo.timeMs        = static_cast<std::uint32_t>(simulationTime * 1000.0);
+ubo.deltaTime     = deltaTime;
+ubo.realDeltaTime = realDeltaTime;
 
 		if (frameUboMapped[activeFrame]) {
 			std::memcpy(frameUboMapped[activeFrame], &ubo, sizeof(FrameUBO));

@@ -19,14 +19,10 @@ layout(std140, set = 0, binding = 0) uniform FrameUBO {
 	mat4  uViewProjMatrix;
 	mat4  uInvViewProjMatrix;
 
-	mat4  uCamRelViewMatrix;
-	mat4  uCamRelViewProjMatrix;
-	mat4  uInvCamRelViewProjMatrix;
-
-	mat4  uPrevCamRelViewMatrix;
+	mat4  uPrevViewMatrix;
 	mat4  uPrevProjMatrix;
 	mat4  uPrevInvProjMatrix;
-	mat4  uPreviousViewProjMatrix;
+	mat4  uPrevViewProjMatrix;
 	mat4  uPrevViewProjRelCurr;
 
 	vec4  uCameraOffset;         // xyz = offset from cell center (y = abs alt), w = baseTexelSize
@@ -39,7 +35,7 @@ layout(std140, set = 0, binding = 0) uniform FrameUBO {
 	vec4  uProjParams;           // x = fov, y = tan(fov*0.5), z = aspectRatio, w = nearPlane
 	vec4  uPrevProjParams;       // x = prevFov, y = prevTanHalfFov, z = prevAspectRatio, w = prevNearPlane
 	vec4  uJitter;               // xy = curr NDC jitter, zw = prev NDC jitter
-	vec4  uZBufferParams;        // xy = curr (1/(x*d+y)), zw = prev (1/(z*d+w))
+	vec4  uZBufferParams;        // xy = curr (1/near, 0), zw = prev (1/prevNear, 0)
 
 	uint  uCameraCellMorton;
 	uint  uPreviousCameraCellMorton;
@@ -157,8 +153,8 @@ vec2 getWorldUVFromCamRel(vec3 posRelCam) {
 }
 
 // --- Matrices, projection, viewport & depth ---
-mat4  getInvCamRelViewMatrix()     { return transpose(uCamRelViewMatrix); }
-mat4  getPrevInvCamRelViewMatrix() { return transpose(uPrevCamRelViewMatrix); }
+// mat4  getInvCamRelViewMatrix()     { return transpose(uCamRelViewMatrix); }
+// mat4  getPrevInvCamRelViewMatrix() { return transpose(uPrevCamRelViewMatrix); }
 
 float getFov()             { return uProjParams.x; }
 float getTanHalfFovY()     { return uProjParams.y; }
@@ -177,27 +173,10 @@ vec2  getInvViewportSize() { return uViewportSize.zw; }
 vec2  getJitter()          { return uJitter.xy; }
 vec2  getPrevJitter()      { return uJitter.zw; }
 
-float linearizeDepth(float depth)     { return 1.0 / (uZBufferParams.x * depth + uZBufferParams.y); }
-float linearizePrevDepth(float depth) { return 1.0 / (uZBufferParams.z * depth + uZBufferParams.w); }
-
-vec3 reconstructCamRelPos(vec2 uv, float depth) {
-	vec4 rel = uInvCamRelViewProjMatrix * vec4(uv * 2.0 - 1.0, depth, 1.0);
-	return rel.xyz / rel.w;
-}
-
-vec3 reconstructViewPos(vec2 uv, float depth) {
-	vec4 v = uInvProjMatrix * vec4(uv * 2.0 - 1.0, depth, 1.0);
-	return v.xyz / v.w;
-}
-
-vec3 reconstructPrevViewPos(vec2 uv, float prevDepth) {
-	vec4 v = uPrevInvProjMatrix * vec4(uv * 2.0 - 1.0, prevDepth, 1.0);
-	return v.xyz / v.w;
-}
-
 // Reprojects a current camera-relative point into last frame's UV/depth (handles FOV/aspect/X-wrap).
-bool reprojectCamRelToPrevUV(vec3 posRelCam, out vec2 prevUV, out float prevDepth) {
-	vec4 prevClip = uPrevViewProjRelCurr * vec4(posRelCam, 1.0);
+// Dynamic object reprojection (prev-cam-rel -> prev UV/depth)
+bool reprojectMovingObjToPrevUV(vec3 prevPosRelPrevCam, out vec2 prevUV, out float prevDepth) {
+	vec4 prevClip = uPrevViewProjMatrix * vec4(prevPosRelPrevCam, 1.0);
 	if (prevClip.w <= 0.0) {
 		prevUV = vec2(-1.0);
 		prevDepth = 0.0;
@@ -250,8 +229,15 @@ float getWorldY(vec3 posRelCam) {
 	return posRelCam.y + uCameraOffset.y;
 }
 
+mat4 getInvViewMatrix()     { return transpose(uViewMatrix); }
+mat4 getPrevInvViewMatrix() { return transpose(uPrevViewMatrix); }
+
 // --- Infinite Reverse-Z Depth & Reconstruction ---
 bool isSkyDepth(float depth) { return depth <= 0.0; }
+
+// Exact linear eye-space depth; returns +inf at depth == 0.0 (sky).
+float linearizeDepth(float depth)     { return 1.0 / (uZBufferParams.x * depth + uZBufferParams.y); }
+float linearizePrevDepth(float depth) { return 1.0 / (uZBufferParams.z * depth + uZBufferParams.w); }
 
 // Finite variants clamped to CPU culling far plane (safe for fog / blur / exposure without branching).
 float linearizeDepthSafe(float depth)     { return (depth > 0.0) ? (uProjParams.w / depth) : uFarPlane; }
@@ -262,3 +248,45 @@ vec3 reconstructCamRelRay(vec2 uv) {
 	vec4 rel = uInvViewProjMatrix * vec4(uv * 2.0 - 1.0, 0.0, 1.0);
 	return normalize(rel.xyz);
 }
+
+// Camera-relative position; falls back to ray * uFarPlane on sky pixels instead of NaN/inf.
+vec3 reconstructCamRelPos(vec2 uv, float depth) {
+	vec4 rel = uInvViewProjMatrix * vec4(uv * 2.0 - 1.0, depth, 1.0);
+	if (depth <= 0.0 || rel.w <= 0.0) {
+		return normalize(rel.xyz) * uFarPlane;
+	}
+	return rel.xyz / rel.w;
+}
+
+vec3 reconstructViewPos(vec2 uv, float depth) {
+	vec4 v = uInvProjMatrix * vec4(uv * 2.0 - 1.0, depth, 1.0);
+	if (depth <= 0.0 || v.w <= 0.0) {
+		return normalize(v.xyz) * uFarPlane;
+	}
+	return v.xyz / v.w;
+}
+
+vec3 reconstructPrevViewPos(vec2 uv, float prevDepth) {
+	vec4 v = uPrevInvProjMatrix * vec4(uv * 2.0 - 1.0, prevDepth, 1.0);
+	if (prevDepth <= 0.0 || v.w <= 0.0) {
+		return normalize(v.xyz) * uPrevFarPlane;
+	}
+	return v.xyz / v.w;
+}
+
+// Static world / depth reprojection (curr-cam-rel -> prev UV/depth)
+bool reprojectCamRelToPrevUV(vec3 posRelCam, out vec2 prevUV, out float prevDepth) {
+	vec4 prevClip = uPrevViewProjRelCurr * vec4(posRelCam, 1.0);
+	if (prevClip.w <= 0.0) {
+		prevUV = vec2(-1.0);
+		prevDepth = 0.0;
+		return false;
+	}
+	vec3 prevNDC = prevClip.xyz / prevClip.w;
+	prevUV    = prevNDC.xy * 0.5 + 0.5;
+	prevDepth = prevNDC.z;
+	return all(greaterThanEqual(prevUV, vec2(0.0))) &&
+	       all(lessThanEqual(prevUV, vec2(1.0))) &&
+	       prevDepth >= 0.0 && prevDepth <= 1.0;
+}
+

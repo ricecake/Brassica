@@ -5,7 +5,6 @@
 #include <cstdint>
 
 #include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/quaternion.hpp>
 
 #include "WorldCoords.hpp"
@@ -15,7 +14,7 @@ namespace brassica {
 	enum class CameraMode { Instant, Accelerated, FirstPerson };
 
 	struct CameraData {
-		// Position and Orientation
+		// Position (double) and Orientation
 		glm::dvec3 position{0.0, 15.0, 30.0};
 		glm::quat  orientation{1.0f, 0.0f, 0.0f, 0.0f};
 
@@ -24,7 +23,7 @@ namespace brassica {
 		float yaw{-1.5707963f};
 		float roll{0.0f};
 
-		// FOV data and frustum settings
+		// FOV data and frustum settings (farPlane is CPU-culling / fog / cluster max only)
 		float     fov{1.2f};
 		float     baseFov{1.2f};
 		float     maxFovBoost{0.25f};
@@ -48,38 +47,35 @@ namespace brassica {
 		float      decelerationRate{3.0f};
 		bool       isCaptured{false};
 
-		// Double-precision current matrices & grid anchor
-		glm::dmat4        camRelViewD{1.0};
+		// Double-precision current camera-relative state & grid anchor
+		glm::dmat4        viewD{1.0};
 		glm::dmat4        projD{1.0};
 		glm::dmat4        invProjD{1.0};
 		world::CellAnchor cellAnchor{};
 		glm::vec4         projParams{1.2f, 0.6841368f, 16.0f / 9.0f, 0.1f};
-		glm::vec2         zBufferParams{0.0f};
+		glm::vec2         zBufferParams{10.0f, 0.0f};
 
-		// Exported float32 matrices
+		// Exported float32 camera-relative matrices & planes (test cam-rel positions against frustumPlanes)
 		glm::mat4                viewMatrix{1.0f};
 		glm::mat4                invViewMatrix{1.0f};
 		glm::mat4                projMatrix{1.0f};
 		glm::mat4                invProjMatrix{1.0f};
 		glm::mat4                viewProjMatrix{1.0f};
 		glm::mat4                invViewProjMatrix{1.0f};
-		glm::mat4                camRelViewMatrix{1.0f};
-		glm::mat4                camRelViewProjMatrix{1.0f};
-		glm::mat4                invCamRelViewProjMatrix{1.0f};
-		std::array<glm::vec4, 6> frustumPlanes{}; // Left, Right, Bottom, Top, Near, Far
+		std::array<glm::vec4, 6> frustumPlanes{}; // Left, Right, Bottom, Top, Near, Far (camera-relative)
 
 		// Previous frame snapshot
 		glm::dvec3        prevPosition{0.0, 15.0, 30.0};
-		glm::dmat4        prevCamRelViewD{1.0};
+		glm::dmat4        prevViewD{1.0};
 		glm::dmat4        prevProjD{1.0};
 		glm::dmat4        prevInvProjD{1.0};
-		glm::mat4         prevCamRelViewMatrix{1.0f};
+		glm::mat4         prevViewMatrix{1.0f};
 		glm::mat4         prevProjMatrix{1.0f};
 		glm::mat4         prevInvProjMatrix{1.0f};
 		glm::mat4         prevViewProjMatrix{1.0f};
 		world::CellAnchor prevCellAnchor{};
 		glm::vec4         prevProjParams{1.2f, 0.6841368f, 16.0f / 9.0f, 0.1f};
-		glm::vec2         prevZBufferParams{0.0f};
+		glm::vec2         prevZBufferParams{10.0f, 0.0f};
 		float             prevFarPlane{32768.0f};
 		glm::vec2         prevJitter{0.0f};
 
@@ -105,49 +101,39 @@ namespace brassica {
 		glm::vec3 GetUp() const { return orientation * glm::vec3(0.0f, 1.0f, 0.0f); }
 		glm::vec3 GetRight() const { return orientation * glm::vec3(1.0f, 0.0f, 0.0f); }
 
+		[[nodiscard]] glm::dquat ComputeOrientationD() const {
+			const glm::dquat qYaw   = glm::angleAxis(static_cast<double>(yaw), glm::dvec3(0.0, 1.0, 0.0));
+			const glm::dquat qPitch = glm::angleAxis(static_cast<double>(pitch), glm::dvec3(1.0, 0.0, 0.0));
+			const glm::dquat qRoll  = glm::angleAxis(static_cast<double>(roll), glm::dvec3(0.0, 0.0, 1.0));
+			return glm::normalize(qYaw * qPitch * qRoll);
+		}
+
 		void UpdateOrientation() {
-			const glm::quat qYaw   = glm::angleAxis(yaw, glm::vec3(0.0f, 1.0f, 0.0f));
-			const glm::quat qPitch = glm::angleAxis(pitch, glm::vec3(1.0f, 0.0f, 0.0f));
-			const glm::quat qRoll  = glm::angleAxis(roll, glm::vec3(0.0f, 0.0f, 1.0f));
-			orientation            = glm::normalize(qYaw * qPitch * qRoll);
+			orientation = glm::quat(ComputeOrientationD());
 		}
 
 		void CapturePreviousState() {
-			prevPosition         = position;
-			prevCamRelViewD      = camRelViewD;
-			prevProjD            = projD;
-			prevInvProjD         = invProjD;
-			prevCamRelViewMatrix = camRelViewMatrix;
-			prevProjMatrix       = projMatrix;
-			prevInvProjMatrix    = invInvProjFromD();
-			prevViewProjMatrix   = viewProjMatrix;
-			prevCellAnchor       = cellAnchor;
-			prevProjParams       = projParams;
-			prevZBufferParams    = zBufferParams;
-			prevFarPlane         = farPlane;
-			prevJitter           = jitter;
+			prevPosition      = position;
+			prevViewD         = viewD;
+			prevProjD         = projD;
+			prevInvProjD      = invProjD;
+			prevViewMatrix    = viewMatrix;
+			prevProjMatrix    = projMatrix;
+			prevInvProjMatrix = invProjMatrix;
+			prevViewProjMatrix = viewProjMatrix;
+			prevCellAnchor    = cellAnchor;
+			prevProjParams    = projParams;
+			prevZBufferParams = zBufferParams;
+			prevFarPlane      = farPlane;
+			prevJitter        = jitter;
 		}
 
-		void SyncPreviousToCurrent() {
-			prevPosition         = position;
-			prevCamRelViewD      = camRelViewD;
-			prevProjD            = projD;
-			prevInvProjD         = invProjD;
-			prevCamRelViewMatrix = camRelViewMatrix;
-			prevProjMatrix       = projMatrix;
-			prevInvProjMatrix    = invProjMatrix;
-			prevViewProjMatrix   = viewProjMatrix;
-			prevCellAnchor       = cellAnchor;
-			prevProjParams       = projParams;
-			prevZBufferParams    = zBufferParams;
-			prevFarPlane         = farPlane;
-			prevJitter           = jitter;
-			lastWrapShiftX       = 0.0;
-		}
+		void SyncPreviousToCurrent() { CapturePreviousState(); lastWrapShiftX = 0.0; }
 
 		void UpdateMatrices(float aspect) {
 			aspectRatio = aspect;
-			UpdateOrientation();
+			const glm::dquat orientD = ComputeOrientationD();
+			orientation              = glm::quat(orientD);
 
 			const double fovD    = static_cast<double>(fov);
 			const double aspectD = static_cast<double>(aspectRatio);
@@ -155,43 +141,27 @@ namespace brassica {
 			const double farD    = static_cast<double>(farPlane);
 			const double tanHalf = std::tan(fovD * 0.5);
 
-			// Pure rotation view matrix (no translation, no lookAt precision leak)
-			const glm::dmat4 rotD    = glm::mat4_cast(glm::conjugate(glm::dquat(orientation)));
-			const glm::dmat4 invRotD = glm::transpose(rotD);
-			camRelViewD              = rotD;
+			// Pure rotation view matrix (camera sits at origin)
+			viewD                      = glm::mat4_cast(glm::conjugate(orientD));
+			const glm::dmat4 invViewD  = glm::transpose(viewD);
 
-			// Finite Reverse-Z [0, 1] with Vulkan inverted Y (matches Pass 1).
-			// Pass 2 infinite Reverse-Z swap:
-			//   projD = dmat4(0.0); projD[0][0] = 1/(a*t); projD[1][1] = -1/t;
-			//   projD[2][3] = -1.0; projD[3][2] = nearD;
-			//   invProjD[2][3] = 1.0/nearD; invProjD[3][3] = 0.0;
-			//   zBufferParams = vec2(1.0/nearD, 0.0);
-			projD = glm::perspectiveRH_ZO(fovD, aspectD, farD, nearD);
-			projD[1][1] *= -1.0;
+			// Infinite Reverse-Z [0, 1] with Vulkan inverted Y: near -> 1.0, infinity -> 0.0
+			projD       = glm::dmat4(0.0);
+			projD[0][0] = 1.0 / (aspectD * tanHalf);
+			projD[1][1] = -1.0 / tanHalf;
+			projD[2][3] = -1.0;
+			projD[3][2] = nearD;
 
-			// Analytical inverse for Vulkan-flipped finite Reverse-Z
+			// Exact analytical inverse:
+			//   invProjD * (ndcX, ndcY, d, 1) = (aspect*t*ndcX, -t*ndcY, -1, d/near)
 			invProjD       = glm::dmat4(0.0);
 			invProjD[0][0] = aspectD * tanHalf;
 			invProjD[1][1] = -tanHalf;
 			invProjD[3][2] = -1.0;
-			invProjD[2][3] = (farD - nearD) / (nearD * farD);
-			invProjD[3][3] = 1.0 / farD;
-
-			const glm::dmat4 camRelVPD    = projD * camRelViewD;
-			const glm::dmat4 invCamRelVPD = invRotD * invProjD;
-
-			// Legacy world-space view built in double (translation kept for Pass 1)
-			glm::dmat4 viewD    = rotD;
-			viewD[3]            = rotD * glm::dvec4(-position, 1.0);
-			glm::dmat4 invViewD = invRotD;
-			invViewD[3]         = glm::dvec4(position, 1.0);
+			invProjD[2][3] = 1.0 / nearD;
 
 			const glm::dmat4 viewProjD    = projD * viewD;
 			const glm::dmat4 invViewProjD = invViewD * invProjD;
-
-			camRelViewMatrix        = glm::mat4(camRelViewD);
-			camRelViewProjMatrix    = glm::mat4(camRelVPD);
-			invCamRelViewProjMatrix = glm::mat4(invCamRelVPD);
 
 			viewMatrix        = glm::mat4(viewD);
 			invViewMatrix     = glm::mat4(invViewD);
@@ -201,18 +171,20 @@ namespace brassica {
 			invViewProjMatrix = glm::mat4(invViewProjD);
 
 			projParams    = glm::vec4(fov, static_cast<float>(tanHalf), aspectRatio, nearPlane);
-			zBufferParams = glm::vec2(static_cast<float>(invProjD[2][3]), static_cast<float>(invProjD[3][3]));
+			zBufferParams = glm::vec2(static_cast<float>(1.0 / nearD), 0.0f);
 			cellAnchor    = world::EncodeWorldPosition(position);
 
-			// Gribb-Hartmann planes extracted in double (corrected Bottom/Top for Vulkan Y flip)
-			const glm::dmat4& m = viewProjD;
+			// Camera-relative Gribb-Hartmann planes (Bottom/Top swapped for Vulkan Y flip).
+			// Row 2 of infinite proj is (0, 0, 0, near), so Far plane is built explicitly from farPlane.
+			const glm::dmat4& m    = viewProjD;
+			const glm::dvec3  fwdD = orientD * glm::dvec3(0.0, 0.0, -1.0);
 			const glm::dvec4  rawPlanes[6]{
 				{m[0][3] + m[0][0], m[1][3] + m[1][0], m[2][3] + m[2][0], m[3][3] + m[3][0]}, // Left
 				{m[0][3] - m[0][0], m[1][3] - m[1][0], m[2][3] - m[2][0], m[3][3] - m[3][0]}, // Right
 				{m[0][3] - m[0][1], m[1][3] - m[1][1], m[2][3] - m[2][1], m[3][3] - m[3][1]}, // Bottom (flipped Y)
 				{m[0][3] + m[0][1], m[1][3] + m[1][1], m[2][3] + m[2][1], m[3][3] + m[3][1]}, // Top    (flipped Y)
-				{m[0][3] - m[0][2], m[1][3] - m[1][2], m[2][3] - m[2][2], m[3][3] - m[3][2]}, // Near (z <= w)
-				{m[0][2],           m[1][2],           m[2][2],           m[3][2]},           // Far  (z >= 0)
+				{m[0][3] - m[0][2], m[1][3] - m[1][2], m[2][3] - m[2][2], m[3][3] - m[3][2]}, // Near (dot(fwd,p) >= near)
+				{-fwdD.x,           -fwdD.y,           -fwdD.z,           farD},              // Far  (dot(fwd,p) <= far)
 			};
 
 			for (int i = 0; i < 6; ++i) {
@@ -220,9 +192,6 @@ namespace brassica {
 				frustumPlanes[i] = (len > 1e-12) ? glm::vec4(rawPlanes[i] / len) : glm::vec4(rawPlanes[i]);
 			}
 		}
-
-	private:
-		glm::mat4 invInvProjFromD() const { return glm::mat4(invProjD); }
 	};
 
 } // namespace brassica
