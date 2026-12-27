@@ -631,7 +631,7 @@ float evaluateSunShadowTerm(
 
 	if (isValidBindlessIndex(idx.cloudShadow) && sunDir.y > 0.001) {
 		outCloudShadowData    = sampleCloudShadow(idx.cloudShadow, worldPos, sunDir, getCameraPos(), 320000.0, true);
-		outCloudTransmittance = pow(clamp(outCloudShadowData.a, 0.0, 1.0), 1.8);
+		outCloudTransmittance = clamp(outCloudShadowData.a, 0.0, 1.0);
 		shadowTerm *= outCloudTransmittance;
 	} else if (isValidBindlessIndex(idx.shadowMap)) {
 		float softVal = evaluateTerrainShadowFromMap(idx.shadowMap, worldPos, sunDir, idx.gridTextureDim);

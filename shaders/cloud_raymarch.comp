@@ -327,8 +327,10 @@ CloudMarchResult marchClouds(
 				float opacityBoost = 1.0;
 				vec3  stepTransmittance = exp(-stepOpticalDepth * opacityBoost);
 
-				vec4 cloudShadowData = sampleCloudShadow(p_cloud);
-				vec3 opticalDepthToLight = cloudShadowData.b * u_cloudShadowOpticalDepthMultiplier * rgbExtinction;
+				vec4  cloudShadowData     = sampleCloudShadow(p_cloud);
+				float scalarExt           = max((rgbExtinction.r + rgbExtinction.g + rgbExtinction.b) / 3.0, 1e-6);
+				vec3  extTint             = rgbExtinction / scalarExt;
+				vec3  opticalDepthToLight = cloudShadowData.b * u_cloudShadowOpticalDepthMultiplier * extTint;
 
 				float r_km = r_world / 1000.0;
                 float mu = dot(surfaceDir, sunDir);

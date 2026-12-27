@@ -2668,7 +2668,7 @@ ubo.realDeltaTime           = realDeltaTime;
 		bindings[2]
 			.setBinding(2)
 			.setDescriptorType(vk::DescriptorType::eSampler)
-			.setDescriptorCount(4)
+			.setDescriptorCount(kBindlessSamplerCount)
 			.setStageFlags(vk::ShaderStageFlagBits::eAll);
 		// Binding 3: uImagesRGBA32F
 		bindings[3]
@@ -2741,7 +2741,7 @@ ubo.realDeltaTime           = realDeltaTime;
 		std::array<vk::DescriptorPoolSize, 5> poolSizes{
 			// +16 for binding 7 (uUTextures2D, the stencil-only sampled catalog)
 			vk::DescriptorPoolSize{vk::DescriptorType::eSampledImage, maxBindlessSampledImages + 64 + 32 + 16},
-			vk::DescriptorPoolSize{vk::DescriptorType::eSampler, 4},
+			vk::DescriptorPoolSize{vk::DescriptorType::eSampler, kBindlessSamplerCount},
 			vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, 256},
 			vk::DescriptorPoolSize{vk::DescriptorType::eAccelerationStructureKHR, 4},
 			vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 128}, // matches binding 6's descriptorCount above
@@ -2757,28 +2757,33 @@ ubo.realDeltaTime           = realDeltaTime;
 		allocInfo.setSetLayouts(bindlessSetLayout);
 		bindlessDescriptorSet = device.allocateDescriptorSets(allocInfo).front();
 
-		// Sampler catalog: 4 engine-owned entries
-		auto makeSampler = [&](vk::Filter filter, vk::SamplerAddressMode addressMode, bool mipmap) {
+		// Sampler catalog: engine-owned entries
+		auto makeSampler = [&](vk::Filter filter,
+							vk::SamplerAddressMode addrU,
+							vk::SamplerAddressMode addrV,
+							bool mipmap) {
 			vk::SamplerCreateInfo info{};
 			info.setMagFilter(filter)
 				.setMinFilter(filter)
-				.setAddressModeU(addressMode)
-				.setAddressModeV(addressMode)
-				.setAddressModeW(addressMode)
+				.setAddressModeU(addrU)
+				.setAddressModeV(addrV)
+				.setAddressModeW(addrV)
 				.setMipmapMode(mipmap ? vk::SamplerMipmapMode::eLinear : vk::SamplerMipmapMode::eNearest)
 				.setMinLod(0.0f)
 				.setMaxLod(mipmap ? VK_LOD_CLAMP_NONE : 0.25f);
 			return device.createSampler(info);
 		};
-		bindlessSamplers[0] = makeSampler(vk::Filter::eNearest, vk::SamplerAddressMode::eClampToEdge, false);
-		bindlessSamplers[1] = makeSampler(vk::Filter::eLinear, vk::SamplerAddressMode::eClampToEdge, false);
-		bindlessSamplers[2] = makeSampler(vk::Filter::eLinear, vk::SamplerAddressMode::eRepeat, true);
-		bindlessSamplers[3] = makeSampler(vk::Filter::eNearest, vk::SamplerAddressMode::eRepeat, false);
+		bindlessSamplers[0] = makeSampler(vk::Filter::eNearest, vk::SamplerAddressMode::eClampToEdge, vk::SamplerAddressMode::eClampToEdge, false);
+		bindlessSamplers[1] = makeSampler(vk::Filter::eLinear,  vk::SamplerAddressMode::eClampToEdge, vk::SamplerAddressMode::eClampToEdge, false);
+		bindlessSamplers[2] = makeSampler(vk::Filter::eLinear,  vk::SamplerAddressMode::eRepeat,      vk::SamplerAddressMode::eRepeat,      true);
+		bindlessSamplers[3] = makeSampler(vk::Filter::eNearest, vk::SamplerAddressMode::eRepeat,      vk::SamplerAddressMode::eRepeat,      false);
+		bindlessSamplers[4] = makeSampler(vk::Filter::eLinear,  vk::SamplerAddressMode::eRepeat,      vk::SamplerAddressMode::eClampToEdge, false);
+		bindlessSamplers[5] = makeSampler(vk::Filter::eNearest, vk::SamplerAddressMode::eRepeat,      vk::SamplerAddressMode::eClampToEdge, false);
 
 		Shader::RegisterDefaultConstants();
 
-		std::array<vk::DescriptorImageInfo, 4> samplerInfos{};
-		for (std::uint32_t i = 0; i < 4; ++i) {
+		std::array<vk::DescriptorImageInfo, kBindlessSamplerCount> samplerInfos{};
+		for (std::uint32_t i = 0; i < kBindlessSamplerCount; ++i) {
 			samplerInfos[i].setSampler(bindlessSamplers[i]);
 		}
 		vk::WriteDescriptorSet samplerWrite{};
