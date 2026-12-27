@@ -60,12 +60,17 @@ namespace brassica::ui {
 					}
 
 					if (surfelEnabled && effort > 0.001f) {
-						const SurfelEffortParams ep = ComputeSurfelEffortParams(effort);
+						const SurfelEffortParams     ep = ComputeSurfelEffortParams(effort);
+						const SurfelCadenceSettings& cad = lightMgr->GetSurfelCadenceSettings();
+						const auto                   effBudget = static_cast<std::uint32_t>(
+							std::lround(static_cast<float>(ep.rayBudget) * std::clamp(cad.rayBudgetScale, 0.25f, 4.0f))
+						);
 						ImGui::TextDisabled(
-							"Budget: %u surfels | %u rays/surfel | 1/%u updated/frame | %u gather",
+							"Budget: %u surfels | %u base rays | %u rays/f | %u max tasks | %u gather",
 							ep.maxActiveSurfels,
 							ep.raysPerSurfel,
-							ep.integrateStride,
+							effBudget,
+							ep.maxRayTasks,
 							ep.maxResolveGather
 						);
 					} else {
@@ -80,6 +85,56 @@ namespace brassica::ui {
 					bool debugVis = lightMgr->IsSurfelGIDebugVisualizeEnabled();
 					if (ImGui::Checkbox("Debug Visualize Surfel GI", &debugVis)) {
 						lightMgr->SetSurfelGIDebugVisualizeEnabled(debugVis);
+					}
+
+					if (ImGui::TreeNode("Update Cadence & Guiding")) {
+						SurfelCadenceSettings& cad = lightMgr->GetSurfelCadenceSettings();
+						ImGui::SliderFloat("Ray Budget Scale", &cad.rayBudgetScale, 0.25f, 4.0f, "%.2fx");
+						ImGui::SliderFloat("Maintenance Floor", &cad.maintenanceFloor, 0.0f, 0.75f, "%.2f");
+						if (ImGui::IsItemHovered()) {
+							ImGui::SetTooltip("Fraction of ray budget reserved for visible maintenance during camera whips.");
+						}
+						int fadeFrames = static_cast<int>(cad.evictFadeFrames);
+						if (ImGui::SliderInt("Evict Fade Frames", &fadeFrames, 1, 24)) {
+							cad.evictFadeFrames = static_cast<std::uint32_t>(fadeFrames);
+						}
+						int dormantFrames = static_cast<int>(cad.dormantFrames);
+						if (ImGui::SliderInt("Dormant Threshold (frames)", &dormantFrames, 4, 90)) {
+							cad.dormantFrames = static_cast<std::uint32_t>(dormantFrames);
+						}
+						ImGui::SliderFloat("Guiding Decay", &cad.guidingDecay, 0.50f, 0.99f, "%.3f");
+						ImGui::SliderFloat("Firefly Clamp Scale", &cad.fireflyClampScale, 0.25f, 4.0f, "%.2fx");
+						ImGui::SliderFloat("Dirty Reactivity Threshold", &cad.dirtyReactivity, 0.15f, 1.0f, "%.2f");
+						if (ImGui::Button("Reset Cadence Defaults")) {
+							cad = SurfelCadenceSettings{};
+						}
+						ImGui::TreePop();
+					}
+
+					if (ImGui::TreeNode("ReSTIR GI & Local RIS")) {
+						SurfelRestirSettings& restir = lightMgr->GetSurfelRestirSettings();
+						ImGui::Checkbox("Enable ReSTIR GI", &restir.enabled);
+						if (ImGui::IsItemHovered()) {
+							ImGui::SetTooltip("Disabling skips local-light RIS, temporal reservoir merging, spatial reuse, and commit.");
+						}
+						ImGui::BeginDisabled(!restir.enabled);
+						ImGui::Checkbox("Enable Hit-Point Local Light RIS", &restir.enableLocalRIS);
+						ImGui::SliderFloat("ReSTIR Blend Weight", &restir.blendWeight, 0.0f, 1.0f, "%.2f");
+						int maxM = static_cast<int>(restir.maxTemporalM);
+						if (ImGui::SliderInt("Max Temporal M", &maxM, 1, 32)) {
+							restir.maxTemporalM = static_cast<std::uint32_t>(maxM);
+						}
+						int maxAge = static_cast<int>(restir.maxAgeFrames);
+						if (ImGui::SliderInt("Max Reservoir Age (frames)", &maxAge, 1, 24)) {
+							restir.maxAgeFrames = static_cast<std::uint32_t>(maxAge);
+						}
+						ImGui::SliderFloat("Spatial Finite Cutoff (m)", &restir.spatialMaxCamDist, 8.0f, 256.0f, "%.0f m");
+						ImGui::SliderFloat("Max Shift Jacobian", &restir.maxJacobian, 1.5f, 12.0f, "%.1f");
+						ImGui::EndDisabled();
+						if (ImGui::Button("Reset ReSTIR Defaults")) {
+							restir = SurfelRestirSettings{};
+						}
+						ImGui::TreePop();
 					}
 				} else {
 					ImGui::TextDisabled("LightManager unavailable");

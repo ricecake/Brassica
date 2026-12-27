@@ -17,6 +17,9 @@ layout(push_constant) uniform SurfelResolvePushConstants {
 	uint  frameIndex;
 	uint  maxResolveGather;
 	uint  maxGridListEntries;
+	uint  surfelMetaIndex;
+	uint  coverageIndex;
+	uint  fadeDormantPacked; // low16: evictFadeFrames, high16: dormantFrames
 }
 push;
 
@@ -51,15 +54,25 @@ float evalChebyshevVisibility(uint surfelIdx, vec3 surfelPos, vec3 surfelNorm, v
 }
 
 void main() {
-// #if SURFEL_DEBUG_VIEW == 1
+#if SURFEL_DEBUG_VIEW == 1
 	uint nextStart = 0u;
 	bool scanMismatch = false;
 	bool badEntry = false;
-// #endif
+#endif
 	uvec2 pixel = gl_GlobalInvocationID.xy;
 	if (any(greaterThanEqual(pixel, push.screenSize))) {
 		return;
 	}
+
+	uint evictFadeFrames = push.fadeDormantPacked & 0xFFFFu;
+	uint dormantFrames = (push.fadeDormantPacked >> 16u) & 0xFFFFu;
+	if (evictFadeFrames == 0u) evictFadeFrames = SURFEL_EVICT_FADE_FRAMES;
+	if (dormantFrames == 0u) dormantFrames = SURFEL_DORMANT_FRAMES;
+
+	bool isSparseSample = ((pixel.x & 3u) == (push.frameIndex & 3u)) &&
+		((pixel.y & 3u) == ((push.frameIndex >> 2u) & 3u));
+	uint dominantFade = 0u;
+	bool dominantDormant = false;
 
 	vec2 uv = (vec2(pixel) + 0.5) / vec2(push.screenSize);
 	vec4 albedoSample = SAMPLE_NEAREST(push.gAlbedoIndex, uv);
@@ -89,10 +102,12 @@ void main() {
 		uint start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx];
 		rawCount = uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx];
 		listOverflow = (start >= push.maxGridListEntries) || (rawCount > (push.maxGridListEntries - start));
+#if SURFEL_DEBUG_VIEW == 1
 		if (cellIdx + 1u < SURFEL_TOTAL_CELLS) {
 			nextStart = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx + 1u];
 			scanMismatch = (nextStart != (start + rawCount));
 		}
+#endif
 		uint count = min(rawCount, push.maxResolveGather);
 
 		for (uint i = 0u; i < count; ++i) {
@@ -102,18 +117,24 @@ void main() {
 			}
 			uint sIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
 			if (sIdx >= SURFEL_MAX_COUNT) {
+#if SURFEL_DEBUG_VIEW == 1
 				badEntry = true;
+#endif
 				continue;
 			}
 			Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx];
 			if (s.normalAge.w <= 0.0) {
+#if SURFEL_DEBUG_VIEW == 1
 				badEntry = true;
+#endif
 				continue;
 			}
 			vec3 sRelPos = s.posRadius.xyz - getCameraPos();
+#if SURFEL_DEBUG_VIEW == 1
 			if (!surfelCellContainsSphere(sRelPos, s.posRadius.w, cellIdx)) {
 				badEntry = true;
 			}
+#endif
 
 			vec3  offset = relPos - sRelPos;
 			float dist = length(offset);
@@ -121,8 +142,12 @@ void main() {
 				continue;
 			}
 
-			// Mark surfel active even while still fading in so Pass 1 does not recycle it
-			if (s.irradianceShort.w != curFrameF) {
+			float ls = s.irradianceShort.w;
+			uint  lastSeen = (isnan(ls) || ls < 0.0) ? 0u : uint(ls);
+			uint  framesUnused = (push.frameIndex >= lastSeen) ? (push.frameIndex - lastSeen) : 0u;
+			bool  isDormant = (framesUnused > dormantFrames);
+
+			if ((isSparseSample || isDormant) && s.irradianceShort.w != curFrameF) {
 				uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx].irradianceShort.w = curFrameF;
 			}
 
@@ -131,23 +156,31 @@ void main() {
 				continue;
 			}
 
+			// Plane-distance falloff blocks bleed across thin ridges and cliff crests
+			float planeDist = abs(dot(offset, s.normalAge.xyz));
+			float pScale = max(s.posRadius.w * 0.35, 0.05);
+			float wPlaneDist = exp(-(planeDist * planeDist) / (pScale * pScale));
+
 			float q = dist / s.posRadius.w;
 			float wDist = 1.0 - q * q;
 			wDist *= wDist;
 
-			float rawW = wDist * (wNormal * wNormal);
+			SurfelMeta meta = uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[sIdx];
+			uint  fadeState = (meta.flagsAndBin >> 8u) & 0xFFu;
+			float wFade = (fadeState == 0u) ? 1.0 : clamp(float(fadeState) / float(evictFadeFrames), 0.0, 1.0);
+
+			float rawW = wDist * (wNormal * wNormal) * wPlaneDist;
 			if (rawW > dominantW) {
 				dominantW = rawW;
 				dominantIdx = sIdx;
+				dominantFade = fadeState;
+				dominantDormant = isDormant;
 			}
 
-			float wConfidence = smoothstep(1.0, 5.0, s.normalAge.w);
-			if (wConfidence <= 0.001) {
-				continue;
-			}
-
+			// Seeded newborns already carry smooth neighbor/ambient radiance -> blend in softly right away
+			float wConfidence = mix(0.35, 1.0, smoothstep(0.0, 3.0, float(meta.integratedCount)));
 			float wVis = evalChebyshevVisibility(sIdx, s.posRadius.xyz, s.normalAge.xyz, worldPos);
-			float weight = rawW * wVis * wConfidence;
+			float weight = rawW * wVis * wConfidence * wFade;
 			if (weight > 1e-5) {
 				accumIrradiance += s.irradianceLong.rgb * weight;
 				avgAge += s.normalAge.w * weight;
@@ -208,6 +241,16 @@ void main() {
 	imageStore(uImagesGenericWrite[nonuniformEXT(push.outIndirectIndex)], ivec2(pixel), vec4(dbg, 1.0));
 	return;
 #endif
+
+	if (dominantIdx != 0xFFFFFFFFu && dominantFade == 0u) {
+		if (isSparseSample) {
+			uint covCurrBase = (push.frameIndex & 1u) * SURFEL_MAX_COUNT;
+			atomicAdd(uSurfelUintBufs[nonuniformEXT(push.coverageIndex)].data[covCurrBase + dominantIdx], 1u);
+		}
+		if (dominantDormant) {
+			atomicOr(uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[dominantIdx].flagsAndBin, SURFEL_FLAG_REENTERED);
+		}
+	}
 
 	float confidence = smoothstep(0.0, 0.85, totalWeight);
 	vec3  resolvedIrr = (totalWeight > 1e-4) ? (accumIrradiance / totalWeight) : vec3(0.0);

@@ -1,0 +1,340 @@
+#version 460
+#include "bindless_tlas.glsl"
+#include "surfel_common.glsl"
+#include "terrain.glsl"
+
+layout(local_size_x = 4) in;
+
+layout(push_constant) uniform SurfelRestirSpatialPushConstants {
+	uvec4 terrainGridParams; // x: numLODs, y: meshletsPerRow, z: totalMeshlets, w: textureDim
+	uint  surfelPoolIndex;
+	uint  surfelMetaIndex;
+	uint  gridCountsIndex;
+	uint  gridOffsetsIndex;
+	uint  gridListsIndex;
+	uint  cellDirtyIndex;
+	uint  rayTasksIndex;
+	uint  reservoirIndex;
+	uint  reservoirScratchIndex;
+	uint  decorTlasIndex;
+	uint  minMaxIndex;
+	uint  maxSurfels;
+	uint  maxGridListEntries;
+	uint  frameIndex;
+	uint  restirFlagsAndAge; // bit 0: enableRestir, [8..15]: maxAgeFrames
+	float spatialMaxCamDist; // e.g. 64.0m
+	float maxJacobian;       // e.g. 4.0
+	float restirBlendWeight; // e.g. 0.50
+	float fireflyClampScale; // e.g. 1.0
+	float dirtyReactivity;   // e.g. 0.65
+}
+push;
+
+bool evalSegmentVisible(vec3 origin, vec3 targetPos, float segDist) {
+	float tMax = segDist * 0.98;
+	if (tMax <= 0.08) {
+		return true;
+	}
+	vec3 dir = (targetPos - origin) / max(segDist, 1e-4);
+
+	if (push.decorTlasIndex != 0u && push.decorTlasIndex != 0xFFFFFFFFu) {
+		rayQueryEXT rq;
+		rayQueryInitializeEXT(
+			rq,
+			uTLAS[nonuniformEXT(push.decorTlasIndex)],
+			gl_RayFlagsTerminateOnFirstHitEXT | gl_RayFlagsOpaqueEXT,
+			0xFF,
+			origin,
+			0.05,
+			dir,
+			tMax
+		);
+		while (rayQueryProceedEXT(rq)) {
+		}
+		if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+			return false;
+		}
+	}
+
+	if (push.minMaxIndex > 0u && push.terrainGridParams.x > 0u) {
+		TerrainOcclusionContext terrainCtx = makeTerrainOcclusionContext(
+			push.minMaxIndex,
+			push.terrainGridParams.w,
+			push.terrainGridParams.x,
+			0.0
+		);
+		float hitDist = tMax;
+		if (traceTerrainOcclusion(terrainCtx, origin, dir, tMax, hitDist)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+shared uint            sTaskIdx;
+shared uint            sSurfelIdx;
+shared uint            sValid;
+shared uint            sCellIdx;
+shared uint            sNeighborIdx[SURFEL_RESTIR_SPATIAL_NEIGHBORS];
+shared uint            sNeighborCount;
+shared float           sNeighborW[SURFEL_RESTIR_SPATIAL_NEIGHBORS];
+shared float           sCanonPairContrib[SURFEL_RESTIR_SPATIAL_NEIGHBORS];
+shared SurfelReservoir sNeighborRes[SURFEL_RESTIR_SPATIAL_NEIGHBORS];
+shared SurfelReservoir sCanon;
+shared Surfel          sReceiver;
+
+void main() {
+	uint lid = gl_LocalInvocationID.x;
+	bool enableRestir = (push.restirFlagsAndAge & 1u) != 0u;
+	uint maxAgeFrames = (push.restirFlagsAndAge >> 8u) & 0xFFu;
+	if (maxAgeFrames == 0u) maxAgeFrames = SURFEL_RESTIR_MAX_AGE_FRAMES;
+	float fireflyScale = (push.fireflyClampScale > 0.0) ? push.fireflyClampScale : 1.0;
+	float dirtyReactThresh = (push.dirtyReactivity > 0.0) ? push.dirtyReactivity : 0.65;
+
+	if (lid == 0u) {
+		sTaskIdx = gl_WorkGroupID.x;
+		uint task = uSurfelUintBufs[nonuniformEXT(push.rayTasksIndex)].data[sTaskIdx];
+		sSurfelIdx = task & 0x07FFFFFFu;
+		sValid = 0u;
+		sNeighborCount = 0u;
+
+		if (sSurfelIdx < push.maxSurfels) {
+			sReceiver = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sSurfelIdx];
+			if (sReceiver.normalAge.w > 0.0) {
+				sCanon = uSurfelReservoirs[nonuniformEXT(push.reservoirScratchIndex)].reservoirs[sTaskIdx];
+				sCellIdx = surfelRelPosToCell(sReceiver.posRadius.xyz - getCameraPos());
+				sValid = 1u;
+
+				if (enableRestir && push.restirBlendWeight > 0.0 && surfelIsValidCell(sCellIdx)) {
+					uint  start = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[sCellIdx];
+					uint  rawCount = uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[sCellIdx];
+					uint  scanCap = min(rawCount, 64u);
+					float rRad = sReceiver.posRadius.w;
+					vec3  rPos = sReceiver.posRadius.xyz;
+					vec3  rNorm = sReceiver.normalAge.xyz;
+					bool  allowFinite = (length(rPos - getCameraPos()) <= push.spatialMaxCamDist);
+
+					uint startOff = (scanCap > 0u)
+						? uint(surfelHash13(vec3(float(sSurfelIdx), float(push.frameIndex) * 0.61, 4.7)) * float(scanCap))
+						: 0u;
+					uint stepStride = max(scanCap / 8u, 1u);
+					uint found = 0u;
+
+					for (uint a = 0u; a < scanCap && found < SURFEL_RESTIR_SPATIAL_NEIGHBORS; ++a) {
+						uint i = (startOff + a * stepStride) % scanCap;
+						uint listIdx = start + i;
+						if (listIdx >= push.maxGridListEntries) {
+							break;
+						}
+						uint nIdx = uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[listIdx];
+						if (nIdx == sSurfelIdx || nIdx >= push.maxSurfels) {
+							continue;
+						}
+
+						SurfelMeta nMeta = uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[nIdx];
+						if (((nMeta.flagsAndBin >> 8u) & 0xFFu) != 0u) {
+							continue;
+						}
+						Surfel n = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[nIdx];
+						if (n.normalAge.w <= 0.0 || dot(rNorm, n.normalAge.xyz) < 0.70) {
+							continue;
+						}
+						float planeDist = abs(dot(n.posRadius.xyz - rPos, rNorm));
+						if (planeDist > max(rRad * 0.45, 0.08)) {
+							continue;
+						}
+
+						SurfelReservoir nRes = uSurfelReservoirs[nonuniformEXT(push.reservoirIndex)].reservoirs[nIdx];
+						uint nBirth = (isnan(nRes.extra.w) || nRes.extra.w < 0.0) ? 0u : uint(nRes.extra.w);
+						uint nAge = (push.frameIndex >= nBirth) ? (push.frameIndex - nBirth) : 999u;
+						if (nRes.radAndM.w <= 0.0 || nRes.hitNormalAndW.w <= 0.0 || nAge > maxAgeFrames) {
+							continue;
+						}
+						if (!allowFinite && nRes.hitPosAndDist.w >= 0.0) {
+							continue;
+						}
+
+						sNeighborIdx[found] = nIdx;
+						sNeighborRes[found] = nRes;
+						found++;
+					}
+					sNeighborCount = found;
+				}
+			}
+		}
+	}
+	barrier();
+
+	if (sValid == 0u) {
+		return;
+	}
+
+	uint  kCount = sNeighborCount;
+	float invDenom = 1.0 / float(kCount + 1u);
+
+	// Lanes 1..3 evaluate their assigned neighbor's shift, Jacobian, and visibility in parallel
+	if (enableRestir && lid >= 1u && lid <= kCount) {
+		uint slot = lid - 1u;
+		uint nIdx = sNeighborIdx[slot];
+		Surfel n = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[nIdx];
+		SurfelReservoir nRes = sNeighborRes[slot];
+
+		vec3  rPos = sReceiver.posRadius.xyz;
+		vec3  rNorm = sReceiver.normalAge.xyz;
+		vec3  qPos = n.posRadius.xyz;
+		vec3  qNorm = n.normalAge.xyz;
+		float rayBias = clamp(sReceiver.posRadius.w * 0.08, 0.05, 8.0);
+		vec3  rOrigin = rPos + rNorm * rayBias;
+		float cM = sCanon.radAndM.w;
+		float qM = nRes.radAndM.w;
+
+		// 1. Shift neighbor sample q -> r (with visibility validation for finite hits)
+		float wNeigh = 0.0;
+		vec3  qDir, rDir;
+		float rDist, jQ2R;
+		if (surfelRestirComputeShift(nRes, qPos, rPos, push.maxJacobian, qDir, rDir, rDist, jQ2R)) {
+			float pHatR = surfelRestirTargetPdf(nRes.radAndM.rgb, rDir, rNorm);
+			float pHatQ = surfelRestirTargetPdf(nRes.radAndM.rgb, qDir, qNorm);
+			if (pHatR > 1e-6 && pHatQ > 1e-6) {
+				bool visible = (rDist < 0.0) || evalSegmentVisible(rOrigin, nRes.hitPosAndDist.xyz, rDist);
+				if (visible) {
+					float mQ = invDenom * (qM * pHatQ) / max(qM * pHatQ + cM * pHatR * jQ2R, 1e-8);
+					wNeigh = mQ * pHatR * nRes.hitNormalAndW.w * jQ2R;
+				}
+			}
+		}
+		sNeighborW[slot] = wNeigh;
+
+		// 2. Pairwise MIS canonical contribution for pair (c, q) using canonical sample y_c
+		float pairC = 1.0;
+		if (cM > 0.0 && sCanon.hitNormalAndW.w > 0.0) {
+			vec3  cDirR, cDirQ;
+			float cDistQ, jR2Q;
+			if (surfelRestirComputeShift(sCanon, rPos, qPos, push.maxJacobian, cDirR, cDirQ, cDistQ, jR2Q)) {
+				float pHatRC = surfelRestirTargetPdf(sCanon.radAndM.rgb, cDirR, rNorm);
+				float pHatQC = surfelRestirTargetPdf(sCanon.radAndM.rgb, cDirQ, qNorm);
+				if (pHatRC > 1e-6) {
+					pairC = (cM * pHatRC) / max(cM * pHatRC + qM * pHatQC * jR2Q, 1e-8);
+				}
+			}
+		}
+		sCanonPairContrib[slot] = pairC;
+	}
+	barrier();
+
+	if (lid == 0u) {
+		uint   sIdx = sSurfelIdx;
+		Surfel s = sReceiver;
+		vec3   avgRad = sCanon.extra.rgb;
+		vec3   finalRad = avgRad;
+
+		if (enableRestir && push.restirBlendWeight > 0.0) {
+			// Combine canonical + neighbors via pairwise MIS (exact partition of unity)
+			float outWSum = 0.0;
+			float outMSum = 0.0;
+			SurfelReservoir outRes = surfelEmptyReservoir();
+
+			float mCanonSum = 1.0;
+			for (uint i = 0u; i < kCount; ++i) {
+				mCanonSum += sCanonPairContrib[i];
+				float rngI = surfelHash13(vec3(float(sIdx), float(i) * 3.17, float(push.frameIndex) + 2.1));
+				surfelRestirUpdate(outWSum, outMSum, outRes, sNeighborRes[i], sNeighborW[i], sNeighborRes[i].radAndM.w, rngI);
+			}
+
+			vec3  cDir;
+			float pHatRC = surfelRestirEvalTargetAtReceiver(sCanon, s.posRadius.xyz, s.normalAge.xyz, cDir);
+			float mCanon = mCanonSum * invDenom;
+			float wCanon = mCanon * pHatRC * sCanon.hitNormalAndW.w;
+			float rngC = surfelHash13(vec3(float(sIdx) + 5.7, float(push.frameIndex), 9.1));
+			surfelRestirUpdate(outWSum, outMSum, outRes, sCanon, wCanon, sCanon.radAndM.w, rngC);
+
+			if (outMSum > 0.0 && outWSum > 0.0) {
+				vec3  winDir;
+				float pHatFin = surfelRestirEvalTargetAtReceiver(outRes, s.posRadius.xyz, s.normalAge.xyz, winDir);
+				if (pHatFin > 1e-6) {
+					float finalW = outWSum / pHatFin;
+					float cosWin = max(dot(s.normalAge.xyz, winDir), 0.0);
+					vec3  restirIrr = outRes.radAndM.rgb * (cosWin / SURFEL_PI) * finalW;
+					if (!any(isnan(restirIrr)) && !any(isinf(restirIrr))) {
+						// Defensive blend with direct cosine+guiding batch cuts correlation/boiling further
+						finalRad = mix(avgRad, clamp(restirIrr, vec3(0.0), vec3(12.0)), clamp(push.restirBlendWeight, 0.0, 1.0));
+					}
+				}
+			}
+		}
+
+		SurfelMeta meta = uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[sIdx];
+		uint  selfTTL = (meta.flagsAndBin >> 16u) & 0xFFu;
+		uint  intCount = meta.integratedCount;
+		float dtFrames = (intCount == 0u)
+			? 1.0
+			: clamp(float((push.frameIndex >= meta.lastIntegratedFrame) ? (push.frameIndex - meta.lastIntegratedFrame) : 1u), 1.0, 8.0);
+		float age = max(s.normalAge.w, 1.0);
+
+		// Hue-preserving firefly clamp once settled
+		if (intCount >= 2u) {
+			float lumLong = surfelLuminance(s.irradianceLong.rgb);
+			float prevStd = sqrt(max(s.irradianceLong.w, 0.01));
+			float limit = max(lumLong + 6.0 * prevStd, max(lumLong * 4.0, 3.0)) * fireflyScale;
+			float fLum = surfelLuminance(finalRad);
+			if (fLum > limit) {
+				finalRad *= (limit / max(fLum, 1e-5));
+			}
+		}
+
+		if (intCount == 0u) {
+			vec3 seeded = (any(isnan(s.irradianceLong.rgb)) || any(isinf(s.irradianceLong.rgb)))
+				? finalRad
+				: s.irradianceLong.rgb;
+			vec3 initVal = mix(seeded, finalRad, 0.55);
+			s.irradianceShort.rgb = initVal;
+			s.irradianceLong.rgb = initVal;
+			s.irradianceLong.w = 0.08;
+			s.normalAge.w = max(age + 1.0, 2.0);
+		} else {
+			if (any(isnan(s.irradianceLong.rgb)) || any(isinf(s.irradianceLong.rgb)) ||
+				any(isnan(s.irradianceShort.rgb)) || any(isinf(s.irradianceShort.rgb))) {
+				s.irradianceLong.rgb = finalRad;
+				s.irradianceShort.rgb = finalRad;
+			}
+
+			float nEff = float(intCount) + 1.0;
+			float shortAlpha = clamp(max(1.0 / nEff, 0.20) * dtFrames, 0.20, 0.65);
+			vec3  newShort = mix(s.irradianceShort.rgb, finalRad, shortAlpha);
+
+			float lumNew = surfelLuminance(finalRad);
+			float lumLong = surfelLuminance(s.irradianceLong.rgb);
+			float lumShort = surfelLuminance(newShort);
+
+			float diff = lumNew - lumLong;
+			float variance = mix(s.irradianceLong.w, diff * diff, 0.10);
+			float stdDev = sqrt(max(variance, 1e-4));
+
+			float reactivity = clamp((abs(lumShort - lumLong) - stdDev) / max(stdDev, 0.05), 0.0, 1.0);
+			float baseLongAlpha = clamp(max(1.0 / nEff, 0.03) * dtFrames, 0.03, 0.22);
+			float longAlpha = mix(baseLongAlpha, 0.35, reactivity);
+
+			s.irradianceShort.rgb = newShort;
+			s.irradianceLong.rgb = mix(s.irradianceLong.rgb, finalRad, longAlpha);
+			s.irradianceLong.w = variance;
+			s.normalAge.w = min(age + 1.0, 255.0);
+
+			if (intCount >= 3u && selfTTL == 0u && reactivity > dirtyReactThresh &&
+				abs(lumShort - lumLong) > max(0.05, 1.5 * stdDev) && surfelIsValidCell(sCellIdx)) {
+				uint currBase = (push.frameIndex & 1u) * SURFEL_DIRTY_WORDS;
+				atomicOr(
+					uSurfelUintBufs[nonuniformEXT(push.cellDirtyIndex)].data[currBase + (sCellIdx >> 5u)],
+					1u << (sCellIdx & 31u)
+				);
+				selfTTL = 3u;
+			}
+		}
+
+		meta.lastIntegratedFrame = push.frameIndex;
+		meta.integratedCount = min(intCount + 1u, 65535u);
+		meta.flagsAndBin = (meta.flagsAndBin & 0x0000FFFFu) & ~SURFEL_FLAG_REENTERED;
+		meta.flagsAndBin |= (selfTTL << 16u);
+		uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[sIdx] = meta;
+		uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[sIdx] = s;
+	}
+}

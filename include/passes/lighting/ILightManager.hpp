@@ -7,6 +7,7 @@
 #include "constants.h"
 #include "IManager.hpp"
 #include "passes/lighting/Light.hpp"
+#include "passes/lighting/SurfelConfig.hpp"
 #include "types/ubo/LightingUBO.hpp"
 
 namespace brassica {
@@ -26,6 +27,9 @@ namespace brassica {
 		float     surfelGIEffort = constants::Class::Lighting::DefaultSurfelGIEffort;
 		float     surfelGIIntensity = constants::Class::Lighting::DefaultSurfelGIIntensity;
 		bool      debugVisualizeSurfelGI = constants::Class::Lighting::DefaultSurfelGIDebugVisualize;
+
+		SurfelCadenceSettings surfelCadence{};
+		SurfelRestirSettings  surfelRestir{};
 
 		bool      cycleEnabled = true;
 		float     cycleTime = constants::Class::Lighting::DefaultCycleTime;
@@ -202,6 +206,12 @@ namespace brassica {
 
 		virtual bool IsSurfelGIDebugVisualizeEnabled() const = 0;
 		virtual void SetSurfelGIDebugVisualizeEnabled(bool enable) = 0;
+
+		virtual SurfelCadenceSettings&       GetSurfelCadenceSettings() = 0;
+		virtual const SurfelCadenceSettings& GetSurfelCadenceSettings() const = 0;
+
+		virtual SurfelRestirSettings&       GetSurfelRestirSettings() = 0;
+		virtual const SurfelRestirSettings& GetSurfelRestirSettings() const = 0;
 
 		virtual DayNightCycle&       GetDayNightCycle() = 0;
 		virtual const DayNightCycle& GetDayNightCycle() const = 0;

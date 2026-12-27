@@ -1,0 +1,72 @@
+#version 460
+#include "surfel_common.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform SurfelRayCompactPushConstants {
+	uint surfelMetaIndex;
+	uint taskHeaderIndex;
+	uint rayTasksIndex;
+	uint maxSurfels;
+	uint maxTasks;
+	uint baseRays;
+	uint frameIndex;
+	uint pad0;
+}
+push;
+
+shared uint sTasks[64];
+shared uint sGroupCount;
+shared uint sGlobalBase;
+
+void main() {
+	uint lid = gl_LocalInvocationID.x;
+	uint idx = gl_GlobalInvocationID.x;
+
+	if (lid == 0u) {
+		sGroupCount = 0u;
+		sGlobalBase = 0u;
+	}
+	barrier();
+
+	if (idx < push.maxSurfels) {
+		SurfelMeta meta = uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[idx];
+		uint bin = meta.flagsAndBin & 0xFFu;
+		uint fadeState = (meta.flagsAndBin >> 8u) & 0xFFu;
+
+		if (bin > 0u && fadeState == 0u) {
+			SurfelTaskHeader h = uSurfelTaskHeaders[nonuniformEXT(push.taskHeaderIndex)].header;
+			uint  cutBin = (bin >= 14u) ? h.newCutoffBin : h.normCutoffBin;
+			float acceptProb = (bin >= 14u) ? h.newAcceptProb : h.normAcceptProb;
+
+			bool take = (bin > cutBin);
+			if (!take && bin == cutBin && acceptProb > 0.0) {
+				float r = surfelHash13(vec3(float(idx), float(push.frameIndex) * 0.731, float(bin)));
+				take = (r < acceptProb);
+			}
+
+			if (take) {
+				uint rays = clamp(surfelRaysForBin(bin, push.baseRays), 1u, SURFEL_RAYS_PER_SURFEL);
+				uint packed = (idx & 0x07FFFFFFu) | ((rays - 1u) << 27u);
+				uint localSlot = atomicAdd(sGroupCount, 1u);
+				if (localSlot < 64u) {
+					sTasks[localSlot] = packed;
+				}
+			}
+		}
+	}
+	barrier();
+
+	uint count = sGroupCount;
+	if (lid == 0u && count > 0u) {
+		sGlobalBase = atomicAdd(uSurfelTaskHeaders[nonuniformEXT(push.taskHeaderIndex)].header.taskCount, count);
+	}
+	barrier();
+
+	if (lid < count) {
+		uint dst = sGlobalBase + lid;
+		if (dst < push.maxTasks) {
+			uSurfelUintBufs[nonuniformEXT(push.rayTasksIndex)].data[dst] = sTasks[lid];
+		}
+	}
+}

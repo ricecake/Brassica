@@ -37,6 +37,8 @@ namespace brassica {
 			state.surfelGIEffort = _surfelGIEffort;
 			state.surfelGIIntensity = _surfelGIIntensity;
 			state.debugVisualizeSurfelGI = _debugVisualizeSurfelGI;
+			state.surfelCadence = _surfelCadence;
+			state.surfelRestir = _surfelRestir;
 
 			state.cycleEnabled = _cycle.enabled;
 			state.cycleTime = _cycle.time;
@@ -65,6 +67,8 @@ namespace brassica {
 			_surfelGIEffort = state.surfelGIEffort;
 			_surfelGIIntensity = state.surfelGIIntensity;
 			_debugVisualizeSurfelGI = state.debugVisualizeSurfelGI;
+			_surfelCadence = state.surfelCadence;
+			_surfelRestir = state.surfelRestir;
 
 			_cycle.enabled = state.cycleEnabled;
 			_cycle.time = state.cycleTime;
@@ -139,6 +143,14 @@ namespace brassica {
 
 		void SetSurfelGIDebugVisualizeEnabled(bool enable) override { _debugVisualizeSurfelGI = enable; }
 
+		SurfelCadenceSettings& GetSurfelCadenceSettings() override { return _surfelCadence; }
+
+		const SurfelCadenceSettings& GetSurfelCadenceSettings() const override { return _surfelCadence; }
+
+		SurfelRestirSettings& GetSurfelRestirSettings() override { return _surfelRestir; }
+
+		const SurfelRestirSettings& GetSurfelRestirSettings() const override { return _surfelRestir; }
+
 		DayNightCycle& GetDayNightCycle() override { return _cycle; }
 
 		const DayNightCycle& GetDayNightCycle() const override { return _cycle; }
@@ -202,6 +214,8 @@ namespace brassica {
 		float _surfelGIEffort = constants::Class::Lighting::DefaultSurfelGIEffort;
 		float _surfelGIIntensity = constants::Class::Lighting::DefaultSurfelGIIntensity;
 		bool  _debugVisualizeSurfelGI = constants::Class::Lighting::DefaultSurfelGIDebugVisualize;
+		SurfelCadenceSettings _surfelCadence{};
+		SurfelRestirSettings  _surfelRestir{};
 	};
 
 } // namespace brassica

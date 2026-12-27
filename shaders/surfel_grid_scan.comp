@@ -4,11 +4,14 @@
 layout(local_size_x = 512) in;
 
 layout(push_constant) uniform SurfelGridScanPushConstants {
-	uint gridCountsIndex;
-	uint gridOffsetsIndex;
-	uint gridCursorsIndex;
-	uint scanScratchIndex;
-	uint stage; // 0 = local block scan, 1 = scan blockSums, 2 = add block offsets & clear cursors
+	uint  gridCountsIndex;
+	uint  gridOffsetsIndex;
+	uint  gridCursorsIndex;
+	uint  scanScratchIndex;
+	uint  guidingIndex;
+	uint  stage; // 0 = local block scan, 1 = scan blockSums, 2 = add block offsets & clear cursors
+	float guidingDecay;
+	uint  pad1;
 }
 push;
 
@@ -26,6 +29,18 @@ void main() {
 					uSurfelUintBufs[nonuniformEXT(push.scanScratchIndex)].data[wid];
 			}
 			uSurfelUintBufs[nonuniformEXT(push.gridCursorsIndex)].data[gid] = 0u;
+
+			if (push.guidingIndex > 0u) {
+				float decay = clamp(push.guidingDecay, 0.5, 0.999);
+				uint gBase = gid * 16u;
+				for (uint b = 0u; b < 16u; ++b) {
+					uint v = uSurfelUintBufs[nonuniformEXT(push.guidingIndex)].data[gBase + b];
+					if (v != 0u) {
+						uint decayed = uint(float(v) * decay);
+						uSurfelUintBufs[nonuniformEXT(push.guidingIndex)].data[gBase + b] = (decayed == v) ? (v - 1u) : decayed;
+					}
+				}
+			}
 		}
 		return;
 	}

@@ -20,6 +20,7 @@ layout(push_constant) uniform SurfelSpawnPushConstants {
 	uint  maxActiveSurfels;
 	uint  maxGridListEntries;
 	uint  ambientProbeIndex;
+	uint  surfelMetaIndex;
 }
 push;
 
@@ -192,6 +193,13 @@ void main() {
 			// Keep initial variance at 1.0 so scheduling/MSME still rushes real traced rays in.
 			ns.irradianceLong = vec4(averageIrradiance, 1.0);
 			uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[newSurfelIdx] = ns;
+
+			SurfelMeta nm;
+			nm.lastIntegratedFrame = uFrameIndex;
+			nm.integratedCount = 0u;
+			nm.flagsAndBin = 15u; // newborn bin 15 -> eligible in Pass 4c on frame 0
+			nm.reserved = 0u;
+			uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[newSurfelIdx] = nm;
 
 			float initDepth = radius * 8.0;
 			for (uint m = 0u; m < 16u; ++m) {

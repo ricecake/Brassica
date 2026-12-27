@@ -154,6 +154,28 @@ namespace brassica {
 				constexpr float         SurfelInnerHalfExtent = 8.0f; // 1.0m inner cells (16m x 16m x 16m)
 				constexpr float         SurfelOuterScaleBase = 1.0f + (2.0f / static_cast<float>(SurfelOuterUV)); // 1.125 (cubic cells)
 				constexpr float         SurfelMinRadius = 0.35f;
+				constexpr std::uint32_t SurfelPriorityBins = 16u;
+				constexpr std::uint32_t SurfelEvictFadeFrames = 6u;
+				constexpr std::uint32_t SurfelDormantFrames = 20u;
+				constexpr std::uint32_t SurfelDirtyWordsPerSide = (SurfelTotalCells + 31u) / 32u; // 3,968
+				constexpr std::uint32_t SurfelMaxRayTasks = 16384u;
+
+				// Surfel Update Cadence & Guiding Defaults
+				constexpr float         DefaultSurfelRayBudgetScale = 1.0f;
+				constexpr float         DefaultSurfelMaintenanceFloor = 0.25f;
+				constexpr float         DefaultSurfelGuidingDecay = 0.875f;
+				constexpr float         DefaultSurfelFireflyClampScale = 1.0f;
+				constexpr float         DefaultSurfelDirtyReactivity = 0.65f;
+
+				// Surfel ReSTIR GI & Local RIS Defaults
+				constexpr bool          DefaultSurfelRestirEnabled = true;
+				constexpr bool          DefaultSurfelRestirLocalRISEnabled = true;
+				constexpr std::uint32_t SurfelRestirMaxTemporalM = 12u;
+				constexpr std::uint32_t SurfelRestirMaxAgeFrames = 6u;
+				constexpr std::uint32_t SurfelRestirSpatialNeighbors = 3u;
+				constexpr float         SurfelRestirSpatialMaxCamDist = 64.0f; // finite hit-point reuse cutoff (meters)
+				constexpr float         SurfelRestirMaxJacobian = 4.0f;
+				constexpr float         DefaultSurfelRestirBlendWeight = 0.50f;
 
 				// Lightning Defaults (DefaultLightningBranchProbability/DefaultLightningColor()
 				// aren't consumed yet -- reserved for the branching/color-variety work still to

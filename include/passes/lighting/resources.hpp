@@ -46,7 +46,7 @@ namespace brassica {
 		[[nodiscard]] graph::ResourceDesc Desc(const graph::FrameContext&) const {
 			return graph::ResourceDesc{
 				.kind = graph::ResourceDesc::Kind::Buffer,
-				.usageMask = static_cast<std::uint32_t>(kUsage),
+				.usageMask = static_cast<std::uint32_t>(Derived::kUsage),
 				.byteSize = Derived::kByteSize,
 				.hostAccess = kHostAccess,
 				.persistent = true,
@@ -95,6 +95,61 @@ namespace brassica {
 	struct SurfelScanScratchBuffer: SurfelPersistentBuffer<SurfelScanScratchBuffer> {
 		static constexpr std::uint64_t kByteSize =
 			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelNumScanBlocks) * 4ull;
+	};
+
+	// Per-surfel metadata: { lastIntegratedFrame, integratedCount, flagsAndBin, reserved } = 16 bytes
+	struct SurfelMetaBuffer: SurfelPersistentBuffer<SurfelMetaBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelMaxCount) * 16ull;
+	};
+
+	// Ping-pong sparse screen-space coverage votes (prev/curr)
+	struct SurfelCoverageBuffer: SurfelPersistentBuffer<SurfelCoverageBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			2ull * static_cast<std::uint64_t>(constants::Class::Lighting::SurfelMaxCount) * 4ull;
+	};
+
+	// Ping-pong 1-bit cell dirty bitset
+	struct SurfelCellDirtyBuffer: SurfelPersistentBuffer<SurfelCellDirtyBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			2ull * static_cast<std::uint64_t>(constants::Class::Lighting::SurfelDirtyWordsPerSide) * 4ull;
+	};
+
+	// Workgroup priority histogram (16 bins)
+	struct SurfelPriorityHistBuffer: SurfelPersistentBuffer<SurfelPriorityHistBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelPriorityBins) * 4ull;
+	};
+
+	// Indirect dispatch command + budget cutoffs header (32 bytes)
+	struct SurfelTaskHeaderBuffer: SurfelPersistentBuffer<SurfelTaskHeaderBuffer> {
+		static constexpr vk::BufferUsageFlags kUsage = vk::BufferUsageFlagBits::eStorageBuffer |
+			vk::BufferUsageFlagBits::eIndirectBuffer | vk::BufferUsageFlagBits::eTransferDst;
+		static constexpr std::uint64_t kByteSize = 32ull;
+	};
+
+	// Compacted ray integration tasks: packed (surfelIdx | ((rayCount - 1) << 27))
+	struct SurfelRayTasksBuffer: SurfelPersistentBuffer<SurfelRayTasksBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelMaxRayTasks) * 4ull;
+	};
+
+	// Per-cell 16-bin octahedral directional guiding weights
+	struct SurfelGuidingBuffer: SurfelPersistentBuffer<SurfelGuidingBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelTotalCells) * 16ull * 4ull;
+	};
+
+	// Persistent temporal-only ReSTIR GI reservoir pool (64 bytes per surfel)
+	struct SurfelReservoirBuffer: SurfelPersistentBuffer<SurfelReservoirBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelMaxCount) * 64ull;
+	};
+
+	// Per-frame active task scratch reservoirs for read-only spatial reuse (64 bytes per task)
+	struct SurfelReservoirScratchBuffer: SurfelPersistentBuffer<SurfelReservoirScratchBuffer> {
+		static constexpr std::uint64_t kByteSize =
+			static_cast<std::uint64_t>(constants::Class::Lighting::SurfelMaxRayTasks) * 64ull;
 	};
 
 	// 96-byte persistent GPU ambient probe (AmbientProbeData: L1 SH R/G/B + skySummary + groundUpwelling + cloudMeta)
