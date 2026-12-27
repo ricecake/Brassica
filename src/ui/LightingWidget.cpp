@@ -183,16 +183,11 @@ namespace brassica::ui {
 						);
 						ImGui::SliderFloat("Speed Up", &layer.speedUp, 0.1f, 10.0f);
 						ImGui::SliderFloat("Speed Down", &layer.speedDown, 0.1f, 10.0f);
-						ImGui::SliderFloat("Min EV100", &m_minEV100[layerIdx], -20.0f, 20.0f, "%.1f");
-						ImGui::SliderFloat("Max EV100", &m_maxEV100[layerIdx], -20.0f, 20.0f, "%.1f");
-						// EV100 -> exposure, recomputed every frame so it stays in sync with
-						// targetLuminance regardless of which slider last changed (matches
-						// the boidish source's BloomEffect::Apply, which recalculates this
-						// every frame rather than only on edit).
-						layer.minExposure = layer.targetLuminance /
-							(1.2f * std::pow(2.0f, m_maxEV100[layerIdx]));
-						layer.maxExposure = layer.targetLuminance /
-							(1.2f * std::pow(2.0f, m_minEV100[layerIdx]));
+						ImGui::SliderFloat("Min EV100", &s_exposureMinEV100[layerIdx], -20.0f, 20.0f, "%.1f");
+						ImGui::SliderFloat("Max EV100", &s_exposureMaxEV100[layerIdx], -20.0f, 20.0f, "%.1f");
+						// Also refreshed unconditionally in Engine::DrawFrame so collapsed layer
+						// menus never leave stale minExposure/maxExposure bounds on the GPU.
+						ApplyExposureEV100Bounds(static_cast<std::size_t>(layerIdx), layer);
 						ImGui::SliderFloat("Center Weight", &layer.centerWeightTightness, 0.0f, 10.0f);
 						ImGui::SliderFloat2("Focus Point", &layer.focusPoint.x, 0.0f, 1.0f);
 						ImGui::SliderFloat("Histogram Low Cutoff", &layer.histogramLowCutoff, 0.0f, 1.0f);

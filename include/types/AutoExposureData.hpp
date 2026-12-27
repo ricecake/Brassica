@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -189,6 +190,31 @@ namespace brassica {
 
 	constexpr std::size_t kMaxExposureLayers = 8;
 
+	// Host-side EV100 auto-exposure limits (kept outside ExposureDataHost/LayerDataHost so the
+	// std430 GPU buffer layout stays untouched). Converted to minExposure/maxExposure every frame
+	// during Engine::DrawFrame's sync (and at initial buffer seed) instead of only when
+	// LightingWidget's per-layer TreeNode happens to be expanded.
+	constexpr float kDefaultMinEV100 = -10.0f;
+	constexpr float kDefaultMaxEV100 = 20.0f;
+
+	inline std::array<float, kMaxExposureLayers> s_exposureMinEV100{
+		kDefaultMinEV100, kDefaultMinEV100, kDefaultMinEV100, kDefaultMinEV100,
+		kDefaultMinEV100, kDefaultMinEV100, kDefaultMinEV100, kDefaultMinEV100
+	};
+	inline std::array<float, kMaxExposureLayers> s_exposureMaxEV100{
+		kDefaultMaxEV100, kDefaultMaxEV100, kDefaultMaxEV100, kDefaultMaxEV100,
+		kDefaultMaxEV100, kDefaultMaxEV100, kDefaultMaxEV100, kDefaultMaxEV100
+	};
+
+	inline float ComputeExposureFromEV100(float targetLuminance, float ev100) {
+		return targetLuminance / (1.2f * std::pow(2.0f, ev100));
+	}
+
+	inline void ApplyExposureEV100Bounds(std::size_t layerIdx, LayerDataHost& layer) {
+		layer.minExposure = ComputeExposureFromEV100(layer.targetLuminance, s_exposureMaxEV100[layerIdx]);
+		layer.maxExposure = ComputeExposureFromEV100(layer.targetLuminance, s_exposureMinEV100[layerIdx]);
+	}
+
 	// Host-side mirror of the single persistent AutoExposureStateBuffer (Engine.cpp) -- NOT
 	// allocated per-FRAME_OVERLAP-slot, unlike ExposureDataHost below. Only ever used for the
 	// one-time zero/default seed at buffer creation and for s_exposureStateReadback's debug
@@ -209,7 +235,11 @@ namespace brassica {
 			if (static_cast<std::size_t>(numLayers) >= kMaxExposureLayers) {
 				return false;
 			}
-			layers[static_cast<std::size_t>(numLayers)] = ExposureLayerHost{};
+			const auto idx = static_cast<std::size_t>(numLayers);
+			layers[idx] = ExposureLayerHost{};
+			s_exposureMinEV100[idx] = kDefaultMinEV100;
+			s_exposureMaxEV100[idx] = kDefaultMaxEV100;
+			ApplyExposureEV100Bounds(idx, layers[idx].data);
 			++numLayers;
 			return true;
 		}
@@ -220,6 +250,8 @@ namespace brassica {
 			}
 			for (std::size_t i = index; i + 1 < static_cast<std::size_t>(numLayers); ++i) {
 				layers[i] = layers[i + 1];
+				s_exposureMinEV100[i] = s_exposureMinEV100[i + 1];
+				s_exposureMaxEV100[i] = s_exposureMaxEV100[i + 1];
 			}
 			--numLayers;
 		}

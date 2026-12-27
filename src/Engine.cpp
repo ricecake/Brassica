@@ -1853,6 +1853,7 @@ ubo.realDeltaTime           = realDeltaTime;
 			auto* mappedExposure = static_cast<ExposureDataHost*>(autoExposureMapped[activeFrame]);
 			mappedExposure->numLayers = s_exposureData.numLayers;
 			for (std::int32_t i = 0; i < s_exposureData.numLayers; ++i) {
+				ApplyExposureEV100Bounds(static_cast<std::size_t>(i), s_exposureData.layers[i].data);
 				SyncAutoExposureTunables(mappedExposure->layers[i].data, s_exposureData.layers[i].data);
 				mappedExposure->layers[i].targetDepth = s_exposureData.layers[i].targetDepth;
 				mappedExposure->layers[i].falloffWidth = s_exposureData.layers[i].falloffWidth;
@@ -2509,6 +2510,12 @@ ubo.realDeltaTime           = realDeltaTime;
 			// compute shader's own histogram/adaptedLuminance/EMA accumulation only makes sense
 			// starting from s_exposureData's zeroed statistics, not whatever VMA handed back.
 			if (autoExposureMapped[i]) {
+				for (std::int32_t layerIdx = 0; layerIdx < s_exposureData.numLayers; ++layerIdx) {
+					ApplyExposureEV100Bounds(
+						static_cast<std::size_t>(layerIdx),
+						s_exposureData.layers[static_cast<std::size_t>(layerIdx)].data
+					);
+				}
 				std::memcpy(autoExposureMapped[i], &s_exposureData, sizeof(ExposureDataHost));
 			}
 			createBufferHelper(
