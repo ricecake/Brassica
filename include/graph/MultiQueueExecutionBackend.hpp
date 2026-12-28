@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "EngineConstants.hpp"
+#include "render/DebugLabel.hpp"
 #include "graph/BarrierTranslator.hpp"
 #include "graph/Graph.hpp"
 #include "graph/PhysicalExecutionBackend.hpp"
@@ -110,6 +111,9 @@ namespace brassica::graph {
 				queryInfo.setQueryCount(static_cast<std::uint32_t>(FRAME_OVERLAP * kMaxBatchesPerFrame * 2));
 				m_queryPool = device.createQueryPool(queryInfo);
 			}
+			m_supportsDebugLabels = queueFamily < familyProps.size() &&
+				(familyProps[queueFamily].queueFlags &
+				(vk::QueueFlagBits::eGraphics | vk::QueueFlagBits::eCompute)) != vk::QueueFlags{};
 		}
 
 		void Destroy() {
@@ -173,6 +177,7 @@ namespace brassica::graph {
 		[[nodiscard]] std::size_t ActiveSlot() const { return m_activeSlot; }
 
 		[[nodiscard]] bool SupportsTimestamps() const { return m_timestampsSupported; }
+		[[nodiscard]] bool SupportsDebugLabels() const { return m_supportsDebugLabels; }
 
 		// Writes a start timestamp for one batch (design plan's S5: "per-batch
 		// vkCmdWriteTimestamp2") into this frame's active slot's query range, resetting that
@@ -377,6 +382,7 @@ namespace brassica::graph {
 		static constexpr std::uint32_t    kMaxBatchesPerFrame = 32;
 		vk::QueryPool                     m_queryPool{};
 		bool                              m_timestampsSupported = false;
+		bool m_supportsDebugLabels = false;
 		float                             m_timestampPeriodNs = 1.0f;
 		std::array<std::uint32_t, FRAME_OVERLAP> m_batchCountInSlot{};
 		bool                              m_queryPoolResetThisFrame = false;
@@ -506,8 +512,11 @@ namespace brassica::graph {
 				Lane(ExecutionDomain::Graphics).AddWait(*externalSync.waitSemaphore, 0, externalSync.waitStage);
 			}
 			EnsureJoined(ExecutionDomain::Graphics);
-			ZeroInitializeUndefinedReads(graphicsCmd, registry, graph);
-			ZeroInitializeInactiveReads(graphicsCmd, registry, graph);
+			{
+				auto label = brassica::render::ScopedDebugLabel(graphicsCmd, "ZeroInit", brassica::render::LabelColor::ZeroInit, Lane(ExecutionDomain::Graphics).SupportsDebugLabels());
+				ZeroInitializeUndefinedReads(graphicsCmd, registry, graph);
+				ZeroInitializeInactiveReads(graphicsCmd, registry, graph);
+			}
 			for (ResourceId key : ClearedKeysThisFrame(graph, registry)) {
 				m_hazards.RecordTouch(
 					registry.ResolveId(key),
@@ -754,6 +763,8 @@ namespace brassica::graph {
 
 			for (std::size_t nodeIndex : stage.nodes) {
 				const auto& recipe = recipes[nodeIndex];
+				auto name = graph.Nodes()[nodeIndex].Descriptor().name;
+				auto label = brassica::render::ScopedDebugLabel(cmd, name, brassica::render::LabelColor::DomainLabelColor(recipe.domain), Lane(recipe.domain).SupportsDebugLabels());
 				const bool  activeRendering = DynamicRenderingWrapper::Begin(cmd, registry, recipe);
 				nodeCtx.cmd = CommandBuffer{static_cast<void*>(static_cast<VkCommandBuffer>(cmd))};
 				nodeCtx.insideRendering = activeRendering;
