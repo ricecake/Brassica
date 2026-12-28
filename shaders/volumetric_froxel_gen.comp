@@ -888,7 +888,7 @@ void main() {
 	);
 
 	float camWaterLevel = u_waterLevel;
-	if (isValidBindlessIndex(idx.terrainBiomeIndex)) {
+	if (isValidBindlessIndex(idx.terrainBiomeIndex) || uTerrainSSBOIndices.x > 0u) {
 		vec4 camBiome = sampleTerrainBiome(idx.terrainBiomeIndex, getCameraPos().xz, 0u, TerrainTextureDim);
 		camWaterLevel = camBiome.g;
 	}
@@ -949,7 +949,7 @@ void main() {
 			}
 
 			float localWaterLevel = u_waterLevel;
-			if (isValidBindlessIndex(idx.terrainBiomeIndex)) {
+			if (isValidBindlessIndex(idx.terrainBiomeIndex) || uTerrainSSBOIndices.x > 0u) {
 				uint lodLevel   = terrainClipmapLevelFor(worldPos.xz, TerrainTextureDim, TerrainLodLevels);
 				uint clampedLod = min(lodLevel, TerrainLodLevels - 1u);
 				vec4 biomeSample = sampleTerrainBiome(idx.terrainBiomeIndex, worldPos.xz, clampedLod, TerrainTextureDim);

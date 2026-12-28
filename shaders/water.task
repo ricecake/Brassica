@@ -37,7 +37,7 @@ taskPayloadSharedEXT WaterTaskPayload payload;
 shared uint meshletCount;
 
 float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
-	if (params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) {
+	if ((params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) && uTerrainSSBOIndices.x == 0u) {
 		return 0.0;
 	}
 	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);

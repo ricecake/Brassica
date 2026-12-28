@@ -78,6 +78,7 @@ namespace brassica {
 			r.Read<WeatherTexture>();
 			r.Read<ClimateBiomeTexture>();
 			r.Read<WeatherEffectTexture>();
+			r.Read<TerrainPageTableSlotBuffer>();
 			r.Read<TerrainChunkPositionBuffer>();
 			r.Read<TerrainChunkMetaBuffer>();
 		}

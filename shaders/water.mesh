@@ -46,7 +46,7 @@ layout(location = 2) out float outWaveCrest[];
 // loopPhase:      normalized [0, 1) loop timer; integer cycle counts guarantee seamless time looping
 
 float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
-	if (params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) {
+	if ((params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) && uTerrainSSBOIndices.x == 0u) {
 		return 0.0;
 	}
 	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
@@ -54,10 +54,13 @@ float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
 }
 
 float getTerrainBedHeight(vec2 worldXZ, uint lodLevel) {
-	if (params.minMaxIndex == 0u || params.minMaxIndex == 0xFFFFFFFFu) {
+	if ((params.minMaxIndex == 0u || params.minMaxIndex == 0xFFFFFFFFu) && uTerrainSSBOIndices.x == 0u) {
 		return 0.0 - 50.0;
 	}
 	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
+	if (params.minMaxIndex == 0u || params.minMaxIndex == 0xFFFFFFFFu) {
+		return sampleTerrainClipmap(0u, worldXZ, sampleLOD, params.gridParams.w).r;
+	}
 	return sampleTerrainMinMax(params.minMaxIndex, worldXZ, sampleLOD, params.gridParams.w).x;
 }
 
