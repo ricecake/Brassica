@@ -124,6 +124,7 @@ namespace brassica {
 			r.Modify<AboveWaterParticleIndirectBuffer>();
 			r.Create<UnderwaterParticleAliveBuffer>();
 			r.Modify<UnderwaterParticleIndirectBuffer>();
+			r.Read<TerrainPageTableSlotBuffer>();
 			r.Read<TerrainChunkPositionBuffer>();
 			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<WeatherTexture>();

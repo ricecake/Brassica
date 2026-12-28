@@ -55,6 +55,10 @@ layout(std140, set = 0, binding = 0) uniform FrameUBO {
 	uint  uTimeMs;
 	float uDeltaTime;
 	float uRealDeltaTime;
+
+	// Global bindless SSBO indices for O(1) terrain chunk sampling (0 = unavailable):
+	// x = pageTableSlotBuf, y = posBuf, z = attrBuf, w = metaBuf
+	uvec4 uTerrainSSBOIndices;
 };
 
 // --- Morton helpers (X = even bits, Z = odd bits) ---

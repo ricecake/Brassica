@@ -108,6 +108,7 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 			r.Modify<GBufferMaterial>().AnyOrder();
 			r.Modify<GBufferDepth>().AnyOrder();
 			r.Read<MaterialBuffer>();
+			r.Read<TerrainPageTableSlotBuffer>();
 			r.Read<TerrainChunkPositionBuffer>();
 			r.Read<TerrainChunkAttributeBuffer>();
 			r.Read<TerrainChunkMetaBuffer>();

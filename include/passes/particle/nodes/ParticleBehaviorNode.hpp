@@ -120,6 +120,7 @@ namespace brassica {
 			r.Read<UnderwaterParticleIndirectBuffer>();
 			r.Read<ParticleGridHeadsBuffer>();
 			r.Read<ParticleGridNextBuffer>();
+			r.Read<TerrainPageTableSlotBuffer>();
 			r.Read<TerrainChunkPositionBuffer>();
 			r.Read<TerrainChunkMetaBuffer>();
 			// Firefly particles atomic-claim a slot in GpuLightsBuffer and write real dynamic

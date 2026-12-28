@@ -138,6 +138,7 @@ namespace brassica {
 			// depth attachment, that test had nothing to test against (see
 			// ResourceRealization::asAttachment's comment for the bug this fixes).
 			r.Read<GBufferDepth>().AsAttachment();
+			r.Read<TerrainPageTableSlotBuffer>();
 			r.Read<TerrainChunkPositionBuffer>();
 			r.Read<TerrainChunkAttributeBuffer>();
 			r.Read<TerrainChunkMetaBuffer>();

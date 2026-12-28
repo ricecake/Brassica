@@ -55,7 +55,7 @@ TerrainSurface sampleTerrainSurface(
 	float dropOff = terrainDropOff(worldXZ);
 
 	// 1. Elevation & normal
-	vec4 clipSample = (clipmapIndex > 0u && clipmapIndex != 0xFFFFFFFFu)
+	vec4 clipSample = ((clipmapIndex > 0u && clipmapIndex != 0xFFFFFFFFu) || uTerrainSSBOIndices.x > 0u)
 		? sampleTerrainClipmap(clipmapIndex, worldXZ, mip, textureDim)
 		: vec4(0.0);
 	s.rawHeight    = clipSample.r;

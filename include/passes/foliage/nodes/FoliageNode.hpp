@@ -174,6 +174,7 @@ namespace brassica {
 			r.Modify<GBufferAlbedo>().AnyOrder();
 			r.Modify<GBufferDepth>().AnyOrder();
 			r.ReadPrevious<HiZTexture>();
+			r.Read<TerrainPageTableSlotBuffer>();
 			r.Read<TerrainChunkPositionBuffer>();
 			r.Read<TerrainChunkAttributeBuffer>();
 			r.Read<TerrainChunkMetaBuffer>();

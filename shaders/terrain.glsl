@@ -8,6 +8,159 @@
 #include "terrain_dirty.glsl"
 #include "helpers/climate_sample.glsl"
 
+// ============================================================================
+// O(1) Toroidal SSBO Terrain Sampling (driven by FrameUBO uTerrainSSBOIndices)
+// ============================================================================
+const uint  kTerrainSSBO_ChunkDim     = 17u;
+const uint  kTerrainSSBO_VertsPerChunk = 289u;
+const uint  kTerrainSSBO_ChunksPerRow = 16u;
+const int   kTerrainSSBO_RowMask      = 15;
+const uint  kTerrainSSBO_NumLODs      = 12u;
+const float kTerrainSSBO_BaseChunkSize = 32.0;
+
+struct TerrainSSBOAttr {
+	vec4 normalAndBiome;
+	vec4 materialAndVar;
+};
+
+struct TerrainSSBOMeta {
+	vec2  worldOriginXZ;
+	float minHeight;
+	float maxHeight;
+	int   coordX;
+	int   coordZ;
+	uint  lod;
+	uint  flags;
+};
+
+layout(set = 1, binding = 6, std430) readonly buffer TerrainSSBO_PageTableArray {
+	uint slots[];
+}
+uTerrainSSBO_PageTable[];
+
+layout(set = 1, binding = 6, std430) readonly buffer TerrainSSBO_PosArray {
+	vec4 positions[];
+}
+uTerrainSSBO_Pos[];
+
+layout(set = 1, binding = 6, std430) readonly buffer TerrainSSBO_AttrArray {
+	TerrainSSBOAttr attrs[];
+}
+uTerrainSSBO_Attr[];
+
+layout(set = 1, binding = 6, std430) readonly buffer TerrainSSBO_MetaArray {
+	TerrainSSBOMeta chunks[];
+}
+uTerrainSSBO_Meta[];
+
+// Finds the finest resident toroidal chunk covering worldXZ starting at minLod.
+// Returns physicalSlot (0xFFFFFFFF if none resident) and outputs chunkSize & local grid UV [0..16].
+uint findTerrainSSBOChunk(vec2 worldXZ, uint minLod, out float outChunkSize, out vec2 outGridCoord, out uint outLod) {
+	outChunkSize = kTerrainSSBO_BaseChunkSize;
+	outGridCoord = vec2(0.0);
+	outLod = 0u;
+	if (uTerrainSSBOIndices.x == 0u || uTerrainSSBOIndices.y == 0u || uTerrainSSBOIndices.z == 0u) {
+		return 0xFFFFFFFFu;
+	}
+
+	vec2 camXZ = getCameraPos().xz;
+	uint startLod = min(minLod, kTerrainSSBO_NumLODs - 1u);
+	for (uint lod = startLod; lod < kTerrainSSBO_NumLODs; ++lod) {
+		float chunkSize = kTerrainSSBO_BaseChunkSize * exp2(float(lod));
+		int   camCellX = int(floor(camXZ.x / chunkSize));
+		int   camCellZ = int(floor(camXZ.y / chunkSize));
+		int   cellX = int(floor(worldXZ.x / chunkSize));
+		int   cellZ = int(floor(worldXZ.y / chunkSize));
+
+		if (cellX >= camCellX - 8 && cellX < camCellX + 8 &&
+		    cellZ >= camCellZ - 8 && cellZ < camCellZ + 8) {
+			uint tx = uint(cellX & kTerrainSSBO_RowMask);
+			uint tz = uint(cellZ & kTerrainSSBO_RowMask);
+			uint virtualId = lod * (kTerrainSSBO_ChunksPerRow * kTerrainSSBO_ChunksPerRow) +
+			                 tz * kTerrainSSBO_ChunksPerRow + tx;
+			uint phys = uTerrainSSBO_PageTable[nonuniformEXT(uTerrainSSBOIndices.x)].slots[virtualId];
+			if (phys != 0xFFFFFFFFu) {
+				vec2 originXZ = vec2(float(cellX) * chunkSize, float(cellZ) * chunkSize);
+				vec2 localUV = clamp((worldXZ - originXZ) / chunkSize, vec2(0.0), vec2(1.0));
+				outChunkSize = chunkSize;
+				outGridCoord = localUV * float(kTerrainSSBO_ChunkDim - 1u);
+				outLod = lod;
+				return phys;
+			}
+		}
+	}
+	return 0xFFFFFFFFu;
+}
+
+bool sampleTerrainSSBO(
+	vec2      worldXZ,
+	uint      minLod,
+	out float outHeight,
+	out float outVariance,
+	out vec3  outNormal,
+	out vec4  outBiomeWaterRidgeSub
+) {
+	float chunkSize;
+	vec2  gridCoord;
+	uint  actualLod;
+	uint  phys = findTerrainSSBOChunk(worldXZ, minLod, chunkSize, gridCoord, actualLod);
+	if (phys == 0xFFFFFFFFu) {
+		outHeight = 0.0;
+		outVariance = 0.0;
+		outNormal = vec3(0.0, 1.0, 0.0);
+		outBiomeWaterRidgeSub = vec4(0.5, 0.0, 0.0, 0.0);
+		return false;
+	}
+
+	uint i0 = min(uint(floor(gridCoord.x)), kTerrainSSBO_ChunkDim - 2u);
+	uint j0 = min(uint(floor(gridCoord.y)), kTerrainSSBO_ChunkDim - 2u);
+	float fx = clamp(gridCoord.x - float(i0), 0.0, 1.0);
+	float fz = clamp(gridCoord.y - float(j0), 0.0, 1.0);
+
+	uint base = phys * kTerrainSSBO_VertsPerChunk;
+	uint idx00 = base + j0 * kTerrainSSBO_ChunkDim + i0;
+	uint idx10 = idx00 + 1u;
+	uint idx01 = idx00 + kTerrainSSBO_ChunkDim;
+	uint idx11 = idx01 + 1u;
+
+	uint posIdx = uTerrainSSBOIndices.y;
+	uint attrIdx = uTerrainSSBOIndices.z;
+
+	float h00 = uTerrainSSBO_Pos[nonuniformEXT(posIdx)].positions[idx00].w;
+	float h10 = uTerrainSSBO_Pos[nonuniformEXT(posIdx)].positions[idx10].w;
+	float h01 = uTerrainSSBO_Pos[nonuniformEXT(posIdx)].positions[idx01].w;
+	float h11 = uTerrainSSBO_Pos[nonuniformEXT(posIdx)].positions[idx11].w;
+	outHeight = mix(mix(h00, h10, fx), mix(h01, h11, fx), fz);
+
+	TerrainSSBOAttr a00 = uTerrainSSBO_Attr[nonuniformEXT(attrIdx)].attrs[idx00];
+	TerrainSSBOAttr a10 = uTerrainSSBO_Attr[nonuniformEXT(attrIdx)].attrs[idx10];
+	TerrainSSBOAttr a01 = uTerrainSSBO_Attr[nonuniformEXT(attrIdx)].attrs[idx01];
+	TerrainSSBOAttr a11 = uTerrainSSBO_Attr[nonuniformEXT(attrIdx)].attrs[idx11];
+
+	vec4 nb = mix(mix(a00.normalAndBiome, a10.normalAndBiome, fx),
+	              mix(a01.normalAndBiome, a11.normalAndBiome, fx), fz);
+	vec4 mv = mix(mix(a00.materialAndVar, a10.materialAndVar, fx),
+	              mix(a01.materialAndVar, a11.materialAndVar, fx), fz);
+
+	float nLen = length(nb.xyz);
+	outNormal = (nLen > 1e-5) ? (nb.xyz / nLen) : vec3(0.0, 1.0, 0.0);
+	outVariance = mv.w;
+	outBiomeWaterRidgeSub = vec4(nb.w, mv.x, mv.y, mv.z);
+	return true;
+}
+
+vec2 sampleTerrainSSBOMinMax(vec2 worldXZ, uint minLod) {
+	float chunkSize;
+	vec2  gridCoord;
+	uint  actualLod;
+	uint  phys = findTerrainSSBOChunk(worldXZ, minLod, chunkSize, gridCoord, actualLod);
+	if (phys == 0xFFFFFFFFu || uTerrainSSBOIndices.w == 0u) {
+		return vec2(-200.0, 1500.0);
+	}
+	TerrainSSBOMeta m = uTerrainSSBO_Meta[nonuniformEXT(uTerrainSSBOIndices.w)].chunks[phys];
+	return vec2(m.minHeight, m.maxHeight);
+}
+
 // Toroidal UV mapping helper for terrain clipmap textures
 vec2 sampleToroidalUV(vec2 worldXZ, uint level, uint textureDim) {
     float baseTexelSize = (getBaseTexelSize() > 0.0) ? getBaseTexelSize() : 0.5;
@@ -24,12 +177,21 @@ vec2 sampleToroidalUV(vec2 worldXZ, uint level, uint textureDim) {
 }
 
 // Sample terrain clipmap (r = height, g = variance, ba = octahedral encoded normal)
+// Falls back to O(1) SSBO chunk buffers when clipmapIndex == 0u (legacy clipmap retired).
 vec4 sampleTerrainClipmap(
 	uint  clipmapIndex,
 	vec2  worldXZ,
 	uint  level,
 	uint  textureDim
 ) {
+	if (clipmapIndex == 0u) {
+		float h, var;
+		vec3  n;
+		vec4  brs;
+		sampleTerrainSSBO(worldXZ, level, h, var, n, brs);
+		vec2 oct = directionToOctahedralUV(n);
+		return vec4(h, var, oct.x, oct.y);
+	}
 	vec2 uv = sampleToroidalUV(worldXZ, level, textureDim);
 	return SAMPLE_ARRAY_WRAP(clipmapIndex, vec3(uv, float(level)));
 }
@@ -41,6 +203,9 @@ vec2 sampleTerrainMinMax(
 	uint  level,
 	uint  textureDim
 ) {
+	if (minMaxIndex == 0u) {
+		return sampleTerrainSSBOMinMax(worldXZ, level);
+	}
 	vec2 uv = sampleToroidalUV(worldXZ, level, textureDim);
 	return SAMPLE_ARRAY_WRAP(minMaxIndex, vec3(uv, float(level))).rg;
 }
@@ -52,6 +217,13 @@ vec4 sampleTerrainBiome(
 	uint  level,
 	uint  textureDim
 ) {
+	if (terrainBiomeIndex == 0u) {
+		float h, var;
+		vec3  n;
+		vec4  brs;
+		sampleTerrainSSBO(worldXZ, level, h, var, n, brs);
+		return brs;
+	}
 	vec2 uv = sampleToroidalUV(worldXZ, level, textureDim);
 	return SAMPLE_ARRAY_WRAP(terrainBiomeIndex, vec3(uv, float(level)));
 }
@@ -123,6 +295,9 @@ vec2 sampleTerrainMinMaxMip(
 	uint  mip,
 	uint  textureDim
 ) {
+	if (minMaxIndex == 0u) {
+		return sampleTerrainSSBOMinMax(worldXZ, level);
+	}
 	int   dimInt    = int((textureDim > 0u) ? textureDim : TerrainTextureDim);
 	int   halfDim   = dimInt >> 1;
 	float ts        = texelSize(level);

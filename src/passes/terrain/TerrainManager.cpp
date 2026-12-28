@@ -300,6 +300,8 @@ namespace brassica {
 	void TerrainManager::InitChunkResidency() {
 		namespace CM = constants::Class::Terrain::ChunkManager;
 		m_virtualTable.assign(CM::MaxVirtualChunks, VirtualChunkSlot{});
+		m_pageTableSlots.assign(CM::MaxVirtualChunks, 0xFFFFFFFFu);
+		m_pageTableDirty = true;
 		m_freeSlots.clear();
 		m_freeSlots.reserve(CM::MaxAllocatedChunks);
 		// Push in reverse order so slot 0 is allocated first.
@@ -336,7 +338,7 @@ namespace brassica {
 		});
 	}
 
-	void TerrainManager::UpdateChunks(glm::vec2 cameraXZ, std::uint64_t frameIndex, bool forceRegen) {
+	void TerrainManager::UpdateChunks(glm::vec2 cameraXZ, glm::vec2 camForwardXZ, std::uint64_t frameIndex, bool forceRegen) {
 		namespace CM = constants::Class::Terrain::ChunkManager;
 		if (!m_chunkResidencyInitialized) {
 			InitChunkResidency();
@@ -352,23 +354,61 @@ namespace brassica {
 		m_dirtyBlasSlots.clear();
 		m_lastAnchorXZ = cameraXZ;
 
+		const float fwdLen = glm::length(camForwardXZ);
+		const glm::vec2 fwdXZ = (fwdLen > 1e-4f) ? (camForwardXZ / fwdLen) : glm::vec2(0.0f, -1.0f);
+
 		const std::int32_t chunksPerRow = static_cast<std::int32_t>(CM::ChunksPerRow);
 		const std::int32_t halfGrid = chunksPerRow / 2;
 		const std::int32_t rowMask = static_cast<std::int32_t>(CM::ChunksPerRowMask);
 		const float        baseSize = CM::BaseChunkSize;
 		const float        planetR = constants::Engine::FakePlanetRadius;
 
-		// Max curvature-drift re-bakes per frame so moving cameras keep BLAS/raster synced smoothly
-		// without frame-time spikes.
 		constexpr std::uint32_t kMaxDriftRebakesPerFrame = 16u;
 		constexpr float         kCurvatureDriftTolerance = 1.5f; // meters
-		std::uint32_t           driftRebakes = 0u;
+
+		struct NewChunkReq {
+			std::uint32_t virtualId;
+			std::int32_t  worldCellX;
+			std::int32_t  worldCellZ;
+			std::uint32_t lod;
+			glm::vec2     originXZ;
+			float         priority;
+		};
+		struct DriftCandidate {
+			std::uint32_t virtualId;
+			std::uint32_t physicalSlot;
+			std::int32_t  worldCellX;
+			std::int32_t  worldCellZ;
+			std::uint32_t lod;
+			glm::vec2     originXZ;
+			float         priority;
+		};
+
+		auto computeVisibilityWeight = [&](glm::vec2 centerXZ) -> float {
+			const glm::vec2 delta = centerXZ - cameraXZ;
+			const float     dist = glm::length(delta);
+			if (dist < 1e-3f) {
+				return 4.0f;
+			}
+			const float inFront = glm::dot(delta / dist, fwdXZ);
+			if (inFront > 0.2f) {
+				return 4.0f; // Directly in front of camera
+			}
+			if (inFront > -0.2f) {
+				return 1.5f; // Peripheral
+			}
+			return 0.4f; // Behind camera
+		};
+
+		std::vector<NewChunkReq>    newReqs;
+		std::vector<DriftCandidate> driftCandidates;
 
 		for (std::uint32_t lod = 0; lod < CM::NumLODs; ++lod) {
-			const float        chunkSize = baseSize * std::ldexp(1.0f, static_cast<int>(lod));
-			const std::int32_t camCellX = static_cast<std::int32_t>(std::floor(cameraXZ.x / chunkSize));
-			const std::int32_t camCellZ = static_cast<std::int32_t>(std::floor(cameraXZ.y / chunkSize));
+			const float         chunkSize = baseSize * std::ldexp(1.0f, static_cast<int>(lod));
+			const std::int32_t  camCellX = static_cast<std::int32_t>(std::floor(cameraXZ.x / chunkSize));
+			const std::int32_t  camCellZ = static_cast<std::int32_t>(std::floor(cameraXZ.y / chunkSize));
 			const std::uint32_t lodBase = lod * CM::ChunksPerRow * CM::ChunksPerRow;
+			const float         lodWeight = 1.0f / (1.0f + 0.25f * static_cast<float>(lod));
 
 			for (std::int32_t dz = -halfGrid; dz < halfGrid; ++dz) {
 				for (std::int32_t dx = -halfGrid; dx < halfGrid; ++dx) {
@@ -379,13 +419,18 @@ namespace brassica {
 					const std::uint32_t tz = static_cast<std::uint32_t>(worldCellZ & rowMask);
 					const std::uint32_t virtualId = lodBase + tz * CM::ChunksPerRow + tx;
 
+					const glm::vec2 originXZ(
+						static_cast<float>(worldCellX) * chunkSize,
+						static_cast<float>(worldCellZ) * chunkSize
+					);
+					const glm::vec2 centerXZ = originXZ + glm::vec2(chunkSize * 0.5f);
+
 					VirtualChunkSlot& slot = m_virtualTable[virtualId];
 					const bool needsNewSlot = !slot.resident || forceRegen ||
 						slot.coordX != worldCellX || slot.coordZ != worldCellZ || slot.lod != lod;
 
 					if (needsNewSlot) {
 						if (slot.resident && slot.physicalSlot != 0xFFFFFFFFu) {
-							// Mark evicted slot non-resident in GPU meta buffer via sentinel lod = ~0u
 							m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
 								.physicalSlot = slot.physicalSlot,
 								.coordX = slot.coordX,
@@ -397,65 +442,100 @@ namespace brassica {
 							DeferFreePhysicalSlot(slot.physicalSlot, frameIndex);
 							slot.resident = false;
 							slot.physicalSlot = 0xFFFFFFFFu;
+							m_pageTableSlots[virtualId] = 0xFFFFFFFFu;
+							m_pageTableDirty = true;
 						}
 
-						const std::uint32_t newPhys = AllocatePhysicalSlot(frameIndex);
-						if (newPhys == 0xFFFFFFFFu) {
-							continue; // Pool temporarily exhausted; retry next frame after deferred frees retire
-						}
-
-						const glm::vec2 originXZ(
-							static_cast<float>(worldCellX) * chunkSize,
-							static_cast<float>(worldCellZ) * chunkSize
-						);
-
-						slot.physicalSlot = newPhys;
-						slot.coordX = worldCellX;
-						slot.coordZ = worldCellZ;
-						slot.lod = lod;
-						slot.anchorXZ = cameraXZ;
-						slot.resident = true;
-
-						m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
-							.physicalSlot = newPhys,
-							.coordX = worldCellX,
-							.coordZ = worldCellZ,
+						const float visW = computeVisibilityWeight(centerXZ);
+						const float dist = glm::length(centerXZ - cameraXZ);
+						const float prio = visW * lodWeight / (1.0f + dist * 0.002f);
+						newReqs.push_back(NewChunkReq{
+							.virtualId = virtualId,
+							.worldCellX = worldCellX,
+							.worldCellZ = worldCellZ,
 							.lod = lod,
-							.worldOriginXZ = originXZ,
-							.anchorXZ = cameraXZ
+							.originXZ = originXZ,
+							.priority = prio
 						});
-						m_dirtyBlasSlots.push_back(newPhys);
-					} else if (driftRebakes < kMaxDriftRebakesPerFrame) {
+					} else {
 						// Check baked dropOff drift: approx (D * |cam - anchor|) / R
-						const glm::vec2 originXZ(
-							static_cast<float>(worldCellX) * chunkSize,
-							static_cast<float>(worldCellZ) * chunkSize
-						);
-						const glm::vec2 centerXZ = originXZ + glm::vec2(chunkSize * 0.5f);
-						const float     dist = glm::length(centerXZ - cameraXZ);
-						const float     camDrift = glm::length(cameraXZ - slot.anchorXZ);
-						const float     approxErr = (dist * camDrift) / planetR;
+						const float dist = glm::length(centerXZ - cameraXZ);
+						const float camDrift = glm::length(cameraXZ - slot.anchorXZ);
+						const float approxErr = (dist * camDrift) / planetR;
 						if (approxErr > kCurvatureDriftTolerance) {
-							slot.anchorXZ = cameraXZ;
-							m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
+							const float visW = computeVisibilityWeight(centerXZ);
+							driftCandidates.push_back(DriftCandidate{
+								.virtualId = virtualId,
 								.physicalSlot = slot.physicalSlot,
-								.coordX = worldCellX,
-								.coordZ = worldCellZ,
+								.worldCellX = worldCellX,
+								.worldCellZ = worldCellZ,
 								.lod = lod,
-								.worldOriginXZ = originXZ,
-								.anchorXZ = cameraXZ
+								.originXZ = originXZ,
+								.priority = approxErr * visW * lodWeight
 							});
-							m_dirtyBlasSlots.push_back(slot.physicalSlot);
-							++driftRebakes;
 						}
 					}
 				}
 			}
 		}
 
-		// Upload dirty descriptors (always keep >= 1 dummy element if empty to satisfy Vulkan non-zero buffer range).
+		// Allocate and generate visible/close newly entered chunks first.
+		std::sort(newReqs.begin(), newReqs.end(), [](const NewChunkReq& a, const NewChunkReq& b) {
+			return a.priority > b.priority;
+		});
+		for (const NewChunkReq& req : newReqs) {
+			const std::uint32_t newPhys = AllocatePhysicalSlot(frameIndex);
+			if (newPhys == 0xFFFFFFFFu) {
+				break; // Pool temporarily exhausted; retry next frame after deferred frees retire
+			}
+			VirtualChunkSlot& slot = m_virtualTable[req.virtualId];
+			slot.physicalSlot = newPhys;
+			slot.coordX = req.worldCellX;
+			slot.coordZ = req.worldCellZ;
+			slot.lod = req.lod;
+			slot.anchorXZ = cameraXZ;
+			slot.resident = true;
+			m_pageTableSlots[req.virtualId] = newPhys;
+			m_pageTableDirty = true;
+
+			m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
+				.physicalSlot = newPhys,
+				.coordX = req.worldCellX,
+				.coordZ = req.worldCellZ,
+				.lod = req.lod,
+				.worldOriginXZ = req.originXZ,
+				.anchorXZ = cameraXZ
+			});
+			m_dirtyBlasSlots.push_back(newPhys);
+		}
+
+		// Prioritize visible + highest-drift chunks for curvature re-bake under per-frame budget.
+		if (!driftCandidates.empty()) {
+			std::sort(driftCandidates.begin(), driftCandidates.end(), [](const DriftCandidate& a, const DriftCandidate& b) {
+				return a.priority > b.priority;
+			});
+			const std::size_t count = std::min<std::size_t>(driftCandidates.size(), kMaxDriftRebakesPerFrame);
+			for (std::size_t i = 0; i < count; ++i) {
+				const DriftCandidate& cand = driftCandidates[i];
+				m_virtualTable[cand.virtualId].anchorXZ = cameraXZ;
+				m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
+					.physicalSlot = cand.physicalSlot,
+					.coordX = cand.worldCellX,
+					.coordZ = cand.worldCellZ,
+					.lod = cand.lod,
+					.worldOriginXZ = cand.originXZ,
+					.anchorXZ = cameraXZ
+				});
+				m_dirtyBlasSlots.push_back(cand.physicalSlot);
+			}
+		}
+
 		if (!m_dirtyChunks.empty()) {
 			m_dirtyChunkBufNode.SetData(m_dirtyChunks);
+		}
+		if (m_pageTableDirty && !m_pageTableSlots.empty()) {
+			m_pageTableSlotBufNode.SetData(m_pageTableSlots);
+			m_pageTableDirty = false;
 		}
 	}
 
@@ -463,6 +543,10 @@ namespace brassica {
 		const std::size_t count = std::max<std::size_t>(1, m_dirtyChunks.size());
 		catalog.Get<TerrainDirtyChunkBuffer>().byteSize = count * sizeof(TerrainDirtyChunkGPU);
 		frameGraph.RegisterRef(m_dirtyChunkBufNode);
+
+		catalog.Get<TerrainPageTableSlotBuffer>().byteSize =
+			constants::Class::Terrain::ChunkManager::MaxVirtualChunks * sizeof(std::uint32_t);
+		frameGraph.RegisterRef(m_pageTableSlotBufNode);
 	}
 
 } // namespace brassica

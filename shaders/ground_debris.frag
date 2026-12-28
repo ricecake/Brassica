@@ -232,7 +232,7 @@ void main() {
 		biomeBaseTint = evalCosinePalette(wb.palA, wb.palB, wb.palC, wb.palD, 0.45);
 	}
 
-	if (push.terrainBiomeIndex > 0u && push.terrainBiomeIndex != 0xFFFFFFFFu) {
+	if ((push.terrainBiomeIndex > 0u && push.terrainBiomeIndex != 0xFFFFFFFFu) || uTerrainSSBOIndices.x > 0u) {
 		vec4 biomeData = sampleTerrainBiome(push.terrainBiomeIndex, p, 0u, push.gridParams.w);
 		waterLevel = biomeData.g;
 		substrateSand = biomeData.a; // substrate map (sand/gravel vs soil)

@@ -191,8 +191,8 @@ namespace brassica {
 		// --- CPU-driven Toroidal Chunk Residency (Zero GPU Readback) ---
 		// Updates the toroidal virtual page table around cameraXZ, allocates/recycles physical
 		// slots with FrameOverlap-delayed reuse, and queues newly entered or curvature-drifted
-		// chunks for generation + BLAS rebuild.
-		void UpdateChunks(glm::vec2 cameraXZ, std::uint64_t frameIndex, bool forceRegen = false);
+		// chunks for generation + BLAS rebuild — prioritizing chunks visible along camForwardXZ.
+		void UpdateChunks(glm::vec2 cameraXZ, glm::vec2 camForwardXZ, std::uint64_t frameIndex, bool forceRegen = false);
 
 		// Registers TerrainDirtyChunkBuffer's PredefinedBufferNode for this frame.
 		void RegisterChunkBufferNodes(graph::Graph& frameGraph, graph::ResourceCatalog& catalog);
@@ -252,6 +252,8 @@ namespace brassica {
 		// Toroidal chunk pool state
 		bool                               m_chunkResidencyInitialized{false};
 		std::vector<VirtualChunkSlot>      m_virtualTable;
+		std::vector<std::uint32_t>         m_pageTableSlots;
+		bool                               m_pageTableDirty{false};
 		std::vector<std::uint32_t>         m_freeSlots;
 		std::deque<PendingFreeSlot>        m_deferredFrees;
 		std::vector<TerrainDirtyChunkGPU>  m_dirtyChunks;
@@ -260,6 +262,8 @@ namespace brassica {
 		std::uint32_t                      m_rebakeCursor{0};
 		graph::PredefinedBufferNode<TerrainDirtyChunkBuffer, TerrainDirtyChunkGPU, SubPhase::Prepare>
 			m_dirtyChunkBufNode;
+		graph::PredefinedBufferNode<TerrainPageTableSlotBuffer, std::uint32_t, SubPhase::Prepare>
+			m_pageTableSlotBufNode;
 
 		vk::Device   device{nullptr};
 		VmaAllocator allocator{VK_NULL_HANDLE};

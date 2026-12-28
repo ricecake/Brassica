@@ -100,6 +100,7 @@ namespace brassica {
 			r.Domain(graph::ExecutionDomain::Graphics).Active(enabled);
 			r.Modify<GBufferDepth>().AnyOrder();
 			r.Modify<HdrColor>();
+			r.Read<TerrainPageTableSlotBuffer>();
 			r.Read<TerrainChunkPositionBuffer>();
 			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<WeatherTexture>();

@@ -133,6 +133,7 @@ struct DecorGenPushConstants {
 			r.Active(totalMeshletCount > 0 && QueryArchetypeIndices() != nullptr);
 			r.After<ModelInstanceScatterNode>();
 			r.Modify<ModelInstanceBuffer>();
+			r.Read<TerrainPageTableSlotBuffer>();
 			r.Read<TerrainChunkPositionBuffer>();
 			r.Read<TerrainChunkAttributeBuffer>();
 			r.Read<TerrainChunkMetaBuffer>();

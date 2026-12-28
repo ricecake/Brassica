@@ -117,6 +117,14 @@ namespace brassica {
 			vk::BufferUsageFlagBits::eShaderDeviceAddress;
 	};
 
+	// Flat O(1) toroidal lookup table: virtualChunkId -> physicalSlot (0xFFFFFFFF if not resident).
+	// Only 12 KB (3072 * 4B), lets any shader sample TerrainChunkPositionBuffer / AttributeBuffer
+	// by arbitrary worldXZ without push-constant churn.
+	struct TerrainPageTableSlotBuffer: ConfiguredExternalBuffer<TerrainPageTableSlotBuffer> {
+		static constexpr vk::BufferUsageFlags kUsage =
+			vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst;
+	};
+
 	// Immutable table of (lo, hi) uint64_t BLAS device addresses indexed by physicalSlot
 	struct TerrainChunkBlasAddressBuffer: ConfiguredExternalBuffer<TerrainChunkBlasAddressBuffer> {
 		static constexpr vk::BufferUsageFlags kUsage =
