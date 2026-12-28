@@ -38,6 +38,7 @@
 #include "SystemHandler.hpp"
 #include "TaskScheduler.h"
 #include "TextureDumpService.hpp"
+#include "passes/terrain/TerrainChunkAccelerationStructure.hpp"
 #include "passes/terrain/TerrainManager.hpp"
 #include "types/AtmospherePushConstants.hpp"
 #include "types/CameraData.hpp"
@@ -350,6 +351,7 @@ namespace brassica {
 		GltfModelManager  gltfModelManager;
 		ModelRegistry     modelRegistry;
 		DecorAccelerationStructure decorAS;
+		TerrainChunkAccelerationStructure terrainAS;
 		ModelInstanceManager modelInstanceManager;
 		TextureDumpService   textureDumpService;
 		// Populated from RegisterProceduralArchetypes()'s return value -- Stage 5.2's

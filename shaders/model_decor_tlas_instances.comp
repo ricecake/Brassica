@@ -3,6 +3,7 @@
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
 #include "bindless.glsl"
+#include "types/frame_data.glsl"
 #include "model_instance.glsl"
 
 // Stage 2 (model-shadows plan): walks every decor slot unconditionally -- the raw
@@ -75,11 +76,28 @@ void main() {
 		// changed this frame and DecorTemplateBlasNode hasn't caught up) -- a real, spec-legal
 		// "contributes nothing" reference, not an error.
 		if (blasAddr.x != 0u || blasAddr.y != 0u) {
-			mat4 m = QuatTranslationScaleToMat4(inst.position, inst.rotation, inst.scale);
+			// Match baked pseudo-spherical terrain curvature so decor stays grounded in the unified TLAS.
+			const float kPlanetRadius = 600000.0;
+			vec2  camXZ = getCameraPos().xz;
+			vec2  relXZ = inst.position.xz - camXZ;
+			float dropOff = dot(relXZ, relXZ) / (2.0 * kPlanetRadius);
+			vec3  curvedPos = vec3(inst.position.x, inst.position.y - dropOff, inst.position.z);
+
+			// Small-angle curvature tilt quaternion aligning local +Y with surface normal (-relXZ/R, 1).
+			vec3  tiltAxis = vec3(relXZ.y, 0.0, -relXZ.x) / (2.0 * kPlanetRadius);
+			vec4  qTilt = normalize(vec4(tiltAxis, 1.0));
+			vec4  qInst = inst.rotation;
+			vec4  rot = vec4(
+				qTilt.w * qInst.xyz + qInst.w * qTilt.xyz + cross(qTilt.xyz, qInst.xyz),
+				qTilt.w * qInst.w - dot(qTilt.xyz, qInst.xyz)
+			);
+
+			mat4 m = QuatTranslationScaleToMat4(curvedPos, rot, inst.scale);
 			outInst.transformRow0 = vec4(m[0][0], m[1][0], m[2][0], m[3][0]);
 			outInst.transformRow1 = vec4(m[0][1], m[1][1], m[2][1], m[3][1]);
 			outInst.transformRow2 = vec4(m[0][2], m[1][2], m[2][2], m[3][2]);
-			outInst.customIndexAndMask = (0xFFu << 24) | (decorIndex & 0xFFFFFFu);
+			// Mask 0x01u identifies decor; bit 23 = 0 distinguishes decor from terrain (mask 0x02u).
+			outInst.customIndexAndMask = (0x01u << 24) | (decorIndex & 0x7FFFFFu);
 			outInst.sbtOffsetAndFlags = 0u;
 			outInst.accelStructRefLo = blasAddr.x;
 			outInst.accelStructRefHi = blasAddr.y;

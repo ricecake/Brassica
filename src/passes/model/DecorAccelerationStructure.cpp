@@ -97,7 +97,7 @@ namespace brassica {
 		buildInfo.setMode(vk::BuildAccelerationStructureModeKHR::eBuild);
 		buildInfo.setGeometries(geometry);
 
-		std::uint32_t                              instanceCount = kDecorCapacity;
+		std::uint32_t                              instanceCount = kSceneTlasCapacity;
 		vk::AccelerationStructureBuildSizesInfoKHR sizeInfo{};
 		m_device.getAccelerationStructureBuildSizesKHR(
 			vk::AccelerationStructureBuildTypeKHR::eDevice, &buildInfo, &instanceCount, &sizeInfo, *m_dls
@@ -162,7 +162,7 @@ namespace brassica {
 		buildInfo.setScratchData(m_tlasScratchBuffer.deviceAddress);
 
 		vk::AccelerationStructureBuildRangeInfoKHR range{};
-		range.setPrimitiveCount(kDecorCapacity);
+		range.setPrimitiveCount(kSceneTlasCapacity);
 		range.setPrimitiveOffset(0);
 		range.setFirstVertex(0);
 		range.setTransformOffset(0);

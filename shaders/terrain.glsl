@@ -958,5 +958,104 @@ vec4 fetchBiomeTexel(uint foliageBiomeTableIndex, uint biomeIdx, uint texelX) {
 	);
 }
 
+// ============================================================================
+// Hardware Ray-Query Terrain Helpers (unified SceneTLAS: 0x01 decor, 0x02 terrain)
+// Guarded by BRASSICA_USE_TERRAIN_RT so shaders without VK_KHR_ray_query (MinimalDevice)
+// do not bake RayQueryKHR into their SPIR-V module.
+// Callers must #include "bindless_tlas.glsl" before including this file.
+// ============================================================================
+#ifdef BRASSICA_USE_TERRAIN_RT
+
+const uint kTerrainRTMaskDecor   = 0x01u;
+const uint kTerrainRTMaskTerrain = 0x02u;
+const uint kTerrainRTMaskAll     = 0x03u;
+const uint kTerrainRTCustomBit   = 1u << 23;
+
+struct TerrainRayHit {
+	bool  hit;
+	bool  isTerrain;
+	uint  slotIndex;   // physical chunk slot if isTerrain, decor index otherwise
+	uint  primitiveId; // triangle index inside the chunk's shared 16x16-quad grid
+	float t;
+	vec2  barycentrics;
+};
+
+TerrainRayHit traceTerrainRayQuery(uint tlasIndex, vec3 origin, vec3 dir, float tMin, float tMax, uint mask) {
+	TerrainRayHit res;
+	res.hit = false;
+	res.isTerrain = false;
+	res.slotIndex = 0u;
+	res.primitiveId = 0u;
+	res.t = tMax;
+	res.barycentrics = vec2(0.0);
+
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(
+		rq,
+		uTLAS[nonuniformEXT(tlasIndex)],
+		gl_RayFlagsOpaqueEXT,
+		mask,
+		origin,
+		tMin,
+		dir,
+		tMax
+	);
+	while (rayQueryProceedEXT(rq)) {
+	}
+
+	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+		uint customIdx = rayQueryGetIntersectionInstanceCustomIndexEXT(rq, true);
+		res.hit = true;
+		res.isTerrain = (customIdx & kTerrainRTCustomBit) != 0u;
+		res.slotIndex = customIdx & 0x7FFFFFu;
+		res.primitiveId = uint(rayQueryGetIntersectionPrimitiveIndexEXT(rq, true));
+		res.t = rayQueryGetIntersectionTEXT(rq, true);
+		res.barycentrics = rayQueryGetIntersectionBarycentricsEXT(rq, true);
+	}
+	return res;
+}
+
+bool traceTerrainOcclusionRT(uint tlasIndex, vec3 origin, vec3 dir, float maxDistance, uint mask, out float hitDist) {
+	rayQueryEXT rq;
+	rayQueryInitializeEXT(
+		rq,
+		uTLAS[nonuniformEXT(tlasIndex)],
+		gl_RayFlagsOpaqueEXT | gl_RayFlagsTerminateOnFirstHitEXT,
+		mask,
+		origin,
+		0.05,
+		dir,
+		maxDistance
+	);
+	while (rayQueryProceedEXT(rq)) {
+	}
+	if (rayQueryGetIntersectionTypeEXT(rq, true) == gl_RayQueryCommittedIntersectionTriangleEXT) {
+		hitDist = rayQueryGetIntersectionTEXT(rq, true);
+		return true;
+	}
+	hitDist = maxDistance;
+	return false;
+}
+
+bool isDirectionOccludedByTerrainRT(uint tlasIndex, vec3 origin, vec3 dir, inout float distance) {
+	float hitT = distance;
+	bool occluded = traceTerrainOcclusionRT(tlasIndex, origin, dir, distance, kTerrainRTMaskTerrain, hitT);
+	distance = hitT;
+	return occluded;
+}
+
+bool isAABBOccludedByTerrainRT(uint tlasIndex, vec3 camPos, vec3 aabbMin, vec3 aabbMax) {
+	vec3 topCenter = vec3(0.5 * (aabbMin.x + aabbMax.x), aabbMax.y, 0.5 * (aabbMin.z + aabbMax.z));
+	vec3 toTop = topCenter - camPos;
+	float dist = length(toTop);
+	if (dist <= 0.1) {
+		return false;
+	}
+	float hitT = dist;
+	return traceTerrainOcclusionRT(tlasIndex, camPos, toTop / dist, dist - 0.1, kTerrainRTMaskTerrain, hitT);
+}
+
+#endif // BRASSICA_USE_TERRAIN_RT
+
 
 #endif // BRASSICA_TERRAIN_GLSL

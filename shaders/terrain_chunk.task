@@ -1,134 +1,135 @@
 #version 460
 #extension GL_EXT_mesh_shader : require
-#extension GL_EXT_buffer_reference2 : require
-#extension GL_EXT_buffer_reference_uvec2 : require
-#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_nonuniform_qualifier : require
 
 layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 
 #include "bindless.glsl"
+#include "bindless_tlas.glsl"
+#include "types/frame_data.glsl"
 #include "common.glsl"
 #include "terrain.glsl"
+#define BRASSICA_TERRAIN_CHUNK_TASK_OR_MESH
 #include "terrain_chunk_payload.glsl"
 #include "helpers/culling.glsl"
 
-struct TerrainPageTableEntry {
-	uint physicalSlot; // 0xFFFFFFFF if unallocated
-	int  coordX;       // grid cell X
-	int  coordZ;       // grid cell Z
-	uint lod;
-	float minHeight;
-	float maxHeight;
-};
-
-layout(scalar, buffer_reference) buffer PageTableRef {
-	TerrainPageTableEntry entries[];
-};
+layout(set = 1, binding = 6, std430) readonly buffer TerrainChunkMetaBufferArray {
+	TerrainChunkMeta chunks[];
+}
+uChunkMetas[];
 
 layout(push_constant) uniform TerrainChunkRenderPushConstants {
-	uvec2 pageTableBufferAddr;
-	uvec2 vertexBufferAddr;
-	uvec4 gridParams; // x = numLODs, y = chunksPerRow, z = totalChunks, w = maxAllocatedChunks
+	uvec4 gridParams; // x = numLODs, y = chunksPerRow, z = maxAllocatedChunks, w = chunkDimension
+	uint  clipmapIndex;
+	uint  minMaxIndex;
+	uint  terrainBiomeIndex;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
+	uint  weatherStorageIndex;
+	uint  foliageBiomeTableIndex;
+	float grassDensityMultiplier;
+	float grassMaxExtent;
+	uint  posBufIdx;
+	uint  attrBufIdx;
+	uint  metaBufIdx;
+	uint  hizIndex;
+	uint  tlasIndex;
 	float baseChunkSize;
 	float waterLevel;
-	uint  minMaxIndex;
-	uint  hizIndex;
-} push;
+}
+params;
 
 shared uint chunkEmitCount;
 
 void main() {
 	uint threadID = gl_LocalInvocationID.x;
-	if (threadID == 0) {
-		chunkEmitCount = 0;
+	if (threadID == 0u) {
+		chunkEmitCount = 0u;
 	}
 	barrier();
 
-	uint virtualChunkId = gl_WorkGroupID.x * 16 + (threadID / 2);
-	uint halfIdx = threadID % 2; // 0 = top half (rows 0..7), 1 = bottom half (rows 8..14)
-
+	// 1 thread evaluates 1 physical chunk slot (zero double-culling).
+	uint slot = gl_WorkGroupID.x * 32u + threadID;
 	bool visible = false;
-	uint physicalSlot = 0xFFFFFFFFu;
-	uint lod = 0;
+	uint lod = 0u;
 
-	if (virtualChunkId < push.gridParams.z) {
-		PageTableRef pt = PageTableRef(push.pageTableBufferAddr);
-		TerrainPageTableEntry entry = pt.entries[virtualChunkId];
-		physicalSlot = entry.physicalSlot;
+	if (slot < params.gridParams.z) {
+		TerrainChunkMeta chunk = uChunkMetas[nonuniformEXT(params.metaBufIdx)].chunks[slot];
+		if ((chunk.flags & kTerrainChunkResidentBit) != 0u) {
+			lod = chunk.lod;
+			float baseSize = (params.baseChunkSize > 0.0) ? params.baseChunkSize : 32.0;
+			float chunkSize = baseSize * getLODScale(float(lod));
+			vec2  camXZ = getCameraPos().xz;
+			float camY = getCameraPos().y;
 
-		if (physicalSlot != 0xFFFFFFFFu && physicalSlot < push.gridParams.w) {
-			lod = entry.lod;
-			float baseChunkSize = (push.baseChunkSize > 0.0) ? push.baseChunkSize : 64.0;
-			float chunkSize = baseChunkSize * getLODScale(float(lod));
-
-			vec2 chunkMinXZ = vec2(float(entry.coordX) * chunkSize, float(entry.coordZ) * chunkSize);
+			vec2 chunkMinXZ = chunk.worldOriginXZ;
 			vec2 chunkMaxXZ = chunkMinXZ + vec2(chunkSize);
 
-			vec2 minRel = clamp(uCameraPosition.xz, chunkMinXZ, chunkMaxXZ) - uCameraPosition.xz;
-			vec2 maxRel = max(abs(chunkMinXZ - uCameraPosition.xz), abs(chunkMaxXZ - uCameraPosition.xz));
-			float minDropOff = dot(minRel, minRel) / (2.0 * FAKE_PLANET_RADIUS);
-			float maxDropOff = dot(maxRel, maxRel) / (2.0 * FAKE_PLANET_RADIUS);
-
-			// Margin for continuous analytical peaks/valleys between the 16x16 vertex samples
-			float yPad = max(25.0, chunkSize * 0.05);
-
-			vec3 relMinB = vec3(
-				chunkMinXZ.x - uCameraPosition.x,
-				(entry.minHeight - yPad - maxDropOff) - uCameraPosition.y,
-				chunkMinXZ.y - uCameraPosition.z
-			);
-			vec3 relMaxB = vec3(
-				chunkMaxXZ.x - uCameraPosition.x,
-				(entry.maxHeight + yPad - minDropOff) - uCameraPosition.y,
-				chunkMaxXZ.y - uCameraPosition.z
-			);
-
-			mat4 viewRel = mat4(mat3(uViewMatrix));
-			mat4 viewProjRel = uProjMatrix * viewRel;
-
-			visible = isAABBVisible(relMinB, relMaxB, viewProjRel, vec3(100.0, 300.0, 100.0), -200.0);
-
-			if (visible && lod > 1u) {
-				float tileDist = length(minRel);
-				float camAltitude = uCameraPosition.y - push.waterLevel;
-				float tileMaxYAboveRef = (entry.maxHeight + yPad) - push.waterLevel;
-				float slack = chunkSize * 2.0 + 500.0;
-				if (isBeyondHorizon(tileDist, tileMaxYAboveRef, camAltitude, slack)) {
-					visible = false;
-				}
-			}
-
-			// Inner LOD culling: prevent coarse LOD chunks from rendering over finer LOD chunks
-			if (visible && lod > 0u) {
-				uint chunksPerRow = push.gridParams.y;
-				float prevChunkSize = baseChunkSize * getLODScale(float(lod - 1u));
-				vec2  prevCameraSnap = floor(uCameraPosition.xz / prevChunkSize) * prevChunkSize;
+			// Inner LOD culling: skip coarse chunks fully covered by the finer inner ring.
+			bool coveredByInner = false;
+			if (lod > 0u) {
+				uint  chunksPerRow = params.gridParams.y;
+				float prevChunkSize = baseSize * getLODScale(float(lod - 1u));
+				vec2  prevSnap = floor(camXZ / prevChunkSize) * prevChunkSize;
 				float prevExtent = float(chunksPerRow) * 0.5 * prevChunkSize;
 
-				bool insideInnerX = (chunkMinXZ.x >= prevCameraSnap.x - prevExtent) &&
-				                    (chunkMinXZ.x + chunkSize <= prevCameraSnap.x + prevExtent);
-				bool insideInnerZ = (chunkMinXZ.y >= prevCameraSnap.y - prevExtent) &&
-				                    (chunkMinXZ.y + chunkSize <= prevCameraSnap.y + prevExtent);
+				bool insideX = (chunkMinXZ.x >= prevSnap.x - prevExtent) &&
+				               (chunkMaxXZ.x <= prevSnap.x + prevExtent);
+				bool insideZ = (chunkMinXZ.y >= prevSnap.y - prevExtent) &&
+				               (chunkMaxXZ.y <= prevSnap.y + prevExtent);
+				coveredByInner = insideX && insideZ;
+			}
 
-				if (insideInnerX && insideInnerZ) {
-					visible = false;
+			if (!coveredByInner) {
+				vec2  minRel = clamp(camXZ, chunkMinXZ, chunkMaxXZ) - camXZ;
+				vec2  maxRel = max(abs(chunkMinXZ - camXZ), abs(chunkMaxXZ - camXZ));
+				float minDropOff = dot(minRel, minRel) / (2.0 * FAKE_PLANET_RADIUS);
+				float maxDropOff = dot(maxRel, maxRel) / (2.0 * FAKE_PLANET_RADIUS);
+
+				// Tight vertical pad (vertices are evaluated analytically at exact grid corners)
+				float yPad = max(4.0, chunkSize * 0.02);
+
+				vec3 relMinB = vec3(
+					chunkMinXZ.x - camXZ.x,
+					(chunk.minHeight - yPad - maxDropOff) - camY,
+					chunkMinXZ.y - camXZ.y
+				);
+				vec3 relMaxB = vec3(
+					chunkMaxXZ.x - camXZ.x,
+					(chunk.maxHeight + yPad - minDropOff) - camY,
+					chunkMaxXZ.y - camXZ.y
+				);
+
+				// Camera-relative view-projection from frame_data.glsl
+				visible = isAABBVisible(relMinB, relMaxB, uCamRelViewProjMatrix, vec3(10.0, 20.0, 10.0), -50.0);
+
+				if (visible && lod > 1u) {
+					float tileDist = length(minRel);
+					float camAltitude = camY - params.waterLevel;
+					float tileMaxYAboveRef = (chunk.maxHeight + yPad) - params.waterLevel;
+					float slack = chunkSize * 2.0 + 500.0;
+					if (isBeyondHorizon(tileDist, tileMaxYAboveRef, camAltitude, slack)) {
+						visible = false;
+					}
 				}
 			}
 		}
 	}
 
 	if (visible) {
-		uint writeIdx = atomicAdd(chunkEmitCount, 1u);
-		if (writeIdx < 32u) {
-			chunkPayload.physicalSlots[writeIdx] = (physicalSlot & 0x7FFFFFFFu) | (halfIdx << 31u);
-			chunkPayload.virtualChunkIds[writeIdx] = virtualChunkId;
-			chunkPayload.lodLevels[writeIdx] = lod;
+		uint baseWrite = atomicAdd(chunkEmitCount, 4u);
+		if (baseWrite + 3u < 128u) {
+			uint packedLod = lod & 0xFFu;
+			for (uint q = 0u; q < 4u; ++q) {
+				chunkPayload.packedSlotAndSubTile[baseWrite + q] = (slot & 0x3FFFFFFFu) | (q << 30u);
+				chunkPayload.lodAndFlags[baseWrite + q] = packedLod;
+			}
 		}
 	}
 
 	barrier();
 
-	if (threadID == 0) {
-		EmitMeshTasksEXT(min(chunkEmitCount, 32u), 1, 1);
+	if (threadID == 0u) {
+		EmitMeshTasksEXT(min(chunkEmitCount, 128u), 1, 1);
 	}
 }

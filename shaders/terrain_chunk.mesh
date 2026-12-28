@@ -1,172 +1,254 @@
 #version 460
 #extension GL_EXT_mesh_shader : require
-#extension GL_EXT_buffer_reference2 : require
-#extension GL_EXT_buffer_reference_uvec2 : require
-#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_nonuniform_qualifier : require
 
-// Half-chunk rendering: max 144 vertices (9x16), max 240 triangles (8x15 quads * 2)
+// Each mesh workgroup renders one 8x8-quad sub-tile (9x9 = 81 core verts + up to 18 skirt verts)
+// of a 17x17-vertex chunk. Zero duplicate quads across sub-tile boundaries, fits cleanly in 128 verts / 164 tris.
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
-layout(triangles, max_vertices = 144, max_primitives = 240) out;
+layout(triangles, max_vertices = 99, max_primitives = 160) out;
 
 #include "bindless.glsl"
+#include "types/frame_data.glsl"
 #include "common.glsl"
 #include "terrain.glsl"
+#define BRASSICA_TERRAIN_CHUNK_TASK_OR_MESH
 #include "terrain_chunk_payload.glsl"
+#include "helpers/wind.glsl"
 
-vec3 getTerrainMapColor(float h, vec3 normal) {
-    vec3 lightDir = normalize(vec3(0.5, 0.8, 0.3));
-    float hillshade = clamp(dot(normal, lightDir), 0.2, 1.0);
-
-    vec3 col;
-    if (h < 0.0) {
-        float bathy = clamp(-h / 1000.0, 0.0, 1.0);
-        col = mix(vec3(0.93, 0.85, 0.69), vec3(0.87, 0.72, 0.53), bathy);
-    } else {
-        float alt = h / 2500.0;
-        if (alt < 0.1) {
-            col = mix(vec3(0.18, 0.52, 0.22), vec3(0.35, 0.65, 0.25), alt / 0.1);
-        } else if (alt < 0.4) {
-            col = mix(vec3(0.35, 0.65, 0.25), vec3(0.75, 0.70, 0.40), (alt - 0.1) / 0.3);
-        } else if (alt < 0.8) {
-            col = mix(vec3(0.75, 0.70, 0.40), vec3(0.55, 0.45, 0.35), (alt - 0.4) / 0.4);
-        } else {
-            col = mix(vec3(0.55, 0.45, 0.35), vec3(0.95, 0.95, 0.98), clamp((alt - 0.8) / 0.4, 0.0, 1.0));
-        }
-        col *= hillshade;
-    }
-    return col;
+layout(set = 1, binding = 6, std430) readonly buffer TerrainChunkPositionBufferArray {
+	vec4 positions[]; // xyz = chunk-local pos (baked dropOff in Y), w = planar height
 }
+uChunkPositions[];
 
-struct TerrainChunkVertex {
-	vec4 position; // xyz = position (planar), w = height
-	vec4 normal;   // xyz = normal, w = biome
-	vec4 material; // x = waterLevel, y = ridgeMap, z = substrate, w = unused
-};
+layout(set = 1, binding = 6, std430) readonly buffer TerrainChunkAttributeBufferArray {
+	TerrainChunkAttribute attrs[];
+}
+uChunkAttributes[];
 
-layout(scalar, buffer_reference) buffer VertexBufferRef {
-	TerrainChunkVertex vertices[];
-};
+layout(set = 1, binding = 6, std430) readonly buffer TerrainChunkMetaBufferArray {
+	TerrainChunkMeta chunks[];
+}
+uChunkMetas[];
 
 layout(push_constant) uniform TerrainChunkRenderPushConstants {
-	uvec2 pageTableBufferAddr;
-	uvec2 vertexBufferAddr;
-	uvec4 gridParams; // x = numLODs, y = chunksPerRow, z = totalChunks, w = maxAllocatedChunks
+	uvec4 gridParams; // x = numLODs, y = chunksPerRow, z = maxAllocatedChunks, w = chunkDimension
+	uint  clipmapIndex;
+	uint  minMaxIndex;
+	uint  terrainBiomeIndex;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
+	uint  weatherStorageIndex;
+	uint  foliageBiomeTableIndex;
+	float grassDensityMultiplier;
+	float grassMaxExtent;
+	uint  posBufIdx;
+	uint  attrBufIdx;
+	uint  metaBufIdx;
+	uint  hizIndex;
+	uint  tlasIndex;
 	float baseChunkSize;
 	float waterLevel;
-	uint  minMaxIndex;
-	uint  hizIndex;
-} push;
+}
+params;
 
-layout(location = 0) out vec3 outPosition[];
-layout(location = 1) out vec3 outNormal[];
+// Exact 11 outputs consumed by shaders/terrain.frag
+layout(location = 0) out vec4 outPosAndWater[];
+layout(location = 1) out vec4 outNormalAndTree[];
 layout(location = 2) out vec4 outAlbedo[];
 layout(location = 3) out vec4 outMaterial[];
 layout(location = 4) out vec4 outMaterialWeights[];
+layout(location = 5) out vec4 outWeather[];
+layout(location = 6) out vec4 outShoreWeights[];
+layout(location = 7) out vec4 outGrassTopAndDensity[];
+layout(location = 8) out vec4 outGrassBotAndVar[];
+layout(location = 9) out vec3 outPrevailingWindAndRidge[];
+layout(location = 10) out vec4 outClimateEffects[];
 
-void processLocalVertex(uint localVIdx, uint globalVertIdx) {
-	VertexBufferRef vertBuf = VertexBufferRef(push.vertexBufferAddr);
-	TerrainChunkVertex v = vertBuf.vertices[globalVertIdx];
+void emitVertex(
+	uint outIdx,
+	uint physicalSlot,
+	uint globalVertIdx,
+	vec2 worldOriginXZ,
+	float skirtDropY
+) {
+	vec4 posH = uChunkPositions[nonuniformEXT(params.posBufIdx)].positions[globalVertIdx];
+	TerrainChunkAttribute attr = uChunkAttributes[nonuniformEXT(params.attrBufIdx)].attrs[globalVertIdx];
 
-	vec3 worldPos = v.position.xyz;
-	float height = v.position.w;
-	vec3 normal = v.normal.xyz;
-	float biome = v.normal.w;
+	vec3 camPos = getCameraPos();
+	// posH.xyz is chunk-local XZ + baked dropOff Y. Reconstruct camera-relative position cleanly.
+	vec2 worldXZ = worldOriginXZ + posH.xz;
+	float dropOff = posH.w - posH.y;
+	vec3 relWorldPos = vec3(worldXZ.x - camPos.x, posH.y - skirtDropY - camPos.y, worldXZ.y - camPos.z);
 
-	float localWaterLevel = v.material.x;
-	float ridgeMap = v.material.y;
-	float substrate = v.material.z;
+	vec3 viewPos = mat3(uCamRelViewMatrix) * relWorldPos;
+	gl_MeshVerticesEXT[outIdx].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
 
-	// Calculate spherical planetary curvature Y displacement in mesh shader
-	vec2 relFlatXZ = worldPos.xz - uCameraPosition.xz;
-	float dropOff = dot(relFlatXZ, relFlatXZ) / (2.0 * FAKE_PLANET_RADIUS);
+	vec3  absWorldPos = vec3(worldXZ.x, posH.y - skirtDropY, worldXZ.y);
+	vec3  normal = attr.normalAndBiome.xyz;
+	float geoBiome = attr.normalAndBiome.w;
+	float localWaterLevel = attr.materialAndVar.x - dropOff;
+	float ridgeMap = attr.materialAndVar.y;
+	float substrate = attr.materialAndVar.z;
 
-	vec3 curvedRelPos = vec3(relFlatXZ.x, (height - dropOff) - uCameraPosition.y, relFlatXZ.y);
-	vec3 viewPos = mat3(uViewMatrix) * curvedRelPos;
-	gl_MeshVerticesEXT[localVIdx].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+	ClimateState climate = sampleClimateState(
+		params.weatherStorageIndex,
+		params.climateBiomeIndex,
+		params.effectStateIndex,
+		worldXZ
+	);
 
-	outPosition[localVIdx] = curvedRelPos;
-	outNormal[localVIdx] = normal;
+	TerrainBaseSurface surf = evaluateTerrainBaseSurface(
+		absWorldPos,
+		posH.y,
+		normal,
+		geoBiome,
+		localWaterLevel,
+		-dropOff,
+		ridgeMap,
+		climate
+	);
 
-	vec3 baseColor = getTerrainMapColor(height, normal);
-	float roughness = 0.75;
-	float metallic = 0.0;
-	float glint = 0.0;
+	vec3  grassTopCol = vec3(0.0);
+	vec3  grassBotCol = vec3(0.0);
+	float grassDens = 0.0;
+	float grassVar = 0.0;
+	if (params.foliageBiomeTableIndex > 0u && params.grassDensityMultiplier > 0.001) {
+		vec4 bColorTop = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 0u);
+		vec4 bColorBottom = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 1u);
+		vec4 bHWDF = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 2u);
+		vec4 bCVE = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 4u);
 
-	float slopeFactor = smoothstep(0.80, 0.30, normal.y);
-	float rockWeight = max(slopeFactor * 0.85, smoothstep(0.2, 0.8, ridgeMap * 0.5));
-	vec3 regionalRockColor = getGeologicalRockColor(biome);
-	if (rockWeight > 0.0) {
-		baseColor = mix(baseColor, regionalRockColor, rockWeight);
-		roughness = mix(roughness, 0.85, rockWeight);
-	}
+		if (bCVE.y >= 0.5) {
+			float vegHealth = climate.hasClimate ? smoothstep(0.08, 0.65, climate.livingVeg) : 1.0;
+			float fireMask = 1.0 - smoothstep(0.12, 0.55, max(climate.burnScar, climate.fireIntensity));
+			float snowMask = 1.0 - smoothstep(0.35, 0.85, climate.snowCover);
+			float ridgeMask = 1.0 - smoothstep(0.25, 0.85, ridgeMap) * 0.85;
 
-	float sandWeight = 0.0;
-	if (normal.y > 0.4) {
-		float distToWater = abs(height - localWaterLevel);
-		if (distToWater < 6.0) {
-			float shoreFactor = (1.0 - smoothstep(0.0, 6.0, distToWater)) * smoothstep(0.4, 0.8, normal.y);
-			sandWeight = shoreFactor * 0.85;
-			baseColor = mix(baseColor, vec3(0.82, 0.75, 0.55), sandWeight);
+			grassTopCol = bColorTop.rgb;
+			grassBotCol = bColorBottom.rgb;
+			grassDens = bHWDF.z * params.grassDensityMultiplier * vegHealth * fireMask * snowMask * ridgeMask;
+			grassVar = bCVE.x;
 		}
 	}
 
-	float grassWeight = clamp(1.0 - max(rockWeight, sandWeight), 0.0, 1.0);
-	vec4 matWeights = vec4(grassWeight, rockWeight, sandWeight, 0.0);
+	float lat = clamp(worldXZ.y / (FAKE_PLANET_RADIUS * 1.5707963), -1.0, 1.0);
+	vec2  pWind = getPrevailingWind(lat);
 
-	outAlbedo[localVIdx] = vec4(baseColor, 1.0);
-	outMaterial[localVIdx] = vec4(metallic, roughness, glint, 0.0);
-	outMaterialWeights[localVIdx] = matWeights;
+	vec4 packedWeather = vec4(climate.cloudCoverage, climate.precipRate, climate.airMoisture, climate.aerosol);
+	vec4 packedEffects = vec4(climate.fireIntensity, climate.burnScar, climate.stormFront, climate.lightningPropensity);
+
+	outPosAndWater[outIdx] = vec4(relWorldPos, localWaterLevel);
+	outNormalAndTree[outIdx] = vec4(normal, float(surf.treeType));
+	outAlbedo[outIdx] = vec4(surf.albedo, 1.0);
+	outMaterial[outIdx] = vec4(surf.metallic, surf.roughness, surf.glint, substrate);
+	outMaterialWeights[outIdx] = surf.matWeights;
+	outWeather[outIdx] = packedWeather;
+	outShoreWeights[outIdx] = surf.shoreWeights;
+	outGrassTopAndDensity[outIdx] = vec4(grassTopCol, grassDens);
+	outGrassBotAndVar[outIdx] = vec4(grassBotCol, grassVar);
+	outPrevailingWindAndRidge[outIdx] = vec3(pWind, ridgeMap);
+	outClimateEffects[outIdx] = packedEffects;
 }
 
 void main() {
 	uint taskIdx = gl_WorkGroupID.x;
-	uint packedSlot = chunkPayload.physicalSlots[taskIdx];
-	uint physicalSlot = packedSlot & 0x7FFFFFFFu;
-	uint halfIdx = packedSlot >> 31u; // 0 = top half (rows 0..8, 8 quad rows), 1 = bottom half (rows 7..15, 8 quad rows)
+	uint packed = chunkPayload.packedSlotAndSubTile[taskIdx];
+	uint physicalSlot = packed & 0x3FFFFFFFu;
+	uint quadrant = packed >> 30u;
+	uint qx = quadrant & 1u;
+	uint qz = quadrant >> 1u;
+	uint lod = chunkPayload.lodAndFlags[taskIdx] & 0xFFu;
 
-	uint threadID = gl_LocalInvocationID.x;
+	TerrainChunkMeta chunk = uChunkMetas[nonuniformEXT(params.metaBufIdx)].chunks[physicalSlot];
+	float chunkSize = params.baseChunkSize * getLODScale(float(lod));
+	float skirtDrop = max(1.0, chunkSize * 0.08);
 
-	uint numVertRows = 9u; // 9 rows of 16 vertices = 144 vertices
-	uint numQuadRows = 8u; // 8 rows of 15 quads = 120 quads = 240 triangles
-	uint numVerts = numVertRows * 16u; // 144
-	uint numTris = numQuadRows * 15u * 2u; // 240
+	const uint dim = 17u;
+	const uint vertsPerChunk = dim * dim;
+	uint startX = qx * 8u;
+	uint startZ = qz * 8u;
+	uint slotBase = physicalSlot * vertsPerChunk;
 
-	SetMeshOutputsEXT(numVerts, numTris);
+	// 81 core verts (9x9) + up to 18 skirt verts (9 along outer X edge + 9 along outer Z edge)
+	const uint coreVerts = 81u;
+	const uint coreTris = 128u;
+	const uint skirtVerts = 18u;
+	const uint skirtTris = 32u;
+	SetMeshOutputsEXT(coreVerts + skirtVerts, coreTris + skirtTris);
 
-	uint startRow = (halfIdx == 0u) ? 0u : 7u;
+	uint tid = gl_LocalInvocationID.x;
 
-	// Output 144 vertices using 128 threads
-	if (threadID < numVerts) {
-		uint localRow = threadID / 16u;
-		uint col = threadID % 16u;
-		uint globalVertIdx = physicalSlot * 256u + (startRow + localRow) * 16u + col;
-		processLocalVertex(threadID, globalVertIdx);
+	// Core 9x9 vertices
+	if (tid < coreVerts) {
+		uint lx = tid % 9u;
+		uint lz = tid / 9u;
+		uint gIdx = slotBase + (startZ + lz) * dim + (startX + lx);
+		emitVertex(tid, physicalSlot, gIdx, chunk.worldOriginXZ, 0.0);
 	}
-	if (threadID + 128u < numVerts) {
-		uint vIdx = threadID + 128u;
-		uint localRow = vIdx / 16u;
-		uint col = vIdx % 16u;
-		uint globalVertIdx = physicalSlot * 256u + (startRow + localRow) * 16u + col;
-		processLocalVertex(vIdx, globalVertIdx);
+
+	// Skirt vertices along the two chunk-outer edges of this quadrant
+	uint outerX = (qx == 0u) ? 0u : 8u;
+	uint outerZ = (qz == 0u) ? 0u : 8u;
+	if (tid >= 81u && tid < 90u) {
+		uint s = tid - 81u; // along Z edge (varying lx)
+		uint gIdx = slotBase + (startZ + outerZ) * dim + (startX + s);
+		emitVertex(tid, physicalSlot, gIdx, chunk.worldOriginXZ, skirtDrop);
+	} else if (tid >= 90u && tid < 99u) {
+		uint s = tid - 90u; // along X edge (varying lz)
+		uint gIdx = slotBase + (startZ + s) * dim + (startX + outerX);
+		emitVertex(tid, physicalSlot, gIdx, chunk.worldOriginXZ, skirtDrop);
 	}
 
-	// Output 240 triangles (120 quads * 2) across 128 threads
-	if (threadID < 120u) {
-		uint localQuadRow = threadID / 15u;
-		uint localQuadCol = threadID % 15u;
+	// Core 8x8 quads -> 128 triangles
+	if (tid < 64u) {
+		uint qCol = tid % 8u;
+		uint qRow = tid / 8u;
+		uint v0 = qRow * 9u + qCol;
+		uint v1 = v0 + 1u;
+		uint v2 = v0 + 9u;
+		uint v3 = v2 + 1u;
 
-		uint v0 = localQuadRow * 16u + localQuadCol;
-		uint v1 = localQuadRow * 16u + (localQuadCol + 1u);
-		uint v2 = (localQuadRow + 1u) * 16u + localQuadCol;
-		uint v3 = (localQuadRow + 1u) * 16u + (localQuadCol + 1u);
-
-		uint prim0 = threadID * 2u;
-		uint prim1 = threadID * 2u + 1u;
-
+		uint prim0 = tid * 2u;
+		uint prim1 = prim0 + 1u;
 		gl_PrimitiveTriangleIndicesEXT[prim0] = uvec3(v0, v2, v1);
 		gl_PrimitiveTriangleIndicesEXT[prim1] = uvec3(v1, v2, v3);
-
 		gl_MeshPrimitivesEXT[prim0].gl_CullPrimitiveEXT = false;
 		gl_MeshPrimitivesEXT[prim1].gl_CullPrimitiveEXT = false;
+	}
+
+	// Skirt strips: 8 quads along Z outer edge + 8 quads along X outer edge (32 triangles)
+	if (tid < 8u) {
+		// Z outer edge
+		uint c0 = outerZ * 9u + tid;
+		uint c1 = c0 + 1u;
+		uint k0 = 81u + tid;
+		uint k1 = k0 + 1u;
+		uint pBase = coreTris + tid * 2u;
+		if (qz == 0u) {
+			gl_PrimitiveTriangleIndicesEXT[pBase + 0u] = uvec3(c0, k0, c1);
+			gl_PrimitiveTriangleIndicesEXT[pBase + 1u] = uvec3(c1, k0, k1);
+		} else {
+			gl_PrimitiveTriangleIndicesEXT[pBase + 0u] = uvec3(c1, k1, c0);
+			gl_PrimitiveTriangleIndicesEXT[pBase + 1u] = uvec3(c0, k1, k0);
+		}
+		gl_MeshPrimitivesEXT[pBase + 0u].gl_CullPrimitiveEXT = false;
+		gl_MeshPrimitivesEXT[pBase + 1u].gl_CullPrimitiveEXT = false;
+	} else if (tid >= 8u && tid < 16u) {
+		// X outer edge
+		uint s = tid - 8u;
+		uint c0 = s * 9u + outerX;
+		uint c1 = c0 + 9u;
+		uint k0 = 90u + s;
+		uint k1 = k0 + 1u;
+		uint pBase = coreTris + 16u + s * 2u;
+		if (qx == 0u) {
+			gl_PrimitiveTriangleIndicesEXT[pBase + 0u] = uvec3(c1, k1, c0);
+			gl_PrimitiveTriangleIndicesEXT[pBase + 1u] = uvec3(c0, k1, k0);
+		} else {
+			gl_PrimitiveTriangleIndicesEXT[pBase + 0u] = uvec3(c0, k0, c1);
+			gl_PrimitiveTriangleIndicesEXT[pBase + 1u] = uvec3(c1, k0, k1);
+		}
+		gl_MeshPrimitivesEXT[pBase + 0u].gl_CullPrimitiveEXT = false;
+		gl_MeshPrimitivesEXT[pBase + 1u].gl_CullPrimitiveEXT = false;
 	}
 }

@@ -60,8 +60,7 @@ namespace brassica {
 			r.Domain(graph::ExecutionDomain::Compute);
 			r.Read<ModelInstanceBuffer>();
 			r.Read<DecorTemplateBlasAddressBuffer>();
-			r.Create<DecorTLASInstanceBuffer>();
-			r.Modify<DecorTLAS>();
+			r.Create<SceneTLASInstanceBuffer>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -73,7 +72,7 @@ namespace brassica {
 			DecorTlasInstancePushConstants push{};
 			push.instanceBufIdx = ctx.BufferIndex<ModelInstanceBuffer>();
 			push.blasAddressBufIdx = ctx.BufferIndex<DecorTemplateBlasAddressBuffer>();
-			push.outInstanceBufIdx = ctx.BufferIndex<DecorTLASInstanceBuffer>();
+			push.outInstanceBufIdx = ctx.BufferIndex<SceneTLASInstanceBuffer>();
 
 			render::ResolvedPipeline resolved = render::BindCompute(ctx, *pipelineLibrary, instanceShader, push);
 			if (!resolved.pipeline) {
@@ -82,40 +81,6 @@ namespace brassica {
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
 			vkCmd.dispatch((kDecorCapacity + 63u) / 64u, 1, 1);
-
-			vk::MemoryBarrier barrier{
-				vk::AccessFlagBits::eShaderWrite, vk::AccessFlagBits::eAccelerationStructureReadKHR
-			};
-			vkCmd.pipelineBarrier(
-				vk::PipelineStageFlagBits::eComputeShader,
-				vk::PipelineStageFlagBits::eAccelerationStructureBuildKHR,
-				vk::DependencyFlags{},
-				barrier,
-				nullptr,
-				nullptr
-			);
-
-			auto* physReg = dynamic_cast<graph::PhysicalResourceRegistry*>(ctx.resources);
-			if (!physReg) {
-				return;
-			}
-			auto instBuf = physReg->GetBuffer<DecorTLASInstanceBuffer>();
-			if (!instBuf) {
-				return;
-			}
-
-			vk::Buffer                  buf = instBuf->GetBuffer();
-			vk::BufferDeviceAddressInfo addrInfo{};
-			addrInfo.setBuffer(buf);
-			vk::DeviceAddress addr = device.getBufferAddress(addrInfo);
-
-			// DecorTLAS's handle itself is registered once, in Engine::Init() right after
-			// DecorAccelerationStructure::Init() creates it -- not here. It never changes across
-			// frames (same object, rebuilt in place below); re-registering it from inside this
-			// node's own Execute() would be too late for this same frame's Setup/Compile anyway
-			// (which already ran by the time Execute() does -- PhysicalRegistry.hpp's Provision
-			// expects every AS key already in m_accelStructs before that point).
-			decorAS->BuildTLAS(vkCmd, addr);
 		}
 	};
 

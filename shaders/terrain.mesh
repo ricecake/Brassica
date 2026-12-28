@@ -186,7 +186,6 @@ void main() {
 	outAlbedo[vertexIndex]             = vec4(surf.albedo, 1.0);
 	outMaterial[vertexIndex]           = vec4(surf.metallic, surf.roughness, surf.glint, substrate);
 	outMaterialWeights[vertexIndex]    = surf.matWeights;
-	outWeather[vertexIndex]            = surf.weather;
 	outShoreWeights[vertexIndex]       = surf.shoreWeights;
 	outGrassTopAndDensity[vertexIndex] = vec4(grassTopCol, grassDens);
 	outGrassBotAndVar[vertexIndex]     = vec4(grassBotCol, grassVar);
@@ -213,7 +212,6 @@ void main() {
 		outAlbedo[skirtIdx]             = vec4(surf.albedo, 1.0);
 		outMaterial[skirtIdx]           = vec4(surf.metallic, surf.roughness, surf.glint, substrate);
 		outMaterialWeights[skirtIdx]    = surf.matWeights;
-		outWeather[skirtIdx]            = surf.weather;
 		outShoreWeights[skirtIdx]       = surf.shoreWeights;
 		outGrassTopAndDensity[skirtIdx] = vec4(grassTopCol, grassDens);
 		outGrassBotAndVar[skirtIdx]     = vec4(grassBotCol, grassVar);

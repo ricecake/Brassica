@@ -1,0 +1,98 @@
+#version 460
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#include "bindless.glsl"
+#include "types/frame_data.glsl"
+#include "terrain_chunk_payload.glsl"
+
+layout(push_constant) uniform TerrainChunkTlasPushConstants {
+	uint  chunkMetaBufIdx;
+	uint  blasAddressBufIdx;
+	uint  outInstanceBufIdx;
+	uint  instanceOffset;
+	uint  chunkCapacity;
+	uint  chunksPerRow;
+	float baseChunkSize;
+	uint  pad0;
+}
+push;
+
+layout(set = 1, binding = 6, std430) readonly buffer TerrainChunkMetaBufferArray {
+	TerrainChunkMeta chunks[];
+}
+uTerrainChunkMetaBuffers[];
+
+layout(set = 1, binding = 6, std430) readonly buffer TerrainChunkBlasAddressBufferArray {
+	uvec2 addresses[];
+}
+uTerrainChunkBlasAddressBuffers[];
+
+struct RTInstance {
+	vec4 transformRow0;
+	vec4 transformRow1;
+	vec4 transformRow2;
+	uint customIndexAndMask;
+	uint sbtOffsetAndFlags;
+	uint accelStructRefLo;
+	uint accelStructRefHi;
+};
+
+layout(set = 1, binding = 6, std430) writeonly buffer SceneTLASInstanceBufferArray {
+	RTInstance instances[];
+}
+uSceneTLASInstanceBuffers[];
+
+void main() {
+	uint slot = gl_GlobalInvocationID.x;
+	if (slot >= push.chunkCapacity) {
+		return;
+	}
+
+	RTInstance outInst;
+	outInst.transformRow0 = vec4(1.0, 0.0, 0.0, 0.0);
+	outInst.transformRow1 = vec4(0.0, 1.0, 0.0, 0.0);
+	outInst.transformRow2 = vec4(0.0, 0.0, 1.0, 0.0);
+	outInst.customIndexAndMask = 0u; // mask == 0: dead/evicted/covered slot
+	outInst.sbtOffsetAndFlags = 0u;
+	outInst.accelStructRefLo = 0u;
+	outInst.accelStructRefHi = 0u;
+
+	TerrainChunkMeta chunk = uTerrainChunkMetaBuffers[nonuniformEXT(push.chunkMetaBufIdx)].chunks[slot];
+	if ((chunk.flags & kTerrainChunkResidentBit) != 0u) {
+		// Dynamic inner-LOD culling: coarse chunks fully inside the finer inner LOD ring get mask 0
+		// so overlapping LOD layers cannot cause Z-fighting or duplicate ray hits.
+		bool coveredByInner = false;
+		if (chunk.lod > 0u) {
+			float chunkSize = push.baseChunkSize * exp2(float(chunk.lod));
+			float prevChunkSize = push.baseChunkSize * exp2(float(chunk.lod - 1u));
+			vec2  camXZ = getCameraPos().xz;
+			vec2  prevSnap = floor(camXZ / prevChunkSize) * prevChunkSize;
+			float prevExtent = float(push.chunksPerRow) * 0.5 * prevChunkSize;
+
+			bool insideX = (chunk.worldOriginXZ.x >= prevSnap.x - prevExtent) &&
+			               (chunk.worldOriginXZ.x + chunkSize <= prevSnap.x + prevExtent);
+			bool insideZ = (chunk.worldOriginXZ.y >= prevSnap.y - prevExtent) &&
+			               (chunk.worldOriginXZ.y + chunkSize <= prevSnap.y + prevExtent);
+			coveredByInner = insideX && insideZ;
+		}
+
+		if (!coveredByInner) {
+			uvec2 blasAddr = uTerrainChunkBlasAddressBuffers[nonuniformEXT(push.blasAddressBufIdx)].addresses[slot];
+			if (blasAddr.x != 0u || blasAddr.y != 0u) {
+				// Chunk vertices store chunk-local XZ [0..chunkSize] with baked dropOff in Y.
+				outInst.transformRow0 = vec4(1.0, 0.0, 0.0, chunk.worldOriginXZ.x);
+				outInst.transformRow1 = vec4(0.0, 1.0, 0.0, 0.0);
+				outInst.transformRow2 = vec4(0.0, 0.0, 1.0, chunk.worldOriginXZ.y);
+
+				// Mask 0x02u identifies terrain; bit 23 distinguishes terrain from decor hits.
+				outInst.customIndexAndMask = (0x02u << 24) | (1u << 23) | (slot & 0x7FFFFFu);
+				outInst.sbtOffsetAndFlags = 0u;
+				outInst.accelStructRefLo = blasAddr.x;
+				outInst.accelStructRefHi = blasAddr.y;
+			}
+		}
+	}
+
+	uSceneTLASInstanceBuffers[nonuniformEXT(push.outInstanceBufIdx)].instances[push.instanceOffset + slot] = outInst;
+}

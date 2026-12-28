@@ -8,6 +8,7 @@
 
 #include "vulkan/vulkan.hpp"
 
+#include "constants.h"
 #include "passes/model/ModelTypes.hpp"
 #include "resources/ResourceTypes.hpp"
 
@@ -192,6 +193,16 @@ namespace brassica {
 	// cut: every slot gets a real instance, dead ones just get instanceMask = 0 -- see that
 	// shader's own comment) rather than a GPU-compacted subset, so no indirect-build device
 	// feature is needed yet.
+	inline constexpr std::uint32_t kSceneTlasCapacity =
+		kDecorCapacity + constants::Class::Terrain::ChunkManager::MaxAllocatedChunks;
+
+	struct SceneTLASInstanceBuffer: FixedBuffer<SceneTLASInstanceBuffer> {
+		static constexpr std::uint64_t kByteSize = static_cast<std::uint64_t>(kSceneTlasCapacity) * 64u;
+		static constexpr vk::BufferUsageFlags kUsage = vk::BufferUsageFlagBits::eStorageBuffer |
+			vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eShaderDeviceAddress |
+			vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR;
+	};
+
 	struct DecorTLASInstanceBuffer: FixedBuffer<DecorTLASInstanceBuffer> {
 		static constexpr std::uint64_t kByteSize = static_cast<std::uint64_t>(kDecorCapacity) * 64u;
 		static constexpr vk::BufferUsageFlags kUsage = vk::BufferUsageFlagBits::eStorageBuffer |

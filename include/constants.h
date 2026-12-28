@@ -238,15 +238,18 @@ namespace brassica {
 				constexpr float PathCorridorWidth = 0.15f;
 
 				namespace ChunkManager {
-					constexpr std::uint32_t ChunkDimension = 16;
-					constexpr std::uint32_t VerticesPerChunk = ChunkDimension * ChunkDimension; // 256
-					constexpr std::uint32_t QuadsPerChunk = (ChunkDimension - 1) * (ChunkDimension - 1); // 225
-					constexpr std::uint32_t TrianglesPerChunk = QuadsPerChunk * 2; // 450
-					constexpr std::uint32_t IndicesPerChunk = TrianglesPerChunk * 3; // 1350
+					constexpr std::uint32_t ChunkDimension = 17; // 16x16 quads -> clean 2x2 split of 8x8-quad tiles, 2:1 LOD alignment
+					constexpr std::uint32_t VerticesPerChunk = ChunkDimension * ChunkDimension; // 289
+					constexpr std::uint32_t QuadsPerChunk = (ChunkDimension - 1) * (ChunkDimension - 1); // 256
+					constexpr std::uint32_t TrianglesPerChunk = QuadsPerChunk * 2; // 512
+					constexpr std::uint32_t IndicesPerChunk = TrianglesPerChunk * 3; // 1536
 					constexpr std::uint32_t ChunksPerRow = 16;
+					constexpr std::uint32_t ChunksPerRowMask = ChunksPerRow - 1;
 					constexpr std::uint32_t NumLODs = 12;
 					constexpr std::uint32_t MaxVirtualChunks = NumLODs * ChunksPerRow * ChunksPerRow; // 3072
 					constexpr std::uint32_t MaxAllocatedChunks = 4096;
+					constexpr float         BaseChunkSize = 32.0f; // 2.0m vertex spacing at LOD 0
+					constexpr std::uint32_t MeshSubTilesPerChunk = 4; // 2x2 quadrants of 8x8 quads each
 				} // namespace ChunkManager
 			} // namespace Terrain
 

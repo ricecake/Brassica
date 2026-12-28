@@ -300,6 +300,7 @@ namespace brassica {
 			queueRecorder.Destroy();
 
 			decorAS.Destroy();
+			terrainAS.Destroy();
 
 			pipelineLibrary.Reset();
 			render::EngineNodeRegistry::Instance().DestroyAll(device);
@@ -408,6 +409,14 @@ namespace brassica {
 
 		dls.init(instance, device);
 		decorAS.Init(device, allocator, &dls, physicalRegistry.ConcurrentFamilies());
+		terrainAS.Init(
+			device,
+			allocator,
+			&dls,
+			physicalRegistry.ConcurrentFamilies(),
+			constants::Class::Terrain::ChunkManager::MaxAllocatedChunks,
+			constants::Class::Terrain::ChunkManager::ChunkDimension
+		);
 		// Registered once, here -- unlike TerrainTLAS's old every-frame re-registration (needed
 		// pre-update-after-bind to guarantee the descriptor write landed before any command
 		// buffer read it), DecorTLAS's handle never changes after this (same object, rebuilt in
@@ -541,6 +550,9 @@ namespace brassica {
 		serviceLocator.Provide<ModelRegistry>(std::shared_ptr<ModelRegistry>(&modelRegistry, [](ModelRegistry*) {}));
 		serviceLocator.Provide<DecorAccelerationStructure>(
 			std::shared_ptr<DecorAccelerationStructure>(&decorAS, [](DecorAccelerationStructure*) {})
+		);
+		serviceLocator.Provide<TerrainChunkAccelerationStructure>(
+			std::shared_ptr<TerrainChunkAccelerationStructure>(&terrainAS, [](TerrainChunkAccelerationStructure*) {})
 		);
 		serviceLocator.Provide<ModelInstanceManager>(
 			std::shared_ptr<ModelInstanceManager>(&modelInstanceManager, [](ModelInstanceManager*) {})
@@ -1524,6 +1536,8 @@ namespace brassica {
 			foliageManager.RegisterTableNode(frameGraph);
 			modelRegistry.RegisterBufferNodes(frameGraph, physicalRegistry.Catalog());
 			decorAS.RegisterBufferNode(frameGraph, physicalRegistry.Catalog(), modelRegistry);
+			terrainAS.RegisterBufferNode(frameGraph, physicalRegistry.Catalog());
+			terrainManager.RegisterChunkBufferNodes(frameGraph, physicalRegistry.Catalog());
 			modelInstanceManager.RegisterBufferNodes(frameGraph, physicalRegistry.Catalog());
 			nodeRegistry.RegisterAllInto(frameGraph);
 			vk::Extent2D        extent = GetSwapchainExtent();
@@ -2010,6 +2024,13 @@ ubo.realDeltaTime           = realDeltaTime;
 		foliageManager.RegisterTableNode(frameGraph);
 		modelRegistry.RegisterBufferNodes(frameGraph, physicalRegistry.Catalog());
 		decorAS.RegisterBufferNode(frameGraph, physicalRegistry.Catalog(), modelRegistry);
+		terrainAS.RegisterBufferNode(frameGraph, physicalRegistry.Catalog());
+		terrainManager.UpdateChunks(
+			glm::vec2(camera.position.x, camera.position.z),
+			frameNumber,
+			forceRegeneration
+		);
+		terrainManager.RegisterChunkBufferNodes(frameGraph, physicalRegistry.Catalog());
 		modelInstanceManager.SetCurrentTimeMs(ubo.timeMs);
 		modelInstanceManager.RegisterBufferNodes(frameGraph, physicalRegistry.Catalog());
 		nodeRegistry.RegisterAllInto(frameGraph);

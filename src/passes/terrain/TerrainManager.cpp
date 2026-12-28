@@ -1,8 +1,11 @@
 #include "passes/terrain/TerrainManager.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
+#include "graph/Graph.hpp"
+#include "graph/ResourceCatalog.hpp"
 #include "spdlog/spdlog.h"
 
 namespace {
@@ -276,6 +279,174 @@ namespace brassica {
 
 	float TerrainManager::GetCachedGroundHeight(glm::vec2 worldXZ, float fallback) const {
 		return GetInterpolatedGroundHeight(worldXZ, fallback);
+	}
+
+	void TerrainManager::InitChunkResidency() {
+		namespace CM = constants::Class::Terrain::ChunkManager;
+		m_virtualTable.assign(CM::MaxVirtualChunks, VirtualChunkSlot{});
+		m_freeSlots.clear();
+		m_freeSlots.reserve(CM::MaxAllocatedChunks);
+		// Push in reverse order so slot 0 is allocated first.
+		for (std::uint32_t i = CM::MaxAllocatedChunks; i > 0; --i) {
+			m_freeSlots.push_back(i - 1u);
+		}
+		m_deferredFrees.clear();
+		m_dirtyChunks.clear();
+		m_dirtyBlasSlots.clear();
+		m_rebakeCursor = 0;
+		m_chunkResidencyInitialized = true;
+	}
+
+	std::uint32_t TerrainManager::AllocatePhysicalSlot(std::uint64_t currentFrame) {
+		while (!m_deferredFrees.empty() && m_deferredFrees.front().readyFrame <= currentFrame) {
+			m_freeSlots.push_back(m_deferredFrees.front().physicalSlot);
+			m_deferredFrees.pop_front();
+		}
+		if (m_freeSlots.empty()) {
+			return 0xFFFFFFFFu;
+		}
+		const std::uint32_t slot = m_freeSlots.back();
+		m_freeSlots.pop_back();
+		return slot;
+	}
+
+	void TerrainManager::DeferFreePhysicalSlot(std::uint32_t slot, std::uint64_t currentFrame) {
+		if (slot == 0xFFFFFFFFu) {
+			return;
+		}
+		m_deferredFrees.push_back(PendingFreeSlot{
+			.physicalSlot = slot,
+			.readyFrame = currentFrame + static_cast<std::uint64_t>(constants::Engine::FrameOverlap) + 1u
+		});
+	}
+
+	void TerrainManager::UpdateChunks(glm::vec2 cameraXZ, std::uint64_t frameIndex, bool forceRegen) {
+		namespace CM = constants::Class::Terrain::ChunkManager;
+		if (!m_chunkResidencyInitialized) {
+			InitChunkResidency();
+		}
+
+		// Recycle any slots whose in-flight frames have retired.
+		while (!m_deferredFrees.empty() && m_deferredFrees.front().readyFrame <= frameIndex) {
+			m_freeSlots.push_back(m_deferredFrees.front().physicalSlot);
+			m_deferredFrees.pop_front();
+		}
+
+		m_dirtyChunks.clear();
+		m_dirtyBlasSlots.clear();
+		m_lastAnchorXZ = cameraXZ;
+
+		const std::int32_t chunksPerRow = static_cast<std::int32_t>(CM::ChunksPerRow);
+		const std::int32_t halfGrid = chunksPerRow / 2;
+		const std::int32_t rowMask = static_cast<std::int32_t>(CM::ChunksPerRowMask);
+		const float        baseSize = CM::BaseChunkSize;
+		const float        planetR = constants::Engine::FakePlanetRadius;
+
+		// Max curvature-drift re-bakes per frame so moving cameras keep BLAS/raster synced smoothly
+		// without frame-time spikes.
+		constexpr std::uint32_t kMaxDriftRebakesPerFrame = 16u;
+		constexpr float         kCurvatureDriftTolerance = 1.5f; // meters
+		std::uint32_t           driftRebakes = 0u;
+
+		for (std::uint32_t lod = 0; lod < CM::NumLODs; ++lod) {
+			const float        chunkSize = baseSize * std::ldexp(1.0f, static_cast<int>(lod));
+			const std::int32_t camCellX = static_cast<std::int32_t>(std::floor(cameraXZ.x / chunkSize));
+			const std::int32_t camCellZ = static_cast<std::int32_t>(std::floor(cameraXZ.y / chunkSize));
+			const std::uint32_t lodBase = lod * CM::ChunksPerRow * CM::ChunksPerRow;
+
+			for (std::int32_t dz = -halfGrid; dz < halfGrid; ++dz) {
+				for (std::int32_t dx = -halfGrid; dx < halfGrid; ++dx) {
+					const std::int32_t  worldCellX = camCellX + dx;
+					const std::int32_t  worldCellZ = camCellZ + dz;
+					// O(1) bitwise-AND toroidal indexing
+					const std::uint32_t tx = static_cast<std::uint32_t>(worldCellX & rowMask);
+					const std::uint32_t tz = static_cast<std::uint32_t>(worldCellZ & rowMask);
+					const std::uint32_t virtualId = lodBase + tz * CM::ChunksPerRow + tx;
+
+					VirtualChunkSlot& slot = m_virtualTable[virtualId];
+					const bool needsNewSlot = !slot.resident || forceRegen ||
+						slot.coordX != worldCellX || slot.coordZ != worldCellZ || slot.lod != lod;
+
+					if (needsNewSlot) {
+						if (slot.resident && slot.physicalSlot != 0xFFFFFFFFu) {
+							// Mark evicted slot non-resident in GPU meta buffer via sentinel lod = ~0u
+							m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
+								.physicalSlot = slot.physicalSlot,
+								.coordX = slot.coordX,
+								.coordZ = slot.coordZ,
+								.lod = 0xFFFFFFFFu,
+								.worldOriginXZ = glm::vec2(0.0f),
+								.anchorXZ = cameraXZ
+							});
+							DeferFreePhysicalSlot(slot.physicalSlot, frameIndex);
+							slot.resident = false;
+							slot.physicalSlot = 0xFFFFFFFFu;
+						}
+
+						const std::uint32_t newPhys = AllocatePhysicalSlot(frameIndex);
+						if (newPhys == 0xFFFFFFFFu) {
+							continue; // Pool temporarily exhausted; retry next frame after deferred frees retire
+						}
+
+						const glm::vec2 originXZ(
+							static_cast<float>(worldCellX) * chunkSize,
+							static_cast<float>(worldCellZ) * chunkSize
+						);
+
+						slot.physicalSlot = newPhys;
+						slot.coordX = worldCellX;
+						slot.coordZ = worldCellZ;
+						slot.lod = lod;
+						slot.anchorXZ = cameraXZ;
+						slot.resident = true;
+
+						m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
+							.physicalSlot = newPhys,
+							.coordX = worldCellX,
+							.coordZ = worldCellZ,
+							.lod = lod,
+							.worldOriginXZ = originXZ,
+							.anchorXZ = cameraXZ
+						});
+						m_dirtyBlasSlots.push_back(newPhys);
+					} else if (driftRebakes < kMaxDriftRebakesPerFrame) {
+						// Check baked dropOff drift: approx (D * |cam - anchor|) / R
+						const glm::vec2 originXZ(
+							static_cast<float>(worldCellX) * chunkSize,
+							static_cast<float>(worldCellZ) * chunkSize
+						);
+						const glm::vec2 centerXZ = originXZ + glm::vec2(chunkSize * 0.5f);
+						const float     dist = glm::length(centerXZ - cameraXZ);
+						const float     camDrift = glm::length(cameraXZ - slot.anchorXZ);
+						const float     approxErr = (dist * camDrift) / planetR;
+						if (approxErr > kCurvatureDriftTolerance) {
+							slot.anchorXZ = cameraXZ;
+							m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
+								.physicalSlot = slot.physicalSlot,
+								.coordX = worldCellX,
+								.coordZ = worldCellZ,
+								.lod = lod,
+								.worldOriginXZ = originXZ,
+								.anchorXZ = cameraXZ
+							});
+							m_dirtyBlasSlots.push_back(slot.physicalSlot);
+							++driftRebakes;
+						}
+					}
+				}
+			}
+		}
+
+		// Upload dirty descriptors (always keep >= 1 dummy element if empty to satisfy Vulkan non-zero buffer range).
+		if (!m_dirtyChunks.empty()) {
+			m_dirtyChunkBufNode.SetData(m_dirtyChunks);
+		}
+	}
+
+	void TerrainManager::RegisterChunkBufferNodes(graph::Graph& frameGraph, graph::ResourceCatalog& catalog) {
+		const std::size_t count = std::max<std::size_t>(1, m_dirtyChunks.size());
+		catalog.Get<TerrainDirtyChunkBuffer>().byteSize = count * sizeof(TerrainDirtyChunkGPU);
+		frameGraph.RegisterRef(m_dirtyChunkBufNode);
 	}
 
 } // namespace brassica

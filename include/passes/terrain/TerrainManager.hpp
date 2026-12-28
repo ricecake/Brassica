@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <deque>
 #include <span>
 #include <vector>
 
@@ -9,9 +10,16 @@
 
 #include "constants.h"
 #include "graph/Execution.hpp"
+#include "graph/Node.hpp"
+#include "passes/RenderPhases.hpp"
 #include "passes/terrain/resources.hpp"
 #include "passes/terrain/ITerrainManager.hpp"
 #include "vk_mem_alloc.h"
+
+namespace brassica::graph {
+	class Graph;
+	class ResourceCatalog;
+}
 
 namespace brassica {
 
@@ -175,10 +183,78 @@ namespace brassica {
 
 		glm::vec2 GetLastReadbackCamPos() const { return cachedReadbackCamPos; }
 
+		// --- CPU-driven Toroidal Chunk Residency (Zero GPU Readback) ---
+		// Updates the toroidal virtual page table around cameraXZ, allocates/recycles physical
+		// slots with FrameOverlap-delayed reuse, and queues newly entered or curvature-drifted
+		// chunks for generation + BLAS rebuild.
+		void UpdateChunks(glm::vec2 cameraXZ, std::uint64_t frameIndex, bool forceRegen = false);
+
+		// Registers TerrainDirtyChunkBuffer's PredefinedBufferNode for this frame.
+		void RegisterChunkBufferNodes(graph::Graph& frameGraph, graph::ResourceCatalog& catalog);
+
+		[[nodiscard]] std::uint32_t GetDirtyChunkCount() const {
+			return static_cast<std::uint32_t>(m_dirtyChunks.size());
+		}
+
+		[[nodiscard]] std::span<const TerrainDirtyChunkGPU> GetDirtyChunks() const {
+			return m_dirtyChunks;
+		}
+
+		// Returns and clears the physical slot indices requiring BLAS rebuild this frame.
+		[[nodiscard]] std::vector<std::uint32_t> ConsumeDirtyBlasSlots() {
+			std::vector<std::uint32_t> out;
+			out.swap(m_dirtyBlasSlots);
+			return out;
+		}
+
+		[[nodiscard]] std::uint32_t ChunkVertsPerSide() const {
+			return constants::Class::Terrain::ChunkManager::ChunkDimension;
+		}
+
+		[[nodiscard]] float GetBaseChunkSize() const {
+			return constants::Class::Terrain::ChunkManager::BaseChunkSize;
+		}
+
+		[[nodiscard]] std::uint32_t GetChunkCapacity() const {
+			return constants::Class::Terrain::ChunkManager::MaxAllocatedChunks;
+		}
+
+		[[nodiscard]] glm::vec2 GetLastCurvatureAnchorXZ() const { return m_lastAnchorXZ; }
+
 	private:
+		struct VirtualChunkSlot {
+			std::uint32_t physicalSlot{0xFFFFFFFFu};
+			std::int32_t  coordX{0};
+			std::int32_t  coordZ{0};
+			std::uint32_t lod{0};
+			glm::vec2     anchorXZ{0.0f};
+			bool          resident{false};
+		};
+
+		struct PendingFreeSlot {
+			std::uint32_t physicalSlot{0};
+			std::uint64_t readyFrame{0};
+		};
+
+		void InitChunkResidency();
+		std::uint32_t AllocatePhysicalSlot(std::uint64_t currentFrame);
+		void DeferFreePhysicalSlot(std::uint32_t slot, std::uint64_t currentFrame);
+
 		uint32_t numLODs{constants::Class::Terrain::DefaultMaxLODs};
 		float    baseTexelSize{0.5f};
 		bool     m_forceRegenerate{true};
+
+		// Toroidal chunk pool state
+		bool                               m_chunkResidencyInitialized{false};
+		std::vector<VirtualChunkSlot>      m_virtualTable;
+		std::vector<std::uint32_t>         m_freeSlots;
+		std::deque<PendingFreeSlot>        m_deferredFrees;
+		std::vector<TerrainDirtyChunkGPU>  m_dirtyChunks;
+		std::vector<std::uint32_t>         m_dirtyBlasSlots;
+		glm::vec2                          m_lastAnchorXZ{0.0f};
+		std::uint32_t                      m_rebakeCursor{0};
+		graph::PredefinedBufferNode<TerrainDirtyChunkBuffer, TerrainDirtyChunkGPU, SubPhase::Prepare>
+			m_dirtyChunkBufNode;
 
 		vk::Device   device{nullptr};
 		VmaAllocator allocator{VK_NULL_HANDLE};
