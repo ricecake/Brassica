@@ -224,7 +224,7 @@ WhittakerBiome evaluateWhittakerBiomeWithHysteresis(
 	float temp, float moisture, float severity, float precipType, float prevBiomeIndex
 ) {
 	const float HYSTERESIS_MARGIN = 0.035;
-	if (prevBiomeIndex >= 0.0 && prevBiomeIndex <= 9.0) {
+	if (prevBiomeIndex >= 0.0 && prevBiomeIndex <= WHITTAKER_MAX_BIOME_INDEX) {
 		uint prevIdx = uint(round(prevBiomeIndex));
 		if (inExpandedBiomeDomain(prevIdx, temp, moisture, HYSTERESIS_MARGIN)) {
 			float snow = clamp((0.35 - temp) * 3.0 + (precipType > 0.5 ? 0.3 : 0.0), 0.0, 1.0);

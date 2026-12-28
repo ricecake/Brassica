@@ -4,7 +4,7 @@
 #define CLOUD_SHADOW_MAP_DIM 1024.0
 
 vec2 cloudShadowLabel(vec3 p, vec3 sunDir, float raySunY) {
-	return p.xz - (max(0.0, p.y) / raySunY) * sunDir.xz;
+	return p.xz - (p.y / raySunY) * sunDir.xz;
 }
 
 vec2 cloudShadowUV(vec2 label, float shadowMapExtent) {

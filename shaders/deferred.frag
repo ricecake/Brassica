@@ -30,6 +30,10 @@ layout(push_constant) uniform DeferredPushConstants {
 	uint  cpuLightsIndex;
 	uint  gpuLightsIndex;
 	uint  decorTlasIndex;
+	uint  surfelGIIndex;
+	float surfelGIIntensity;
+	uint  debugVisualizeSurfelGI;
+	uint  ambientProbeIndex;
 } params;
 
 void main() {
@@ -38,7 +42,7 @@ void main() {
 	vec3  norm = normalSample.rgb;
 	vec4  posSample = SAMPLE_NEAREST(params.gPositionIndex, inUV);
 	vec3  relPos = posSample.rgb;
-	vec3  pos = relPos + uCameraPosition.xyz;
+	vec3  pos = relPos + getCameraPos();
 	vec3  hdrBg = SAMPLE_NEAREST(params.backgroundIndex, inUV).rgb;
 
 	vec3 hdrColor;
@@ -60,9 +64,16 @@ void main() {
 			outColor = vec4(vec3(sampledGTAO), 1.0);
 			return;
 		}
+		if (params.debugVisualizeSurfelGI != 0u) {
+			vec3 sampledGI = params.surfelGIIndex > 0u
+				? SAMPLE_NEAREST(params.surfelGIIndex, inUV).rgb * params.surfelGIIntensity
+				: vec3(0.0);
+			outColor = vec4(sampledGI, 1.0);
+			return;
+		}
 
-		// GlintSample materialGlintSample = glintSampleFromOffsetUV(inWorldPos.xz, uCameraPosition.xz);
-		GlintSample materialGlintSample = glintSampleFromWorldTriplanar(relPos, norm, uCameraPosition.xyz);
+		// GlintSample materialGlintSample = glintSampleFromOffsetUV(inWorldPos.xz, getCameraPos().xz);
+		GlintSample materialGlintSample = glintSampleFromWorldTriplanar(relPos, norm, getCameraPos());
 		GlintProperties materialGlint = glintPropertiesRelative(
 			glint,
 			mix(100.0, 120.0, roughness),   // facets per m^2
@@ -89,7 +100,10 @@ void main() {
 			params.gpuLightsIndex,
 			params.shadowMapIndex,
 			params.cloudShadowIndex,
-			params.decorTlasIndex
+			params.decorTlasIndex,
+			params.surfelGIIndex,
+			params.surfelGIIntensity,
+			params.ambientProbeIndex
 		).color;
 	}
 

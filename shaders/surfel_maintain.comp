@@ -1,0 +1,169 @@
+#version 460
+#include "surfel_common.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform SurfelMaintainPushConstants {
+	vec4 spawnParams; // x: targetScreenRadiusPx, y: fovScale, z: screenHeight, w: 0
+	uint surfelPoolIndex;
+	uint poolStateIndex;
+	uint gridCountsIndex;
+	uint surfelMetaIndex;
+	uint coverageIndex;
+	uint cellDirtyIndex;
+	uint priorityHistIndex;
+	uint maxSurfels;
+	uint maxActiveSurfels;
+	uint frameIndex;
+	uint reservoirIndex;
+	uint fadeDormantPacked; // low16: evictFadeFrames, high16: dormantFrames
+}
+push;
+
+shared uint sBinHist[SURFEL_PRIORITY_BINS];
+
+void freeSurfelSlot(uint idx, inout Surfel s) {
+	s.normalAge.w = 0.0;
+	uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[idx] = s;
+
+	SurfelMeta deadMeta;
+	deadMeta.lastIntegratedFrame = 0u;
+	deadMeta.integratedCount = 0u;
+	deadMeta.flagsAndBin = 0u;
+	deadMeta.reserved = 0u;
+	uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[idx] = deadMeta;
+
+	uSurfelReservoirs[nonuniformEXT(push.reservoirIndex)].reservoirs[idx].radAndM.w = 0.0;
+
+	int slot = atomicAdd(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 1);
+	if (slot >= 0 && uint(slot) < push.maxSurfels) {
+		uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeList[slot] = idx;
+	}
+}
+
+void main() {
+	uint lid = gl_LocalInvocationID.x;
+	uint idx = gl_GlobalInvocationID.x;
+
+	if (lid < SURFEL_PRIORITY_BINS) {
+		sBinHist[lid] = 0u;
+	}
+	barrier();
+
+	uint evictFadeFrames = push.fadeDormantPacked & 0xFFFFu;
+	uint dormantFrames = (push.fadeDormantPacked >> 16u) & 0xFFFFu;
+	if (evictFadeFrames == 0u) evictFadeFrames = SURFEL_EVICT_FADE_FRAMES;
+	if (dormantFrames == 0u) dormantFrames = SURFEL_DORMANT_FRAMES;
+
+	uint prevParity = (push.frameIndex - 1u) & 1u;
+	uint covPrevBase = prevParity * push.maxSurfels;
+	uint dirtyPrevBase = prevParity * SURFEL_DIRTY_WORDS;
+	uint bin = 0u;
+
+	if (idx < push.maxSurfels) {
+		// Always clear prev-frame coverage votes so reused slots never inherit stale counts
+		uint votes = uSurfelUintBufs[nonuniformEXT(push.coverageIndex)].data[covPrevBase + idx];
+		uSurfelUintBufs[nonuniformEXT(push.coverageIndex)].data[covPrevBase + idx] = 0u;
+
+		Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[idx];
+		if (s.normalAge.w > 0.0) {
+			SurfelMeta meta = uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[idx];
+			uint fadeState = (meta.flagsAndBin >> 8u) & 0xFFu;
+			uint selfTTL = (meta.flagsAndBin >> 16u) & 0xFFu;
+			uint reentered = (meta.flagsAndBin & SURFEL_FLAG_REENTERED);
+
+			float ls = s.irradianceShort.w;
+			uint  lastSeen = (isnan(ls) || ls < 0.0) ? 0u : uint(ls);
+			uint  framesUnused = (push.frameIndex >= lastSeen) ? (push.frameIndex - lastSeen) : 0u;
+
+			vec3  relPos = s.posRadius.xyz - getCameraPos();
+			float distToCam = length(relPos);
+			uint  centerCell = surfelRelPosToCell(relPos);
+
+			float desiredR = surfelComputeDesiredRadius(distToCam, push.spawnParams.y, push.spawnParams.x, push.spawnParams.z);
+			float ratio = s.posRadius.w / max(desiredR, 1e-4);
+
+			bool outOfBounds = !surfelIsValidCell(centerCell);
+			bool expired = framesUnused > 120u;
+			bool extremeMismatch = (ratio < 0.15) || (ratio > 6.00);
+
+			if (outOfBounds || expired || extremeMismatch) {
+				freeSurfelSlot(idx, s);
+			} else if (fadeState > 0u) {
+				if (fadeState == 1u) {
+					freeSurfelSlot(idx, s);
+				} else {
+					meta.flagsAndBin = ((fadeState - 1u) << 8u); // bin = 0 while fading out
+					uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[idx] = meta;
+					SURFEL_FOR_EACH_OVERLAPPING_CELL(relPos, s.posRadius.w, cellIdx, {
+						atomicAdd(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 1u);
+					});
+				}
+			} else {
+				bool severeMismatch = (ratio < 0.25) || (ratio > 3.00);
+				bool mildMismatch = ((ratio < 0.45) || (ratio > 2.20)) &&
+					(surfelHash13(vec3(float(idx) + 3.1, float(push.frameIndex), distToCam)) < 0.08);
+
+				int   currentFree = max(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 0);
+				uint  activeApprox = (push.maxSurfels > uint(currentFree)) ? (push.maxSurfels - uint(currentFree)) : 0u;
+				float poolFill = float(activeApprox) / float(max(push.maxSurfels, 1u));
+				float effortFill = float(activeApprox) / float(max(push.maxActiveSurfels, 1u));
+
+				bool crowdedEvict = (poolFill > 0.90) && (framesUnused > 16u) &&
+					(surfelHash13(vec3(float(idx), float(push.frameIndex), distToCam)) < 0.03);
+				bool budgetEvict = (effortFill > 1.05) && (framesUnused > 8u) &&
+					(surfelHash13(vec3(float(idx) + 17.3, float(push.frameIndex), distToCam)) < 0.04);
+
+				if (severeMismatch || mildMismatch || crowdedEvict || budgetEvict) {
+					meta.flagsAndBin = (min(evictFadeFrames, 255u) << 8u); // bin = 0, soft fade-out
+					uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[idx] = meta;
+				} else {
+					if (selfTTL > 0u) {
+						selfTTL -= 1u;
+					}
+					if (framesUnused > dormantFrames) {
+						bin = 0u;
+					} else if (meta.integratedCount < 2u) {
+						bin = 15u; // newborn top reserved
+					} else if (reentered != 0u) {
+						bin = 14u; // freshly disoccluded re-entry
+					} else {
+						bool  neighborDirty = surfelCellNeighborDirty(push.cellDirtyIndex, dirtyPrevBase, centerCell);
+						uint  staleness = (push.frameIndex >= meta.lastIntegratedFrame)
+							? (push.frameIndex - meta.lastIntegratedFrame)
+							: 0u;
+						float lumLong = dot(s.irradianceLong.rgb, vec3(0.2126, 0.7152, 0.0722));
+						float relStd = sqrt(max(s.irradianceLong.w, 0.0)) / max(lumLong, 0.05);
+
+						float wCov = 1.0 + log2(1.0 + float(votes));
+						float wDirty = (selfTTL > 0u) ? 3.0 : (neighborDirty ? 1.8 : 1.0);
+						float wVar = clamp(1.0 + 2.0 * relStd, 1.0, 3.0);
+						float wStale = min(1.0 + float(staleness) * 0.25, 4.0);
+						float score = wCov * wDirty * wVar * wStale;
+
+						bin = clamp(1u + uint(floor(log2(max(score, 1.0)) * 1.85)), 1u, 13u);
+						if (staleness >= 24u) {
+							bin = 13u; // starvation guard for visible calm surfels
+						}
+					}
+
+					meta.flagsAndBin = bin | (selfTTL << 16u) | reentered;
+					uSurfelMetas[nonuniformEXT(push.surfelMetaIndex)].metas[idx] = meta;
+				}
+
+				SURFEL_FOR_EACH_OVERLAPPING_CELL(relPos, s.posRadius.w, cellIdx, {
+					atomicAdd(uSurfelUintBufs[nonuniformEXT(push.gridCountsIndex)].data[cellIdx], 1u);
+				});
+			}
+		}
+	}
+
+	if (bin > 0u) {
+		atomicAdd(sBinHist[bin], 1u);
+	}
+	barrier();
+
+	if (lid < SURFEL_PRIORITY_BINS && sBinHist[lid] > 0u) {
+		atomicAdd(uSurfelUintBufs[nonuniformEXT(push.priorityHistIndex)].data[lid], sBinHist[lid]);
+	}
+}

@@ -42,12 +42,12 @@ void main() {
 		// cloud-to-ground strike's ground end is from the camera.
 		vec3 a = IN.points[seg];
 		vec3 b = IN.points[seg + 1u];
-		vec2 flatXZA = a.xz - uCameraPosition.xz;
-		vec2 flatXZB = b.xz - uCameraPosition.xz;
+		vec2 flatXZA = a.xz - getCameraPos().xz;
+		vec2 flatXZB = b.xz - getCameraPos().xz;
 		a.y -= dot(flatXZA, flatXZA) / (2.0 * FAKE_PLANET_RADIUS);
 		b.y -= dot(flatXZB, flatXZB) / (2.0 * FAKE_PLANET_RADIUS);
 		vec3 segDir = normalize(b - a);
-		vec3 toCam = normalize(uCameraPosition.xyz - (a + b) * 0.5);
+		vec3 toCam = normalize(getCameraPos() - (a + b) * 0.5);
 		vec3 right = normalize(cross(segDir, toCam)) * kBoltHalfWidth;
 
 		uint v0 = seg * 4u;

@@ -42,7 +42,7 @@ namespace brassica {
 		std::uint32_t outputWidth{0};
 		std::uint32_t outputHeight{0};
 
-		std::uint32_t pad{0};
+		std::uint32_t ambientProbeIndex{0};
 	};
 
 	// Raymarches CloudDetailVolume into CloudColor/CloudTransmittance (the visible result) and
@@ -99,6 +99,7 @@ namespace brassica {
 			r.Read<CloudAzimuthGuideTexture>();
 			r.Read<ClimateBiomeTexture>();
 			r.Read<WeatherEffectTexture>();
+			r.Read<AmbientProbeBuffer>();
 			r.Create<CloudColor>();
 			r.Create<CloudTransmittance>();
 			r.Create<CloudDepth>();
@@ -120,6 +121,7 @@ namespace brassica {
 			push.velocityStorageIdx = ctx.StorageIndex<CloudVelocity>();
 			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
 			push.effectStateIndex    = ctx.Index<WeatherEffectTexture>();
+			push.ambientProbeIndex   = ctx.BufferIndex<AmbientProbeBuffer>();
 
 			push.outputWidth = width;
 			push.outputHeight = height;

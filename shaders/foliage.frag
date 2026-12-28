@@ -135,7 +135,7 @@ void main() {
 		discard;
 	}
 
-	vec3  relPos     = inWorldPos - uCameraPosition.xyz;
+	vec3  relPos     = inWorldPos - getCameraPos();
 	float roughness  = 0.5;
 	vec3  finalAlbedo = inColor.rgb;
 

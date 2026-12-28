@@ -134,6 +134,49 @@ namespace brassica {
 				constexpr float DefaultGTAOIntensity = 1.0f;        // linear strength multiplier on raw occlusion
 				constexpr float DefaultGTAODirectInfluence = 0.35f; // how much AO also darkens direct lighting (0 = indirect-only)
 
+				// Surfel GI Defaults (GIBS: 16^3 uniform inner cube + 6 x 16 x 16 x 80 log outer faces)
+				constexpr bool          DefaultSurfelGIEnabled = true;
+				constexpr float         DefaultSurfelGIEffort = 0.5f;    // [0..1] scales collection & evaluation effort at runtime
+				constexpr float         DefaultSurfelGIIntensity = 1.0f; // multiplier on resolved indirect GI irradiance
+				constexpr bool          DefaultSurfelGIDebugVisualize = false;
+				constexpr std::uint32_t SurfelMaxCount = 131072u; // 128k surfels
+				constexpr std::uint32_t SurfelInnerDim = 16u;
+				constexpr std::uint32_t SurfelInnerCells = SurfelInnerDim * SurfelInnerDim * SurfelInnerDim; // 4,096
+				constexpr std::uint32_t SurfelOuterUV = 16u;
+				constexpr std::uint32_t SurfelOuterDepth = 80u;
+				constexpr std::uint32_t SurfelOuterCells = 6u * SurfelOuterUV * SurfelOuterUV * SurfelOuterDepth; // 122,880
+				constexpr std::uint32_t SurfelTotalCells = SurfelInnerCells + SurfelOuterCells; // 126,976
+				constexpr std::uint32_t SurfelScanBlockSize = 512u;
+				constexpr std::uint32_t SurfelNumScanBlocks = SurfelTotalCells / SurfelScanBlockSize; // 248
+				constexpr std::uint32_t SurfelGridListsMultiplier = 32u;
+				constexpr std::uint32_t SurfelMaxGridListEntries = SurfelMaxCount * SurfelGridListsMultiplier; // 4,194,304
+				constexpr std::uint32_t SurfelRaysPerSurfel = 16u;
+				constexpr float         SurfelInnerHalfExtent = 8.0f; // 1.0m inner cells (16m x 16m x 16m)
+				constexpr float         SurfelOuterScaleBase = 1.0f + (2.0f / static_cast<float>(SurfelOuterUV)); // 1.125 (cubic cells)
+				constexpr float         SurfelMinRadius = 0.35f;
+				constexpr std::uint32_t SurfelPriorityBins = 16u;
+				constexpr std::uint32_t SurfelEvictFadeFrames = 6u;
+				constexpr std::uint32_t SurfelDormantFrames = 20u;
+				constexpr std::uint32_t SurfelDirtyWordsPerSide = (SurfelTotalCells + 31u) / 32u; // 3,968
+				constexpr std::uint32_t SurfelMaxRayTasks = 16384u;
+
+				// Surfel Update Cadence & Guiding Defaults
+				constexpr float         DefaultSurfelRayBudgetScale = 1.0f;
+				constexpr float         DefaultSurfelMaintenanceFloor = 0.25f;
+				constexpr float         DefaultSurfelGuidingDecay = 0.875f;
+				constexpr float         DefaultSurfelFireflyClampScale = 1.0f;
+				constexpr float         DefaultSurfelDirtyReactivity = 0.65f;
+
+				// Surfel ReSTIR GI & Local RIS Defaults
+				constexpr bool          DefaultSurfelRestirEnabled = true;
+				constexpr bool          DefaultSurfelRestirLocalRISEnabled = true;
+				constexpr std::uint32_t SurfelRestirMaxTemporalM = 12u;
+				constexpr std::uint32_t SurfelRestirMaxAgeFrames = 6u;
+				constexpr std::uint32_t SurfelRestirSpatialNeighbors = 3u;
+				constexpr float         SurfelRestirSpatialMaxCamDist = 64.0f; // finite hit-point reuse cutoff (meters)
+				constexpr float         SurfelRestirMaxJacobian = 4.0f;
+				constexpr float         DefaultSurfelRestirBlendWeight = 0.50f;
+
 				// Lightning Defaults (DefaultLightningBranchProbability/DefaultLightningColor()
 				// aren't consumed yet -- reserved for the branching/color-variety work still to
 				// come on top of this settings-UI port).

@@ -90,7 +90,7 @@ void main() {
 	Particle p = uParticles[particleIdx];
 	ParticleType pType = uParticleTypes[p.type];
 
-	vec3 camPos = uCameraPosition.xyz;
+	vec3 camPos = getCameraPos();
 	vec3 pos = p.position.xyz;
 
 	vec2  flatXZ = pos.xz - camPos.xz;

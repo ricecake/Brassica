@@ -59,8 +59,8 @@ void main() {
 	uint macroCol       = macroColRow & 0xFFFFu;
 	uint macroRow       = macroColRow >> 16u;
 
-	float parentTexelSize    = (uCameraPosition.w > 0.0 ? uCameraPosition.w : 0.5) * getLODScale(float(morphLOD));
-	vec2  cameraSnapForMorph = floor(uCameraPosition.xz / parentMeshletSize) * parentMeshletSize;
+	float parentTexelSize    = (getBaseTexelSize() > 0.0 ? getBaseTexelSize() : 0.5) * getLODScale(float(morphLOD));
+	vec2  cameraSnapForMorph = floor(getCameraPos().xz / parentMeshletSize) * parentMeshletSize;
 	vec2  pureGridOffset     =
 		(vec2(float(macroCol), float(macroRow)) - float(meshletsPerRow) * 0.5) * parentMeshletSize +
 		vec2(float(cx), float(cy)) * meshletSize;
@@ -103,7 +103,7 @@ void main() {
 
 	float distSq      = dot(relMorphedXZ, relMorphedXZ);
 	float dropOff     = distSq / (2.0 * FAKE_PLANET_RADIUS);
-	vec3  relWorldPos = vec3(relMorphedXZ.x, height - dropOff - uCameraPosition.y, relMorphedXZ.y);
+	vec3  relWorldPos = vec3(relMorphedXZ.x, height - dropOff - getCameraPos().y, relMorphedXZ.y);
 
 	sharedPos[vertexIndex] = relWorldPos;
 	barrier();
@@ -119,7 +119,7 @@ void main() {
 	vec3 viewPos = mat3(uViewMatrix) * relWorldPos;
 	gl_MeshVerticesEXT[vertexIndex].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
 
-	vec3  absWorldPos     = uCameraPosition.xyz + relWorldPos;
+	vec3  absWorldPos     = getCameraPos() + relWorldPos;
 	float geoBiome        = 0.5;
 	float localWaterLevel = 0.0 - dropOff;
 	float ridgeMap        = 0.0;
@@ -235,7 +235,7 @@ void main() {
 		bool cullQuad = false;
 		if (morphLOD > 0 && lodLevel == morphLOD) {
 			float prevMeshletSize = baseMeshletSize * getLODScale(float(morphLOD - 1));
-			vec2  prevRelSnap     = floor(uCameraPosition.xz / prevMeshletSize) * prevMeshletSize - uCameraPosition.xz;
+			vec2  prevRelSnap     = floor(getCameraPos().xz / prevMeshletSize) * prevMeshletSize - getCameraPos().xz;
 			float prevExtent      = float(meshletsPerRow) * 0.5 * prevMeshletSize;
 			vec2  quadCenterLocal = vec2(float(lx) + 0.5, float(ly) + 0.5) / 10.0 * meshletSize;
 			vec2  dist            = abs((relMeshletMinXZ + quadCenterLocal) - prevRelSnap);

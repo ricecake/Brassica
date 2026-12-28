@@ -25,7 +25,7 @@ layout(push_constant) uniform CloudShadowGenPushConstants {
 
 float sampleCloudExtinction(vec3 p_cloud) {
 	float distFromCam = length(p_cloud - push.cameraPos.xyz);
-	float hFrac = heightFraction(p_cloud, distFromCam);
+	float hFrac = (p_cloud.y - CLOUD_LAYER_BOTTOM) / CLOUD_LAYER_THICKNESS;
 	if (hFrac < 0.0 || hFrac > 1.0) return 0.0;
 
 	if (push.weatherStorageIdx == 0u || push.weatherStorageIdx == 0xFFFFFFFFu) {
@@ -54,7 +54,7 @@ float sampleCloudExtinction(vec3 p_cloud) {
 	// 	curlOffset = 250*progress*cross_curl;// * (smoothstep(0.0, 0.5, cloudHeightFrac));
 	// }
 
-	float baseDensity = sampleCloudVolume(advectedPos, distFromCam, push.volumeIndices.x);
+	float baseDensity = sampleCloudVolumeAtHeight(advectedPos, hFrac, distFromCam, push.volumeIndices.x);
 	float density = cloudShapeDensity(baseDensity, hFrac, climate.cloudCoverage, weatherType, climate.airMoisture);
 	// if (density <= 0.05) return 0.0;
 

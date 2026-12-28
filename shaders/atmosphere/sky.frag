@@ -83,7 +83,7 @@ void main() {
 	// 2. Sun Disc with Humidity-Driven Aureole
 	float localHumidity = 0.0;
 	if (isValidAtmosphereTexture(push.weatherStorageIdx)) {
-		localHumidity = SAMPLE_LINEAR(push.weatherStorageIdx, worldToWeatherUV(uCameraPosition.xz)).b;
+		localHumidity = SAMPLE_LINEAR(push.weatherStorageIdx, worldToWeatherUV(getCameraPos().xz)).b;
 	}
 
 	vec3 sunUp = vec3(0, 1, 0);

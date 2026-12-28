@@ -180,8 +180,8 @@ uint getClusterIndex(vec3 frag_pos) {
 	vec4 view_pos = uViewMatrix * vec4(frag_pos, 1.0);
 	float z_val = -view_pos.z;
 
-	float z_near = uNearPlane;
-	float z_far = uFarPlane;
+	float z_near = getNearPlane();
+	float z_far = getFarPlane();
 
 	int z_slice = int(clamp(log(max(z_val, 0.001) / z_near) / log(z_far / z_near) * 24.0, 0.0, 23.0));
 

@@ -1,0 +1,37 @@
+#version 460
+#include "surfel_common.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform SurfelGridScatterPushConstants {
+	uint surfelPoolIndex;
+	uint gridOffsetsIndex;
+	uint gridCursorsIndex;
+	uint gridListsIndex;
+	uint maxSurfels;
+	uint maxGridListEntries;
+	uint pad0;
+	uint pad1;
+}
+push;
+
+void main() {
+	uint idx = gl_GlobalInvocationID.x;
+	if (idx >= push.maxSurfels) {
+		return;
+	}
+
+	Surfel s = uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[idx];
+	if (s.normalAge.w <= 0.0) {
+		return;
+	}
+
+	vec3 relPos = s.posRadius.xyz - getCameraPos();
+	SURFEL_FOR_EACH_OVERLAPPING_CELL(relPos, s.posRadius.w, cellIdx, {
+		uint localOffset = atomicAdd(uSurfelUintBufs[nonuniformEXT(push.gridCursorsIndex)].data[cellIdx], 1u);
+		uint writePos = uSurfelUintBufs[nonuniformEXT(push.gridOffsetsIndex)].data[cellIdx] + localOffset;
+		if (writePos < push.maxGridListEntries) {
+			uSurfelUintBufs[nonuniformEXT(push.gridListsIndex)].data[writePos] = idx;
+		}
+	});
+}

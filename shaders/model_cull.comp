@@ -88,7 +88,7 @@ void main() {
 
 	ModelDescEntry desc = uModelDescBuffers[nonuniformEXT(push.modelDescBufIdx)].entries[inst.modelIndex];
 
-	vec3 relPosition = inst.position - uCameraPosition.xyz;
+	vec3 relPosition = inst.position - getCameraPos();
 
 	bool liveEligible = (inst.flags & kModelInstanceLiveCapableBit) != 0u && desc.skeletonBase != kModelNoSkeletonSentinel &&
 		desc.jointCount <= kModelLiveMaxJointCount &&

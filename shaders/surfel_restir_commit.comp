@@ -1,0 +1,28 @@
+#version 460
+#include "surfel_common.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform SurfelRestirCommitPushConstants {
+	uint taskHeaderIndex;
+	uint rayTasksIndex;
+	uint reservoirScratchIndex;
+	uint reservoirIndex;
+	uint maxSurfels;
+	uint pad0;
+}
+push;
+
+void main() {
+	uint taskIdx = gl_GlobalInvocationID.x;
+	uint count = uSurfelTaskHeaders[nonuniformEXT(push.taskHeaderIndex)].header.dispatchX;
+	if (taskIdx >= count) {
+		return;
+	}
+	uint sIdx = uSurfelUintBufs[nonuniformEXT(push.rayTasksIndex)].data[taskIdx] & 0x07FFFFFFu;
+	if (sIdx >= push.maxSurfels) {
+		return;
+	}
+	uSurfelReservoirs[nonuniformEXT(push.reservoirIndex)].reservoirs[sIdx] =
+		uSurfelReservoirs[nonuniformEXT(push.reservoirScratchIndex)].reservoirs[taskIdx];
+}

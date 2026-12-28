@@ -14,7 +14,7 @@ layout(location = 2) out vec4 outAlbedo;
 layout(location = 3) out vec4 outMaterial;
 
 void main() {
-    outPosition = vec4(vWorldPos - uCameraPosition.xyz, vMaterial.w); // w = emissivity
+    outPosition = vec4(vWorldPos - getCameraPos(), vMaterial.w); // w = emissivity
     outNormal = vec4(normalize(vNormal), 1.0); // a = AO
     outAlbedo = vec4(vColor.rgb, vColor.a);
     outMaterial = vec4(vMaterial.x, vMaterial.y, vMaterial.z, 0.0); // metallic, roughness, glint

@@ -41,7 +41,7 @@ void main() {
 	for (int oz = -1; oz <= 1; ++oz) {
 		for (int ox = -1; ox <= 1; ++ox) {
 			if (sampleCellOccupied(push.cellCenterXZ + vec2(ox, oz) * cellSize, worldExtent)) {
-				setBitRange128(mask, 0, horizDistToBit(padRadius * 2.0));
+				setBitRange128(mask, 0, horizDistToBit(padRadius * 3.0));
 			}
 		}
 	}

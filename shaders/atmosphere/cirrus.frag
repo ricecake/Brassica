@@ -37,7 +37,7 @@ vec3 calculateCirrusColor(
 	vec3  sunRadiance,
 	vec3  skyRadiance
 ) {
-	vec3 p_cirrus = uCameraPosition.xyz + worldRay * (t_cirrus * 1000.0 * worldScale);
+	vec3 p_cirrus = getCameraPos() + worldRay * (t_cirrus * 1000.0 * worldScale);
 
 	vec3 planetCenter = vec3(0.0, -FAKE_PLANET_RADIUS, 0.0);
 	vec3 surfaceDir = normalize(p_cirrus - planetCenter);
@@ -108,7 +108,7 @@ void main() {
 
 	float worldScale = max(0.001, push.worldScale);
 	float waterLevelKM = u_waterLevel / 1000.0;
-	float camAltKM = uCameraPosition.y / (1000.0 * worldScale);
+	float camAltKM = getCameraPos().y / (1000.0 * worldScale);
 
 	// When submerged underwater, skip cirrus cloud layer rendering
 	if (camAltKM < waterLevelKM) {

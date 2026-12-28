@@ -101,7 +101,7 @@ void main() {
 		return;
 	}
 
-	vec3 camPos = uCameraPosition.xyz;
+	vec3 camPos = getCameraPos();
 	vec3 camFwd = normalize(-uInvViewMatrix[2].xyz);
 
 	// Select type: Birds (0), Fish (1), Fireflies (2) based on allotment cutoffs

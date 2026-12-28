@@ -173,7 +173,7 @@ void main() {
 	uint vertexIndex = ly * 11u + lx;
 
 	// Camera-independent world anchor (prevents float32 subtraction shimmer)
-	vec2 cameraSnapForMorph = floor(uCameraPosition.xz / parentMeshletSize) * parentMeshletSize;
+	vec2 cameraSnapForMorph = floor(getCameraPos().xz / parentMeshletSize) * parentMeshletSize;
 	vec2 pureGridOffset =
 		(vec2(float(macroCol), float(macroRow)) - float(meshletsPerRow) * 0.5) * parentMeshletSize +
 		vec2(float(cx), float(cy)) * meshletSize;
@@ -212,7 +212,7 @@ void main() {
 	float distSq      = dot(relBaseXZ, relBaseXZ);
 	float dropOff     = distSq / (2.0 * FAKE_PLANET_RADIUS);
 	float baseHeight  = getWaterSurfaceHeight(morphedWorldXZ, morphLOD);
-	vec3  relWorldPos = vec3(relBaseXZ.x, baseHeight - dropOff - uCameraPosition.y, relBaseXZ.y) + waveOffset;
+	vec3  relWorldPos = vec3(relBaseXZ.x, baseHeight - dropOff - getCameraPos().y, relBaseXZ.y) + waveOffset;
 
 	// Stitch T-junctions along outer macro-slot edges (matches terrain.mesh)
 	sharedPos[vertexIndex] = relWorldPos;
@@ -261,7 +261,7 @@ void main() {
 		bool cullQuad = false;
 		if (morphLOD > 0u && subDivShift == 0u) {
 			float prevMeshletSize = float(baseMeshletSize) * getLODScale(float(morphLOD - 1u));
-			vec2  prevRelSnap     = floor(uCameraPosition.xz / prevMeshletSize) * prevMeshletSize - uCameraPosition.xz;
+			vec2  prevRelSnap     = floor(getCameraPos().xz / prevMeshletSize) * prevMeshletSize - getCameraPos().xz;
 			float prevExtent      = float(meshletsPerRow) * 0.5 * prevMeshletSize;
 
 			vec2 quadCenterRel = relMeshletMinXZ + vec2(float(lx) + 0.5, float(ly) + 0.5) / 10.0 * meshletSize;

@@ -539,7 +539,7 @@ void applyDistantGrassCover(
 void main() {
 	vec3  inPosition     = inPosAndWater.xyz;
 	float inWaterLevel   = inPosAndWater.w;
-	vec3  worldPos       = inPosition + uCameraPosition.xyz;
+	vec3  worldPos       = inPosition + getCameraPos();
 	vec2  worldXZ        = worldPos.xz;
 	float camDist        = length(inPosition);
 	float altAboveGround = max(0.0, -inPosition.y);
@@ -1178,7 +1178,7 @@ void main() {
 	}
 
 	// 7. Shallow underwater caustics (skip beyond attenuation range)
-	if (waterDepth > 0.0 && waterDepth < 24.0 && (uCameraPosition.y - inWaterLevel) <= 50.0) {
+	if (waterDepth > 0.0 && waterDepth < 24.0 && (getCameraPos().y - inWaterLevel) <= 50.0) {
 		float cNoise  = dot_noise_fbm(worldPos + normalize(N * vec3(sin(uTime), 1.0, -cos(uTime))), 3, uTime * 0.125);
 		vec3  caustic = band(-0.1, 0.1, 0.1 * waterDepth / 4.0, cNoise * cNoise) * vec3(10.0) * exp(-waterDepth * 0.135);
 		finalAlbedo *= max(vec3(1.0), caustic);

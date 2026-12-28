@@ -247,7 +247,7 @@ void main() {
 			vec3  viewPos   = viewRot * relPos;
 
 			gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
-			outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+			outWorldPos[v]                    = relPos + getCameraPos();
 			outNormal[v]                      = normal;
 			outTangent[v]                     = sideVec;
 			outUV[v]                          = vec2(edgeSign * 0.5 + 0.5, t);
@@ -304,7 +304,7 @@ void main() {
 			float baseW      = ((variant == 0u) ? 0.085 : 0.155) * (0.80 + 0.40 * pcg_hash(seed + 5u)) * widthComp;
 
 			float t          = float(row) / float(CROSS_SECTIONS - 1u);
-			float phase      = dot((p0 + uCameraPosition.xyz).xz, currentDir.xz) * 0.9 + pcg_hash(seed + 6u) * TAU;
+			float phase      = dot((p0 + getCameraPos()).xz, currentDir.xz) * 0.9 + pcg_hash(seed + 6u) * TAU;
 			float swayAmp    = (variant == 0u ? 0.24 : 0.16) * (0.6 + 0.8 * curSpeed);
 			float excess     = 0.0;
 
@@ -335,7 +335,7 @@ void main() {
 			vec3  viewPos    = viewRot * relPos;
 
 			gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
-			outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+			outWorldPos[v]                    = relPos + getCameraPos();
 			outNormal[v]                      = normal;
 			outTangent[v]                     = sideVec;
 			outUV[v]                          = vec2(edgeSign * 0.5 + 0.5, t);
@@ -377,7 +377,7 @@ void main() {
 			float instDepth = max(waterSurfaceRelY - p0.y, 0.5);
 			float maxClimb  = max(instDepth - 0.22, 0.25);
 			float kelpLen   = instDepth * (0.98 + 0.22 * pcg_hash(plantSeed + 3u));
-			float phase     = dot((p0 + uCameraPosition.xyz).xz, currentDir.xz) * 0.25 + pcg_hash(plantSeed + 4u) * TAU;
+			float phase     = dot((p0 + getCameraPos()).xz, currentDir.xz) * 0.25 + pcg_hash(plantSeed + 4u) * TAU;
 			float swayAmp   = 0.35 + 0.50 * curSpeed;
 			float bulbRad   = (0.13 + 0.05 * pcg_hash(plantSeed + 5u)) * min(widthComp, 1.8);
 			float bulbH     = bulbRad * 2.2;
@@ -454,7 +454,7 @@ void main() {
 
 			vec3 viewPos = viewRot * relPos;
 			gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
-			outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+			outWorldPos[v]                    = relPos + getCameraPos();
 			outNormal[v]                      = normal;
 			outTangent[v]                     = outTan;
 			outUV[v]                          = uv;
@@ -517,7 +517,7 @@ void main() {
 			float maxClimb  = max(instDepth - 0.14, 0.5);
 			float kelpLen   = instDepth * (1.15 + 0.45 * pcg_hash(stalkSeed + 3u));
 			float stalkYaw  = pcg_hash(stalkSeed + 4u) * TAU;
-			float phase     = dot((p0 + uCameraPosition.xyz).xz, currentDir.xz) * 0.2 + pcg_hash(stalkSeed + 5u) * TAU;
+			float phase     = dot((p0 + getCameraPos()).xz, currentDir.xz) * 0.2 + pcg_hash(stalkSeed + 5u) * TAU;
 			float swayAmp   = 0.45 + 0.65 * curSpeed;
 
 			vec3  relPos;
@@ -584,7 +584,7 @@ void main() {
 
 			vec3 viewPos = viewRot * relPos;
 			gl_MeshVerticesEXT[v].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
-			outWorldPos[v]                    = relPos + uCameraPosition.xyz;
+			outWorldPos[v]                    = relPos + getCameraPos();
 			outNormal[v]                      = normal;
 			outTangent[v]                     = outTan;
 			outUV[v]                          = uv;

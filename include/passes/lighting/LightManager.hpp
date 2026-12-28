@@ -33,6 +33,13 @@ namespace brassica {
 			state.gtaoDirectInfluence = _gtaoDirectInfluence;
 			state.debugVisualizeGTAO = _debugVisualizeGTAO;
 
+			state.enableSurfelGI = _enableSurfelGI;
+			state.surfelGIEffort = _surfelGIEffort;
+			state.surfelGIIntensity = _surfelGIIntensity;
+			state.debugVisualizeSurfelGI = _debugVisualizeSurfelGI;
+			state.surfelCadence = _surfelCadence;
+			state.surfelRestir = _surfelRestir;
+
 			state.cycleEnabled = _cycle.enabled;
 			state.cycleTime = _cycle.time;
 			state.cycleSpeed = _cycle.speed;
@@ -55,6 +62,13 @@ namespace brassica {
 			_gtaoIntensity = state.gtaoIntensity;
 			_gtaoDirectInfluence = state.gtaoDirectInfluence;
 			_debugVisualizeGTAO = state.debugVisualizeGTAO;
+
+			_enableSurfelGI = state.enableSurfelGI;
+			_surfelGIEffort = state.surfelGIEffort;
+			_surfelGIIntensity = state.surfelGIIntensity;
+			_debugVisualizeSurfelGI = state.debugVisualizeSurfelGI;
+			_surfelCadence = state.surfelCadence;
+			_surfelRestir = state.surfelRestir;
 
 			_cycle.enabled = state.cycleEnabled;
 			_cycle.time = state.cycleTime;
@@ -112,6 +126,30 @@ namespace brassica {
 		bool IsGTAODebugVisualizeEnabled() const override { return _debugVisualizeGTAO; }
 
 		void SetGTAODebugVisualizeEnabled(bool enable) override { _debugVisualizeGTAO = enable; }
+
+		bool IsSurfelGIEnabled() const override { return _enableSurfelGI; }
+
+		void SetSurfelGIEnabled(bool enable) override { _enableSurfelGI = enable; }
+
+		float GetSurfelGIEffort() const override { return _surfelGIEffort; }
+
+		void SetSurfelGIEffort(float effort) override { _surfelGIEffort = glm::clamp(effort, 0.0f, 1.0f); }
+
+		float GetSurfelGIIntensity() const override { return _surfelGIIntensity; }
+
+		void SetSurfelGIIntensity(float intensity) override { _surfelGIIntensity = glm::clamp(intensity, 0.0f, 3.0f); }
+
+		bool IsSurfelGIDebugVisualizeEnabled() const override { return _debugVisualizeSurfelGI; }
+
+		void SetSurfelGIDebugVisualizeEnabled(bool enable) override { _debugVisualizeSurfelGI = enable; }
+
+		SurfelCadenceSettings& GetSurfelCadenceSettings() override { return _surfelCadence; }
+
+		const SurfelCadenceSettings& GetSurfelCadenceSettings() const override { return _surfelCadence; }
+
+		SurfelRestirSettings& GetSurfelRestirSettings() override { return _surfelRestir; }
+
+		const SurfelRestirSettings& GetSurfelRestirSettings() const override { return _surfelRestir; }
 
 		DayNightCycle& GetDayNightCycle() override { return _cycle; }
 
@@ -171,6 +209,13 @@ namespace brassica {
 		float _gtaoIntensity = constants::Class::Lighting::DefaultGTAOIntensity;
 		float _gtaoDirectInfluence = constants::Class::Lighting::DefaultGTAODirectInfluence;
 		bool  _debugVisualizeGTAO = false;
+
+		bool  _enableSurfelGI = constants::Class::Lighting::DefaultSurfelGIEnabled;
+		float _surfelGIEffort = constants::Class::Lighting::DefaultSurfelGIEffort;
+		float _surfelGIIntensity = constants::Class::Lighting::DefaultSurfelGIIntensity;
+		bool  _debugVisualizeSurfelGI = constants::Class::Lighting::DefaultSurfelGIDebugVisualize;
+		SurfelCadenceSettings _surfelCadence{};
+		SurfelRestirSettings  _surfelRestir{};
 	};
 
 } // namespace brassica

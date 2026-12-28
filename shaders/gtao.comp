@@ -93,7 +93,7 @@ void main() {
 		return;
 	}
 
-	// GBufferPosition stores camera-relative position (posWorld - uCameraPosition.xyz).
+	// GBufferPosition stores camera-relative position (posWorld - getCameraPos()).
 	// Multiplying by mat3(uViewMatrix) applies view-rotation to transform to view-space.
 	vec3 viewPos = mat3(uViewMatrix) * posSample.rgb;
 	float viewDist = length(viewPos);
@@ -204,7 +204,7 @@ void main() {
 	// is camera-relative (this shader's own comment above), same convention deferred.frag's
 	// decor-shadow rays already use. Same params.intensity scaling as the screen-space term above,
 	// for one unified strength knob rather than two independent ones.
-	vec3  worldPos = posSample.rgb + uCameraPosition.xyz;
+	vec3  worldPos = posSample.rgb + getCameraPos();
 	vec3  rtOrigin = worldPos + normalSample.rgb * 0.05;
 	float rtVisibility = evaluateDecorAO(rtOrigin, normalSample.rgb, noise);
 	float rtOcclusion = clamp(1.0 - rtVisibility, 0.0, 1.0) * params.intensity;

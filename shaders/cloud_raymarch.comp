@@ -9,6 +9,7 @@
 #include "helpers/cloud_shadow.glsl"
 #include "helpers/cloud_density.glsl"
 #include "helpers/ambient.glsl"
+#include "ambient_probe.glsl"
 #include "lygia/generative/psrdnoise.glsl"
 #include "common.glsl"
 #include "terrain.glsl"
@@ -41,10 +42,11 @@ layout(push_constant) uniform CloudRaymarchPushConstants {
 	uint  velocityStorageIdx;
 	uint  outputWidth;
 	uint  outputHeight;
+	uint  ambientProbeIndex;
 } push;
 
 vec4 sampleCloudShadow(vec3 p) {
-	return sampleCloudShadow(push.cloudShadowIndex, p, push.sunDir.xyz, uCameraPosition.xyz, 320000.0);
+	return sampleCloudShadow(push.cloudShadowIndex, p, push.sunDir.xyz, getCameraPos(), 320000.0);
 }
 
 vec3 getTransmittance(float r, float mu) {
@@ -117,8 +119,8 @@ RayHorizProj initRayHorizProj(vec3 worldRay) {
 		return proj;
 	}
 	vec2 horizDir    = worldRay.xz / proj.horizSpeed;
-	vec2 cellCenter  = snapToWeatherCellCenter(uCameraPosition.xz, uint(textureSize(uTextures2D[nonuniformEXT(push.weatherStorageIdx)], 0).x));
-	proj.rOrigin     = dot(uCameraPosition.xz - cellCenter, horizDir);
+	vec2 cellCenter  = snapToWeatherCellCenter(getCameraPos().xz, uint(textureSize(uTextures2D[nonuniformEXT(push.weatherStorageIdx)], 0).x));
+	proj.rOrigin     = dot(getCameraPos().xz - cellCenter, horizDir);
 	proj.guideMask   = fetchAzimuthGuideMask(push.azimuthGuideIndex, horizDir);
 	proj.hasGuide    = true;
 	return proj;
@@ -224,7 +226,7 @@ CloudMarchResult marchClouds(
 	vec3 horizonAmbient = getApproximateHorizonAmbient(sunDir, normalize(-worldRay), sunRadiance);
 
 	for (int iter = 0; iter < kMaxIterations && t < t_end; iter++) {
-		vec3 p_cloud = uCameraPosition.xyz + worldRay * t;
+		vec3 p_cloud = getCameraPos() + worldRay * t;
 		float distFromCam = t;
 
 		vec3 toPlanetCenter = p_cloud - getPlanetCenter();
@@ -263,15 +265,17 @@ CloudMarchResult marchClouds(
 			bool doCheap = all(lessThan(cloudTransmittance, vec3(0.5)));
 			vec3 curlOffset = vec3(0.0);
 			// if (!doCheap) {
-			if (false) {
-				mat3 grad;
-				vec3 x = cross_noise_fbm(advectedPos/(prevDensity+2500), 4, 0.05*uTime, grad);
-				vec3 cross_curl = get_curl(grad);
-				float progress = clamp(t/(t_start-t_end), 0, 1);
-				curlOffset = 250*progress*cross_curl;// * (smoothstep(0.0, 0.5, cloudHeightFrac));
+			if (true) {
+				// mat3 grad;
+				// vec3 x = cross_noise_fbm(advectedPos/(prevDensity+2500), 4, 0.05*uTime, grad);
+				// vec3 cross_curl = get_curl(grad);
+				// float progress = clamp(t/(t_start-t_end), 0, 1);
+				// curlOffset = 250*progress*cross_curl;// * (smoothstep(0.0, 0.5, cloudHeightFrac));
+				curlOffset = 500*quasiBeltrami3DSelfWarped(advectedPos/(250), 0.5*uTime, 2.2);
+				curlOffset *= (smoothstep(0.0, 0.5, cloudHeightFrac));
 			}
 
-			float baseDensity = sampleCloudVolume(advectedPos+curlOffset, distFromCam, push.volumeIndex);
+			float baseDensity = sampleCloudVolumeAtHeight(advectedPos + curlOffset, cloudHeightFrac, distFromCam, push.volumeIndex);
 
 			// Shaping (height gradient, anvil spreading, coverage-threshold erosion) and the
 			// moisture scale all live in helpers/cloud_density.glsl, shared with
@@ -283,7 +287,9 @@ CloudMarchResult marchClouds(
 			calculateBifurcatedStepSize(inCloud, zeroCount, density, baseStepSize, kCheapStepMult, kEscapeThreshold);
 
 		if (nextStep < 0.0) {
-			t += nextStep;
+			t = max(t_start, t + nextStep);
+			tPrev = t;
+			prevDensity = 0.0;
 			continue;
 		}
 
@@ -325,8 +331,10 @@ CloudMarchResult marchClouds(
 				float opacityBoost = 1.0;
 				vec3  stepTransmittance = exp(-stepOpticalDepth * opacityBoost);
 
-				vec4 cloudShadowData = sampleCloudShadow(p_cloud);
-				vec3 opticalDepthToLight = cloudShadowData.b * u_cloudShadowOpticalDepthMultiplier * rgbExtinction;
+				vec4  cloudShadowData     = sampleCloudShadow(p_cloud);
+				float scalarExt           = max((rgbExtinction.r + rgbExtinction.g + rgbExtinction.b) / 3.0, 1e-6);
+				vec3  extTint             = rgbExtinction / scalarExt;
+				vec3  opticalDepthToLight = cloudShadowData.b * u_cloudShadowOpticalDepthMultiplier * extTint;
 
 				float r_km = r_world / 1000.0;
                 float mu = dot(surfaceDir, sunDir);
@@ -389,7 +397,10 @@ CloudMarchResult marchClouds(
 				vec3 skyAttenuation = vec3(1.0) / (vec3(1.0) + downwardOD);
 				vec3 groundAttenuation = vec3(1.0) / (vec3(1.0) + upwardOD);
 
-				vec3 ambientGlow = ((ambientTop * skyAttenuation) + (groundAmbient * groundAttenuation)) * powder;
+				float baseWeight = exp(-2.8 * clamp(cloudHeightFrac, 0.0, 1.0));
+				float bottomPowder = mix(0.55, 1.0, 1.0 - exp(-2.0 * stepDensity.g * stepSize));
+				vec3  probeGroundBounce = evalAmbientGroundBounce(push.ambientProbeIndex) * (0.58 * baseWeight * bottomPowder);
+				vec3  ambientGlow = ((ambientTop * skyAttenuation) + (groundAmbient * groundAttenuation)) * powder + probeGroundBounce;
 
 				vec3  emissiveGlow = vec3(0.0);
 				float lightningPulse = lightningPulseColor.w;
@@ -478,7 +489,7 @@ void main() {
 
 	float worldScale = 1.0;
 	float waterLevelKM = u_waterLevel / 1000.0;
-	float camAltKM = uCameraPosition.y / (1000.0 * worldScale);
+	float camAltKM = getCameraPos().y / (1000.0 * worldScale);
 
 	if (camAltKM >= waterLevelKM) {
 		bool  hasSurface = albedo.a >= 0.01;
@@ -491,7 +502,7 @@ void main() {
 
 		float t_s1, t_e1, t_s2, t_e2;
 		bool intersection = intersectCloudShell(
-			uCameraPosition.xyz, worldRay, FAKE_PLANET_RADIUS, CLOUD_LAYER_BOTTOM, CLOUD_LAYER_THICKNESS, t_s1, t_e1, t_s2, t_e2
+			getCameraPos(), worldRay, FAKE_PLANET_RADIUS, CLOUD_LAYER_BOTTOM, CLOUD_LAYER_THICKNESS, t_s1, t_e1, t_s2, t_e2
 		);
 		if (intersection) {
 			vec3 sunDir = normalize(push.sunDir.xyz);
@@ -518,9 +529,9 @@ void main() {
 				// cloud layer either way.
 				vec3 cloudPoint = uStrikes[li].originAndSeed.xyz;
 
-				vec3  toPoint = cloudPoint - uCameraPosition.xyz;
+				vec3  toPoint = cloudPoint - getCameraPos();
 				float tClosest = max(dot(toPoint, worldRay), 0.0);
-				vec3  closestOnRay = uCameraPosition.xyz + worldRay * tClosest;
+				vec3  closestOnRay = getCameraPos() + worldRay * tClosest;
 				float rayDistSq = dot(cloudPoint - closestOnRay, cloudPoint - closestOnRay);
 
 				float envelope = lightningEnvelope(uStrikes[li].lifetime, uStrikes[li].maxLifetime) *
@@ -605,7 +616,7 @@ void main() {
 				// position and that same position minus one frame's wind drift through the SAME
 				// (current) view-proj matrix, so only the wind-driven shift shows up here --
 				// camera motion is reprojected separately in Stage B via uPreviousViewProjMatrix.
-				vec3  worldPos = uCameraPosition.xyz + worldRay * cloudDepth;
+				vec3  worldPos = getCameraPos() + worldRay * cloudDepth;
 				float hFrac = clamp(heightFraction(worldPos, cloudDepth), 0.0, 1.0);
 				vec3  advectVel = getCloudAdvectionSpeed(hFrac) * uDeltaTime;
 				vec3  prevWorldPos = worldPos - advectVel;

@@ -1,0 +1,35 @@
+#version 460
+#include "surfel_common.glsl"
+
+layout(local_size_x = 64) in;
+
+layout(push_constant) uniform SurfelInitPushConstants {
+	uint surfelPoolIndex;
+	uint poolStateIndex;
+	uint maxSurfels;
+	uint pad0;
+}
+push;
+
+void main() {
+	uint idx = gl_GlobalInvocationID.x;
+	if (idx >= push.maxSurfels) {
+		return;
+	}
+
+	Surfel s;
+	s.posRadius = vec4(0.0);
+	s.normalAge = vec4(0.0, 1.0, 0.0, 0.0); // age 0 = inactive
+	s.irradianceShort = vec4(0.0);
+	s.irradianceLong = vec4(0.0);
+	uSurfelPools[nonuniformEXT(push.surfelPoolIndex)].surfels[idx] = s;
+
+	uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeList[idx] = idx;
+
+	if (idx == 0u) {
+		uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount = int(push.maxSurfels);
+		uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].activeCount = 0u;
+		uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].initialized = 1u;
+		uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].pad0 = 0u;
+	}
+}

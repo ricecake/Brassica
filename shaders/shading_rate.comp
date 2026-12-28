@@ -53,10 +53,10 @@ float LinearizeReverseZ(float rawDepth) {
 	if (rawDepth <= 1e-7) {
 		return -1.0;
 	}
-	if (uFarPlane <= 0.0) {
-		return uNearPlane / rawDepth;
+	if (getFarPlane() <= 0.0) {
+		return getNearPlane() / rawDepth;
 	}
-	return (uNearPlane * uFarPlane) / (uNearPlane + rawDepth * (uFarPlane - uNearPlane));
+	return (getNearPlane() * getFarPlane()) / (getNearPlane() + rawDepth * (getFarPlane() - getNearPlane()));
 }
 
 void main() {
@@ -64,7 +64,7 @@ void main() {
 	ivec2 tileOrigin = tileCoord * ivec2(TILE_W, TILE_H);
 	uint  localIndex = gl_LocalInvocationIndex;
 	uint  totalInvocations = TILE_W * TILE_H;
-	bool  hasDepth = (push.gbufferDepthIndex > 0u) && (uNearPlane > 0.0);
+	bool  hasDepth = (push.gbufferDepthIndex > 0u) && (getNearPlane() > 0.0);
 
 	// Populate the (TILE_W + 2) x (TILE_H + 2) perceptual color and linear depth halo.
 	const uint haloCount = HALO_W * HALO_H;
@@ -77,7 +77,7 @@ void main() {
 		sharedPerceptual[i] = ToPerceptualYCbCr(hdr);
 
 		float rawDepth = hasDepth ? SAMPLE_NEAREST(push.gbufferDepthIndex, uv).r : 0.0;
-		sharedLinearDepth[i] = hasDepth ? LinearizeReverseZ(rawDepth) : -1.0;
+		sharedLinearDepth[i] = hasDepth ? linearizeDepth(rawDepth) : -1.0;
 	}
 	barrier();
 

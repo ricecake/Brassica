@@ -1,0 +1,84 @@
+#version 460
+#include "bindless.glsl"
+#include "lighting.glsl"
+#include "surfel_cloud.glsl"
+#include "ambient_probe.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(push_constant) uniform CloudProbePushConstants {
+	uint  probeReadIndex;   // previous frame RGBA16F storage image (or 0 if uninitialized)
+	uint  probeWriteIndex;  // RGBA16F storage image (probeDim x probeDim)
+	uint  weatherIndex;
+	uint  ambientProbeIndex;// optional previous-frame AmbientProbeBuffer for ground upwelling
+	uint  probeDim;         // default 64
+	uint  frameIndex;
+	uint  sliceCount;       // e.g. 4 (updates 1/4 of texels/frame)
+	uint  forceReset;       // set 1 on frame 0, sun jump, or large altitude jump
+	float cloudBaseAlt;
+	float cloudTopAlt;
+	float cloudExtinction;
+	float cloudMaxDist;
+	float blendAlpha;       // e.g. 0.25
+	float albedoScale;
+	float cloudBaseReflectance;
+	uint  pad0;
+}
+push;
+
+// Hook: coarse-march (8-16 steps) the volumetric cloud raymarcher across [t0, t1]
+// and return vec4(accumulatedInscatter.rgb, transmittance).
+vec4 traceVolumetricCloudRay(vec3 origin, vec3 dir, vec3 sunDir, float t0, float t1, vec3 groundUpwelling) {
+	return evalAnalyticCloudShell(
+		origin,
+		dir,
+		sunDir,
+		push.weatherIndex,
+		push.cloudBaseAlt,
+		push.cloudTopAlt,
+		push.cloudExtinction,
+		push.cloudMaxDist,
+		push.albedoScale,
+		groundUpwelling,
+		push.cloudBaseReflectance
+	);
+}
+
+void main() {
+	uvec2 coord = gl_GlobalInvocationID.xy;
+	if (any(greaterThanEqual(coord, uvec2(push.probeDim)))) {
+		return;
+	}
+
+	uint slice = max(push.sliceCount, 1u);
+	bool isActive = (push.forceReset != 0u) || (((coord.x + coord.y * 2u) % slice) == (push.frameIndex % slice));
+	if (!isActive) {
+		return;
+	}
+
+	vec2 uv = (vec2(coord) + 0.5) / float(push.probeDim);
+	vec3 dir = normalize(octahedralUVToDirection(uv));
+	vec3 sunDir = normalize(uSunDirAndIntensity.xyz);
+	vec3 camPos = getCameraPos();
+
+	vec3 groundUpwelling = evalAmbientGroundBounce(push.ambientProbeIndex);
+
+	vec4  sampleVal = vec4(0.0, 0.0, 0.0, 1.0);
+	float t0, t1, originAlt;
+	if (intersectCloudShell(camPos, dir, push.cloudBaseAlt, push.cloudTopAlt, push.cloudMaxDist, t0, t1, originAlt)) {
+		sampleVal = traceVolumetricCloudRay(camPos, dir, sunDir, t0, t1, groundUpwelling);
+	}
+
+	if (any(isnan(sampleVal)) || any(isinf(sampleVal))) {
+		sampleVal = vec4(0.0, 0.0, 0.0, 1.0);
+	}
+	sampleVal.rgb = clamp(sampleVal.rgb, vec3(0.0), vec3(4.0));
+	sampleVal.a = clamp(sampleVal.a, 0.0, 1.0);
+
+	if (push.forceReset == 0u && push.probeReadIndex > 0u) {
+		vec4 prev = imageLoad(uImagesRGBA16F[nonuniformEXT(push.probeReadIndex)], ivec2(coord));
+		sampleVal = mix(prev, sampleVal, push.blendAlpha);
+	}
+
+	imageStore(uImagesRGBA16F[nonuniformEXT(push.probeWriteIndex)], ivec2(coord), sampleVal);
+}

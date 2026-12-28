@@ -299,6 +299,8 @@ namespace brassica {
 
 		GLFWwindow* window{nullptr};
 		uint32_t    frameNumber{0};
+		vk::Extent2D lastSwapchainExtent{0, 0};
+		bool         hasRenderedFrame{false};
 		FrameData   frames[FRAME_OVERLAP]; // brassica::FRAME_OVERLAP, EngineConstants.hpp
 
 		// Vulkan Core
@@ -430,11 +432,12 @@ namespace brassica {
 
 		void InitFrameSet();
 		void CleanupFrameSet();
+		static constexpr std::uint32_t kBindlessSamplerCount = 6;
 
 		vk::DescriptorSetLayout bindlessSetLayout{nullptr};
 		vk::DescriptorPool      bindlessDescriptorPool{nullptr};
 		vk::DescriptorSet       bindlessDescriptorSet{nullptr};
-		vk::Sampler             bindlessSamplers[4]{nullptr, nullptr, nullptr, nullptr};
+		vk::Sampler                    bindlessSamplers[kBindlessSamplerCount]{};
 		std::uint32_t           maxBindlessSampledImages{0};
 
 		void InitGlobalDescriptors();

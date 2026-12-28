@@ -172,7 +172,7 @@ void main() {
 	float alpha = IN.color.a * shapeAlpha;
 
 	// McGuire Weighted Order-Independent Translucency / Blending (WOITB) weight
-	float z = max(0.1, length(IN.worldPos - uCameraPosition.xyz));
+	float z = max(0.1, length(IN.worldPos - getCameraPos()));
 	float weight = clamp(10.0 / (1e-5 + pow(z / 150.0, 3.0)), 0.1, 1.0);
 
 	float finalAlpha = clamp(alpha * weight, 0.0, 1.0);

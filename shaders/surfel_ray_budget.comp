@@ -1,0 +1,82 @@
+#version 460
+#include "surfel_common.glsl"
+
+layout(local_size_x = 16) in;
+
+layout(push_constant) uniform SurfelRayBudgetPushConstants {
+	uint  priorityHistIndex;
+	uint  taskHeaderIndex;
+	uint  rayBudget;
+	uint  maxTasks;
+	uint  baseRays;
+	uint  stage;            // 0 = compute cutoffs & reset taskCount, 1 = clamp indirect dispatchX
+	float maintenanceFloor; // fraction of rayBudget guaranteed for bins 1..13 (default 0.25)
+	uint  pad1;
+}
+push;
+
+shared uint sHist[SURFEL_PRIORITY_BINS];
+
+void computeRangeCutoff(uint hi, uint lo, uint budget, uint baseRays, out uint cutoffBin, out float acceptProb) {
+	if (budget == 0u) {
+		cutoffBin = hi + 1u;
+		acceptProb = 0.0;
+		return;
+	}
+	uint accum = 0u;
+	for (int b = int(hi); b >= int(lo); --b) {
+		uint rpb = surfelRaysForBin(uint(b), baseRays);
+		uint binRays = sHist[b] * rpb;
+		if (accum + binRays <= budget) {
+			accum += binRays;
+		} else {
+			cutoffBin = uint(b);
+			uint remain = (budget > accum) ? (budget - accum) : 0u;
+			acceptProb = (binRays > 0u) ? clamp(float(remain) / float(binRays), 0.0, 1.0) : 0.0;
+			return;
+		}
+	}
+	cutoffBin = lo;
+	acceptProb = 1.0;
+}
+
+void main() {
+	if (push.stage == 1u) {
+		if (gl_LocalInvocationID.x == 0u) {
+			uint count = uSurfelTaskHeaders[nonuniformEXT(push.taskHeaderIndex)].header.taskCount;
+			uSurfelTaskHeaders[nonuniformEXT(push.taskHeaderIndex)].header.dispatchX = min(count, push.maxTasks);
+			uSurfelTaskHeaders[nonuniformEXT(push.taskHeaderIndex)].header.dispatchY = 1u;
+			uSurfelTaskHeaders[nonuniformEXT(push.taskHeaderIndex)].header.dispatchZ = 1u;
+		}
+		return;
+	}
+
+	uint lid = gl_LocalInvocationID.x;
+	sHist[lid] = uSurfelUintBufs[nonuniformEXT(push.priorityHistIndex)].data[lid];
+	barrier();
+
+	if (lid == 0u) {
+		uint newTotal =
+			sHist[14u] * surfelRaysForBin(14u, push.baseRays) +
+			sHist[15u] * surfelRaysForBin(15u, push.baseRays);
+		uint normTotal = 0u;
+		for (uint b = 1u; b <= 13u; ++b) {
+			normTotal += sHist[b] * surfelRaysForBin(b, push.baseRays);
+		}
+
+		// Guarantee a tunable fraction of rayBudget for visible maintenance during camera whips
+		float floorFrac = clamp(push.maintenanceFloor, 0.0, 0.90);
+		uint  minNorm = min(normTotal, uint(float(push.rayBudget) * floorFrac));
+		uint  newBudget = min(newTotal, push.rayBudget - minNorm);
+		uint  normBudget = push.rayBudget - newBudget;
+
+		SurfelTaskHeader h;
+		h.dispatchX = 0u;
+		h.dispatchY = 1u;
+		h.dispatchZ = 1u;
+		h.taskCount = 0u;
+		computeRangeCutoff(15u, 14u, newBudget, push.baseRays, h.newCutoffBin, h.newAcceptProb);
+		computeRangeCutoff(13u, 1u, normBudget, push.baseRays, h.normCutoffBin, h.normAcceptProb);
+		uSurfelTaskHeaders[nonuniformEXT(push.taskHeaderIndex)].header = h;
+	}
+}

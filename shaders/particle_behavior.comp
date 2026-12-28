@@ -114,7 +114,7 @@ void main() {
 	}
 
 	float dt = uDeltaTime;
-	vec3 camPos = uCameraPosition.xyz;
+	vec3 camPos = getCameraPos();
 	vec3 camFwd = normalize(-uInvViewMatrix[2].xyz);
 
 	float minAlt = sampleTerrainClipmap(
@@ -346,7 +346,7 @@ p.velocity.y   = mix(p.velocity.y,  targetVel.y,  blendY);
 		// 1. Refractory + flash cycle (misc.x = refractory period, misc.y = counter)
 		float refractory = max(p.misc.x, 1.0);
 		float counter = p.misc.y + dt;
-		float cycleTime = refractory + 0.75;
+		float cycleTime = refractory + 1.0;
 		if (counter > cycleTime) {
 			counter = fract(counter / cycleTime) * cycleTime;
 		}
@@ -418,8 +418,8 @@ p.velocity.y   = mix(p.velocity.y,  targetVel.y,  blendY);
 			uint lightSlot = atomicAdd(uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].dynamicClaimCounter, 1u);
 			if (lightSlot < MAX_GPU_LIGHTS_DYNAMIC) {
 				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].position = p.position.xyz;
-				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].intensity = 0.05 * flashEnvelope;
-				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].color = fireflyBase;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].intensity = 0.01 * flashEnvelope;
+				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].color = abs(quasiBeltrami3DSelfWarped(p.position.xyz*1.0, 0.1*uTime, 2.0));
 				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].type = LIGHT_TYPE_POINT;
 				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].direction = vec3(0.0, -1.0, 0.0);
 				uGpuLightsBuffers[nonuniformEXT(uPush.gpuLightsIndex)].lights[lightSlot].innerCutoff = 0.0;

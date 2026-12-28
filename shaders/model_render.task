@@ -80,7 +80,7 @@ void main() {
 
 	// Instance-wide transform matrices (computed once per surviving instance)
 	mat3 worldRot = QuatToMat3(inst.rotation);
-	vec3 relPosition = inst.position - uCameraPosition.xyz;
+	vec3 relPosition = inst.position - getCameraPos();
 	vec3 viewOrigin = mat3(uViewMatrix) * relPosition;
 	mat3 viewRotScale = mat3(uViewMatrix) * worldRot * inst.scale;
 	mat4 localToView = mat4(
