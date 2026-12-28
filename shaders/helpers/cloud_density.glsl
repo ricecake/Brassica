@@ -18,9 +18,12 @@
 // way every other curved-world consumer is (terrain.mesh/foliage.mesh/particle.mesh/
 // deferred.frag/terrain.glsl's terrainDropOff).
 float heightFraction(vec3 worldPos, vec2 camXZ) {
-	float dropOff = worldCurvatureDropOff(worldPos.xz, camXZ);
-	float adjustedY = worldPos.y + dropOff;
-	return (adjustedY - CLOUD_LAYER_BOTTOM) / CLOUD_LAYER_THICKNESS;
+	vec2  dXZ = worldPos.xz - camXZ;
+	float dy  = worldPos.y;
+	float num = dot(dXZ, dXZ) + dy * (dy + 2.0 * FAKE_PLANET_RADIUS);
+	float r   = sqrt(max(0.0, FAKE_PLANET_RADIUS * FAKE_PLANET_RADIUS + num));
+	float alt = num / (r + FAKE_PLANET_RADIUS);
+	return (alt - CLOUD_LAYER_BOTTOM) / CLOUD_LAYER_THICKNESS;
 }
 
 float heightFraction(vec3 worldPos, float distFromCam) {
@@ -104,19 +107,16 @@ float GetDensityHeightGradientForPoint(float heightFraction, float cloudType) {
 // position, gated to the cloud band on Y via the same heightFraction() every caller uses.
 // cloud_shadow_gen.comp used to sample this with a raw worldPos.y/PERIOD wrap instead, putting
 // the shadow pass's shapes a different slice of the noise than what's actually rendered.
-float sampleCloudVolume(vec3 worldPos, float distFromCam, uint volumeIndex) {
-	float uv_y = heightFraction(worldPos, distFromCam);
-
-	// Fixes vertical streaks by preventing Y-axis wrapping.
+float sampleCloudVolumeAtHeight(vec3 advectedPos, float uv_y, float distFromCam, uint volumeIndex) {
 	if (uv_y < 0.0 || uv_y > 1.0) return 0.0;
-
-	vec3 uvw = fract(worldPos / CLOUD_VOLUME_PERIOD);
-	uvw.y = fract(uv_y);
-
-	// Distance-based LOD selection -- alligator()'s sharp Worley-cell edges cause GPU branch
-	// divergence without it.
-	float volumeLod = clamp(log2(max(1.0, distFromCam / 5000.0)), 0.0, 4.0);
+	vec3 uvw = fract(advectedPos / CLOUD_VOLUME_PERIOD);
+	uvw.y = clamp(uv_y, 0.0, 1.0);
+	float volumeLod = clamp(log2(max(1.0, distFromCam / 5000.0)), 0.0, 3.0);
 	return SAMPLE_3D_LINEAR_LOD(volumeIndex, uvw, volumeLod).r;
+}
+
+float sampleCloudVolume(vec3 worldPos, float distFromCam, uint volumeIndex) {
+	return sampleCloudVolumeAtHeight(worldPos, heightFraction(worldPos, distFromCam), distFromCam, volumeIndex);
 }
 
 // Wind-driven advection speed for cloud sampling (m/s, XZ plane) -- CloudLightingManager's
@@ -187,8 +187,11 @@ vec3 cloudExtinctionCoefficient(float hFrac, float cloudType, float moisture) {
 	float baseExtinction = max(
 		0.0, (0.005 + 0.02 * moisture) * typeFactor * (0.6 + 0.8 * bottomMoistureProfile)
 	);
-	return baseExtinction * u_cloudExtinctionColor * u_cloudExtinctionScale;
+	// Achromatic Mie extinction so thick clouds stay neutral instead of collapsing red -> black
+	float extLuma = dot(u_cloudExtinctionColor, vec3(0.2126, 0.7152, 0.0722));
+	return vec3(baseExtinction * extLuma * u_cloudExtinctionScale);
 }
+
 
 // Computes horizontal streamline-wrapping displacement around very tall mountains (>2600m)
 // so 3D cloud volumes curve around peaks rather than slicing straight through rock walls.

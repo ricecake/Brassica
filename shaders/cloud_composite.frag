@@ -105,7 +105,7 @@ void main() {
 	vec4  albedo = SAMPLE_NEAREST(push.gAlbedoIndex, inUV);
 	vec3  gRelPos = SAMPLE_NEAREST(push.gPositionIndex, inUV).rgb;
 	float cloudDepthMoment = SAMPLE_NEAREST(push.cloudMomentsIndex, inUV).w;
-	if (albedo.a >= 0.01 && length(gRelPos) < cloudDepthMoment) {
+	if (albedo.a >= 0.01 && (cloudDepthMoment < 0.0 || length(gRelPos) < cloudDepthMoment)) {
 		cloudTransmittance = vec3(1.0);
 		cloudRgb = vec3(0.0);
 	}
@@ -140,9 +140,16 @@ void main() {
 	vec3 farTransmittance = clamp(totalTransmittance / safeNearTransmittance, vec3(0.0), vec3(1.0));
 	vec3 farScattering = max(vec3(0.0), (totalScattering - nearScattering) / safeNearTransmittance);
 
-	vec3 result = background * farTransmittance + farScattering;
-	result = result * cloudTransmittance + cloudRgb;
-	result = result * nearTransmittance + nearScattering;
+	vec3 result;
+	if (hasSurface) {
+		result = background * farTransmittance + farScattering;
+		result = result * cloudTransmittance + cloudRgb;
+		result = result * nearTransmittance + nearScattering;
+	} else {
+		// background is already SkyViewLUT (full atmosphere); only apply froxel fog to the cloud-occluded share
+		vec3 cloudOpacity = clamp(vec3(1.0) - cloudTransmittance, vec3(0.0), vec3(1.0));
+		result = background * cloudTransmittance + (cloudRgb * nearTransmittance + nearScattering * cloudOpacity);
+	}
 
 	outColor = vec4(result, 1.0);
 }

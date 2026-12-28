@@ -569,18 +569,19 @@ MediumSample evaluateMediumAtPoint(
 
 	float humidityBoostDelta = fog.moisture * u_mieHumidityBoost * airWeight;
 	float mieDensity         = getMieDensity(max(0.0, queryHeightKM));
-	vec3  neutralHazeTint    = mix(vec3(0.86, 0.92, 1.0), hazeColor, 0.30);
-	vec3  extraMieScatM      = neutralHazeTint * (kMieScattering * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
-	vec3  extraMieExtM       = neutralHazeTint * (kMieExtinction * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
+	vec3 neutralHazeTint = mix(vec3(0.86, 0.92, 1.0), hazeColor, 0.30);
+	vec3 extraMieScatM   = neutralHazeTint * (kMieScattering * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
+	vec3 extraMieExtM    = (kMieExtinction * kInvKmToM) * u_mieScale * mieDensity * humidityBoostDelta;
 
 	float midDist               = segStartDist + 0.5 * segLen;
 	float densityMod            = evalFogDensityMod(sampleFlatY, midDist, sliceThickness, noise);
 	float cellularDensity       = fog.density * densityMod;
-	vec3  baseScatteringCoeff   = vec3(0.90, 0.95, 1.0);
+	vec3  baseScatteringCoeff   = vec3(0.92, 0.96, 1.0);
 	vec3  rainScatteringCoeff   = vec3(0.96, 0.98, 1.0);
 	vec3  snowScatteringCoeff   = vec3(1.0, 1.0, 1.0);
 	vec3  precipScatteringCoeff = mix(rainScatteringCoeff, snowScatteringCoeff, fog.snowFraction);
 	vec3  fogScatCoeff          = cellularDensity * mix(baseScatteringCoeff, precipScatteringCoeff, fog.precipFactor) * airWeight;
+	float fogExtCoeff           = cellularDensity * airWeight;
 
 	float aerosolFalloff = exp(-max(0.0, sampleFlatY - u_fogBaseHeight) * (u_fogHeightFalloff * 1.35));
 	float aerosolExt     = fog.aerosol * 0.00015 * aerosolFalloff * airWeight;
@@ -588,7 +589,7 @@ MediumSample evaluateMediumAtPoint(
 
 	m.scatRayleigh  = atm.rayleigh * kInvKmToM;
 	m.scatMieAndFog = (atm.mie + atm.fogScattering) * kInvKmToM + extraMieScatM + fogScatCoeff + aerosolScat;
-	m.extinction    = atm.extinction * kInvKmToM + extraMieExtM + fogScatCoeff + vec3(aerosolExt);
+	m.extinction    = atm.extinction * kInvKmToM + extraMieExtM + vec3(fogExtCoeff + aerosolExt);
 	m.emissiveColor = vec3(0.001 * cellularDensity) * airWeight;
 	if (fog.climate.fireIntensity > 0.01) {
 		float firePlumeHeight = exp(-max(0.0, sampleFlatY) * 0.035);
@@ -696,7 +697,7 @@ vec3 evaluateSkyAndCloudAmbient(
 	                         (diffusedTransmittance * powder) * 0.25;
 
 	float ambientMSBoost = 1.0 + clamp(0.35 * effMoisture + 0.5 * fog.rainFactor + 0.65 * fog.snowFactor, 0.0, 0.85);
-	return (skyDome + cloudForwardLight) * ambientMSBoost * kInvFourPi;
+	return (skyDome * 0.5 + cloudForwardLight * kInvFourPi) * ambientMSBoost;
 }
 
 vec3 evaluateGroundBounce(
@@ -896,8 +897,9 @@ void main() {
 	vec3 baseSkyDome = vec3(0.20, 0.35, 0.55) * max(0.05, sDir.y) + vec3(0.01, 0.015, 0.025);
 	if (isValidBindlessIndex(idx.skyView)) {
 		vec3 zenithSky  = sampleSkyView(idx.skyView, vec3(0.0, 1.0, 0.0));
-		vec3 horizonSky = sampleSkyView(idx.skyView, normalize(vec3(sDir.x, 0.1, sDir.z)));
-		baseSkyDome     = mix(zenithSky, horizonSky, 0.35);
+		vec2 viewHoriz  = length(viewRayDir.xz) > 1e-4 ? normalize(viewRayDir.xz) : vec2(1.0, 0.0);
+		vec3 horizonSky = sampleSkyView(idx.skyView, normalize(vec3(viewHoriz.x, 0.1, viewHoriz.y)));
+		baseSkyDome     = mix(zenithSky, horizonSky, 0.45);
 	}
 
 	FogNoiseFrame fogNoise = initFogNoiseFrame(getCameraPos(), viewRayDir, uTime);
@@ -973,7 +975,7 @@ void main() {
 			);
 
 			float r_km, mu;
-			worldPosToPlanetRadiusMu(worldPos, sDir, r_km, mu);
+			worldPosToPlanetRadiusMu(rawWorldPos, sDir, r_km, mu);
 			vec3 atmTransmittance = sampleAtmosphereTransmittance(idx.transmittanceLUT, r_km, mu);
 
 			vec3 rawSkyDome;

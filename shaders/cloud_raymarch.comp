@@ -265,15 +265,17 @@ CloudMarchResult marchClouds(
 			bool doCheap = all(lessThan(cloudTransmittance, vec3(0.5)));
 			vec3 curlOffset = vec3(0.0);
 			// if (!doCheap) {
-			if (false) {
-				mat3 grad;
-				vec3 x = cross_noise_fbm(advectedPos/(prevDensity+2500), 4, 0.05*uTime, grad);
-				vec3 cross_curl = get_curl(grad);
-				float progress = clamp(t/(t_start-t_end), 0, 1);
-				curlOffset = 250*progress*cross_curl;// * (smoothstep(0.0, 0.5, cloudHeightFrac));
+			if (true) {
+				// mat3 grad;
+				// vec3 x = cross_noise_fbm(advectedPos/(prevDensity+2500), 4, 0.05*uTime, grad);
+				// vec3 cross_curl = get_curl(grad);
+				// float progress = clamp(t/(t_start-t_end), 0, 1);
+				// curlOffset = 250*progress*cross_curl;// * (smoothstep(0.0, 0.5, cloudHeightFrac));
+				curlOffset = 500*quasiBeltrami3DSelfWarped(advectedPos/(250), 0.5*uTime, 2.2);
+				curlOffset *= (smoothstep(0.0, 0.5, cloudHeightFrac));
 			}
 
-			float baseDensity = sampleCloudVolume(advectedPos+curlOffset, distFromCam, push.volumeIndex);
+			float baseDensity = sampleCloudVolumeAtHeight(advectedPos + curlOffset, cloudHeightFrac, distFromCam, push.volumeIndex);
 
 			// Shaping (height gradient, anvil spreading, coverage-threshold erosion) and the
 			// moisture scale all live in helpers/cloud_density.glsl, shared with
@@ -285,7 +287,9 @@ CloudMarchResult marchClouds(
 			calculateBifurcatedStepSize(inCloud, zeroCount, density, baseStepSize, kCheapStepMult, kEscapeThreshold);
 
 		if (nextStep < 0.0) {
-			t += nextStep;
+			t = max(t_start, t + nextStep);
+			tPrev = t;
+			prevDensity = 0.0;
 			continue;
 		}
 

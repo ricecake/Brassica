@@ -331,10 +331,14 @@ Sampling getAtmosphereProperties(float h, float waterLevelKM) {
 	float fd = getExponentialFogDensity(h);
 
 	Sampling s;
-	s.rayleigh = kRayleighScattering * rd * u_rayleighScale;
-	s.mie = hazeColor * (kMieScattering * md * u_mieScale);
+	s.rayleigh      = kRayleighScattering * rd * u_rayleighScale;
+	s.mie           = hazeColor * (kMieScattering * md * u_mieScale);
 	s.fogScattering = hazeColor * fd;
-	vec3 airExtinction = s.rayleigh + hazeColor * (kMieExtinction * md * u_mieScale) + kOzoneAbsorption * od + s.fogScattering;
+	vec3 airExtinction =
+		s.rayleigh +
+		(kMieExtinction * md * u_mieScale) +
+		kOzoneAbsorption * od +
+		vec3(fd);
 
 	if (h < waterLevelKM) {
 		float depth = waterLevelKM - h;
