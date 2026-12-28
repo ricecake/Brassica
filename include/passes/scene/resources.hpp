@@ -73,8 +73,18 @@ namespace brassica {
 	// History lifetime, same ping-ponged double-buffer HiZTexture above already uses: this
 	// frame's compute pass reads last frame's map (the dither-refresh schedule's own input) while
 	// writing this frame's.
+	// struct CloudShadowMap: FixedImage2D<CloudShadowMap, graph::Lifetime::Persistent> {
+	// 	static constexpr std::uint32_t kWidth = 1024;
+	// 	static constexpr std::uint32_t kHeight = 1024;
+	// 	static constexpr std::uint32_t kLayers = 2;
+	// 	static constexpr vk::Format    kFormat = vk::Format::eR16G16B16A16Sfloat;
+	// 	static constexpr vk::ImageUsageFlags kUsage =
+	// 		vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+	// };
+
 	struct ShadingRateMap {
 		static constexpr graph::Lifetime kLifetime = graph::Lifetime::History;
+		// static constexpr graph::Lifetime kLifetime = graph::Lifetime::Persistent;
 
 		[[nodiscard]] graph::ResourceDesc Desc(const graph::FrameContext& ctx) const {
 			return graph::ShadingRateAttachmentDesc(

@@ -1,6 +1,6 @@
 #include "Engine.hpp"
 #include "passes/scene/resources.hpp"
-
+#include "render/DebugLabel.hpp"
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -356,6 +356,7 @@ namespace brassica {
 				pipelineCache = nullptr;
 			}
 
+			render::DebugLabels::Reset();
 			device.destroy();
 			instance.destroySurfaceKHR(surface);
 			vkb::destroy_instance(vkbInst);
@@ -407,6 +408,8 @@ namespace brassica {
 		shaderWatcher.WatchDirectory(shaderDir);
 
 		dls.init(instance, device);
+		render::DebugLabels::Init(&dls);
+
 		decorAS.Init(device, allocator, &dls, physicalRegistry.ConcurrentFamilies());
 		// Registered once, here -- unlike TerrainTLAS's old every-frame re-registration (needed
 		// pre-update-after-bind to guarantee the descriptor write landed before any command
@@ -1023,7 +1026,8 @@ namespace brassica {
 		builder.set_app_name("Brassica")
 			.require_api_version(chosenMajor, chosenMinor, 0)
 			.set_debug_callback(Engine::VulkanDebugCallback)
-			.set_debug_callback_user_data_pointer(this);
+			.set_debug_callback_user_data_pointer(this)
+			.enable_extension(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
 
 		if (options.headless) {
 			builder.set_headless(true);
@@ -1597,7 +1601,7 @@ namespace brassica {
 		// through queueRecorder instead, which owns its own frame pacing, submission and
 		// (via externalSync) the swapchain semaphore contract -- design plan's S4.
 		const graph::QueuePlacementMode effectivePlacement = EffectiveQueuePlacement();
-		const bool                      useQueueRecorder = effectivePlacement != graph::QueuePlacementMode::GraphicsOnly;
+		const bool                      useQueueRecorder = true;//effectivePlacement != graph::QueuePlacementMode::GraphicsOnly;
 
 		// 1. Wait for GPU to finish the last time this frame context was used
 		if (useQueueRecorder) {
