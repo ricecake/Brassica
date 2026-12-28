@@ -11,7 +11,7 @@
 #include "passes/model/ProceduralArchetypeCatalog.hpp"
 #include "passes/scene/resources.hpp"
 #include "render/NodeCommands.hpp"
-#include "passes/terrain/nodes/TerrainNode.hpp"
+#include "passes/terrain/nodes/TerrainChunkManagerNode.hpp"
 #include "render/NodeLifecycle.hpp"
 #include "render/PipelineLibrary.hpp"
 #include "ServiceLocator.hpp"
@@ -101,14 +101,16 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Graphics);
-			r.Before<TerrainNode>();
+			r.After<TerrainChunkRenderNode>();
 			r.Modify<GBufferPosition>().AnyOrder();
 			r.Modify<GBufferNormal>().AnyOrder();
 			r.Modify<GBufferAlbedo>().AnyOrder();
 			r.Modify<GBufferMaterial>().AnyOrder();
 			r.Modify<GBufferDepth>().AnyOrder();
 			r.Read<MaterialBuffer>();
-			r.Read<TerrainClipmapTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkAttributeBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<WeatherTexture>();
 			r.ReadPrevious<ShadingRateMap>().ShadingRateTexelSize({s_shadingRateTileWidth, s_shadingRateTileHeight});
 		}
@@ -125,7 +127,7 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 			push.materialBufferIndex = ctx.BufferIndex<MaterialBuffer>();
 			push.leafMaterialIndex = archetypeIndices->leafMaterialIndex;
 			push.needleMaterialIndex = archetypeIndices->needleMaterialIndex;
-			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
+			push.clipmapIndex = 0u;
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 			push.terrainTextureDim = terrainTextureDim;
 			push.terrainNumLods = terrainNumLods;

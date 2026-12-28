@@ -306,8 +306,9 @@ namespace brassica {
 			r.Read<DecorTLAS>();
 			r.Read<CpuLightsBuffer>();
 			r.Read<GpuLightsBuffer>();
-			r.Read<TerrainMinMaxTexture>();
-			r.Read<TerrainClipmapTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkAttributeBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<WeatherTexture>();
 			r.Read<SkyViewLUT>();
 			r.Read<CloudOverheadProbe>();
@@ -398,8 +399,8 @@ namespace brassica {
 			const std::uint32_t decorTlasIdx = ctx.Index<DecorTLAS>();
 			const std::uint32_t cpuLightsIdx = ctx.BufferIndex<CpuLightsBuffer>();
 			const std::uint32_t gpuLightsIdx = ctx.BufferIndex<GpuLightsBuffer>();
-			const std::uint32_t minMaxIdx = ctx.Index<TerrainMinMaxTexture>();
-			const std::uint32_t clipmapIdx = ctx.Index<TerrainClipmapTexture>();
+			const std::uint32_t minMaxIdx = 0u;
+			const std::uint32_t clipmapIdx = 0u;
 			const std::uint32_t weatherIdx = ctx.Index<WeatherTexture>();
 			const std::uint32_t skyViewIdx = ctx.Index<SkyViewLUT>();
 			const std::uint32_t cloudProbeIdx = ctx.Index<CloudOverheadProbe>();

@@ -29,14 +29,19 @@ namespace brassica {
 	// into the cached* fields below once PollReadbackData confirms the GPU work completed --
 	// same split today's code already had (pending* vs cached*), just named as one struct
 	// instead of two sets of loose members.
+	// One planned (or in-flight, or just-completed) async chunk readback request: copies one
+	// LOD-0 physical chunk slot's position (16B/vert) + attribute (32B/vert) data straight from
+	// TerrainChunkPositionBuffer / TerrainChunkAttributeBuffer into TerrainReadbackStaging.
 	struct TerrainReadbackRegion {
-		uint32_t     arrayLayer = 0;
-		uint32_t     mipLevel = 0;
-		vk::Offset2D offset{};
-		vk::Extent2D extent{};
-		glm::vec2    originWorld{0.0f};
-		float        texelSize{0.5f};
-		glm::vec2    camPos{0.0f};
+		std::uint32_t physicalSlot{0xFFFFFFFFu};
+		std::uint32_t vertsPerSide{constants::Class::Terrain::ChunkManager::ChunkDimension};
+		std::uint32_t posByteOffset{0};
+		std::uint32_t attrByteOffset{0};
+		glm::vec2     originWorld{0.0f};
+		float         chunkSize{constants::Class::Terrain::ChunkManager::BaseChunkSize};
+		float         texelSize{constants::Class::Terrain::ChunkManager::BaseChunkSize /
+			static_cast<float>(constants::Class::Terrain::ChunkManager::ChunkDimension - 1u)};
+		glm::vec2     camPos{0.0f};
 	};
 
 	// CPU-side terrain config/state (numLODs/baseTexelSize, Regenerate()) plus the GPU->CPU
@@ -272,11 +277,11 @@ namespace brassica {
 		uint64_t               pendingCompletionValue{0};
 		bool                   readbackInFlight{false};
 
-		std::vector<glm::vec4> cachedReadbackData;
+		std::vector<glm::vec4> cachedReadbackData; // planar height in .x, unit normal in .yzw
 		uint32_t               cachedReadbackWidth{0};
 		uint32_t               cachedReadbackHeight{0};
 		glm::vec2              cachedReadbackOriginWorld{0.0f};
-		float                  cachedReadbackTexelSize{0.5f};
+		float                  cachedReadbackTexelSize{2.0f};
 		glm::vec2              cachedReadbackCamPos{0.0f};
 		bool                   hasReadbackData{false};
 	};

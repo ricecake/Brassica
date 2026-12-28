@@ -124,8 +124,8 @@ namespace brassica {
 			r.Modify<AboveWaterParticleIndirectBuffer>();
 			r.Create<UnderwaterParticleAliveBuffer>();
 			r.Modify<UnderwaterParticleIndirectBuffer>();
-			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainMinMaxTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<WeatherTexture>();
 		}
 
@@ -161,8 +161,8 @@ namespace brassica {
 				.activeParticles = activeCount,
 				.birdCutoff = birdCutoffIdx,
 				.fishCutoff = fishCutoffIdx,
-				.clipmapIndex = ctx.Index<TerrainClipmapTexture>(),
-				.minMaxIndex = ctx.Index<TerrainMinMaxTexture>(),
+				.clipmapIndex = 0u,
+				.minMaxIndex = 0u,
 				.weatherStorageIndex = ctx.Index<WeatherTexture>(),
 				.terrainTextureDim = terrainTextureDim,
 				.terrainNumLevels = terrainNumLevels,

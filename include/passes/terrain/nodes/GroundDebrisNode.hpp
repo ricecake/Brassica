@@ -108,9 +108,9 @@ namespace brassica {
 			r.Modify<GBufferAlbedo>().AnyOrder();
 			r.Modify<GBufferMaterial>().AnyOrder();
 			r.Modify<GBufferDepth>().AnyOrder();
-			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainMinMaxTexture>();
-			r.Read<TerrainBiomeTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkAttributeBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<WeatherTexture>();
 			r.ReadPrevious<ShadingRateMap>().ShadingRateTexelSize(
 				{s_shadingRateTileWidth, s_shadingRateTileHeight}
@@ -119,9 +119,9 @@ namespace brassica {
 		}
 
 		void Execute(graph::NodeContext& ctx) {
-			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
-			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.clipmapIndex = 0u;
+			push.minMaxIndex = 0u;
+			push.terrainBiomeIndex = 0u;
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};

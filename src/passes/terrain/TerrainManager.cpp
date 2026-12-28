@@ -99,53 +99,49 @@ namespace brassica {
 	void TerrainManager::PlanReadback(glm::vec2 camPos2D) {
 		hasPendingReadback = false;
 
-		if (readbackInFlight) {
+		if (readbackInFlight || !m_chunkResidencyInitialized) {
 			return;
 		}
 		if (hasReadbackData) {
 			float distFromLastTrigger = glm::distance(camPos2D, cachedReadbackCamPos);
-			if (distFromLastTrigger < 16.0f) {
+			if (distFromLastTrigger < 4.0f) {
 				return;
 			}
 		}
 
-		constexpr int kReadbackWidth = 128;
-		constexpr int kReadbackHeight = 128;
-		int           dim = static_cast<int>(constants::Class::Terrain::MapDim);
-		float         texelSize = baseTexelSize > 0.0001f ? baseTexelSize : 0.5f;
+		namespace CM = constants::Class::Terrain::ChunkManager;
+		const float        chunkSize = CM::BaseChunkSize;
+		const std::int32_t cellX = static_cast<std::int32_t>(std::floor(camPos2D.x / chunkSize));
+		const std::int32_t cellZ = static_cast<std::int32_t>(std::floor(camPos2D.y / chunkSize));
+		const std::int32_t rowMask = static_cast<std::int32_t>(CM::ChunksPerRowMask);
+		const std::uint32_t tx = static_cast<std::uint32_t>(cellX & rowMask);
+		const std::uint32_t tz = static_cast<std::uint32_t>(cellZ & rowMask);
+		const std::uint32_t virtualId = tz * CM::ChunksPerRow + tx; // LOD 0 base is 0
 
-		// Calculate continuous clipmap texture coordinates for camPos2D matching sampleToroidalUV in GLSL:
-		// texelCoord = mod(worldXZ / texelSize + dim * 0.5, dim)
-		glm::vec2 centerTexelCoord = glm::mod(camPos2D / texelSize + glm::vec2(static_cast<float>(dim) * 0.5f), glm::vec2(static_cast<float>(dim)));
-		int centerU = static_cast<int>(glm::floor(centerTexelCoord.x));
-		int centerV = static_cast<int>(glm::floor(centerTexelCoord.y));
+		if (virtualId >= m_virtualTable.size()) {
+			return;
+		}
+		const VirtualChunkSlot& slot = m_virtualTable[virtualId];
+		if (!slot.resident || slot.physicalSlot == 0xFFFFFFFFu || slot.coordX != cellX || slot.coordZ != cellZ) {
+			return;
+		}
 
-		int minU = std::clamp(centerU - kReadbackWidth / 2, 0, dim - kReadbackWidth);
-		int minV = std::clamp(centerV - kReadbackHeight / 2, 0, dim - kReadbackHeight);
-
-		// Calculate world space position of element (0, 0) in the 128x128 readback region (center of texel (minU, minV)):
-		// baseGrid = (K - 0.5) * dim, where K = floor((camPos2D / texelSize + dim * 0.5) / dim)
-		glm::vec2 K = glm::floor((camPos2D / texelSize + glm::vec2(static_cast<float>(dim) * 0.5f)) / static_cast<float>(dim));
-		glm::vec2 baseGrid = (K - glm::vec2(0.5f)) * static_cast<float>(dim);
-
-		glm::vec2 originWorld(
-			(baseGrid.x + static_cast<float>(minU) + 0.5f) * texelSize,
-			(baseGrid.y + static_cast<float>(minV) + 0.5f) * texelSize
-		);
-
-		size_t requiredBytes = static_cast<size_t>(kReadbackWidth) * kReadbackHeight * sizeof(glm::vec4);
-		if (requiredBytes > kReadbackStagingBytes) {
-			spdlog::warn("TerrainManager: requested readback size {} bytes exceeds staging capacity.", requiredBytes);
+		const std::uint32_t vertsPerChunk = CM::VerticesPerChunk;
+		const std::uint32_t posBytes = vertsPerChunk * sizeof(glm::vec4);
+		const std::uint32_t attrBytes = vertsPerChunk * sizeof(TerrainChunkAttributeGPU);
+		if (posBytes + attrBytes > kReadbackStagingBytes) {
+			spdlog::warn("TerrainManager: chunk readback size {} bytes exceeds staging capacity.", posBytes + attrBytes);
 			return;
 		}
 
 		pendingRegion = TerrainReadbackRegion{
-			.arrayLayer = 0, // LOD 0
-			.mipLevel = 0,
-			.offset = vk::Offset2D{minU, minV},
-			.extent = vk::Extent2D{static_cast<uint32_t>(kReadbackWidth), static_cast<uint32_t>(kReadbackHeight)},
-			.originWorld = originWorld,
-			.texelSize = texelSize,
+			.physicalSlot = slot.physicalSlot,
+			.vertsPerSide = CM::ChunkDimension,
+			.posByteOffset = slot.physicalSlot * posBytes,
+			.attrByteOffset = slot.physicalSlot * attrBytes,
+			.originWorld = glm::vec2(static_cast<float>(cellX) * chunkSize, static_cast<float>(cellZ) * chunkSize),
+			.chunkSize = chunkSize,
+			.texelSize = chunkSize / static_cast<float>(CM::ChunkDimension - 1u),
 			.camPos = camPos2D,
 		};
 		hasPendingReadback = true;
@@ -160,13 +156,28 @@ namespace brassica {
 		if (currentValue >= pendingCompletionValue) {
 			readbackInFlight = false;
 
-			cachedReadbackWidth = pendingRegion.extent.width;
-			cachedReadbackHeight = pendingRegion.extent.height;
-			size_t pixelCount = static_cast<size_t>(cachedReadbackWidth) * cachedReadbackHeight;
-			cachedReadbackData.resize(pixelCount);
+			cachedReadbackWidth = pendingRegion.vertsPerSide;
+			cachedReadbackHeight = pendingRegion.vertsPerSide;
+			const size_t vertCount = static_cast<size_t>(cachedReadbackWidth) * cachedReadbackHeight;
+			const size_t posBytes = vertCount * sizeof(glm::vec4);
+			const size_t attrBytes = vertCount * sizeof(TerrainChunkAttributeGPU);
+
+			cachedReadbackData.resize(vertCount);
 			if (readbackStagingMapped) {
-				vmaInvalidateAllocation(allocator, readbackStagingAllocation, 0, pixelCount * sizeof(glm::vec4));
-				std::memcpy(cachedReadbackData.data(), readbackStagingMapped, pixelCount * sizeof(glm::vec4));
+				vmaInvalidateAllocation(allocator, readbackStagingAllocation, 0, posBytes + attrBytes);
+				const auto* posPtr = reinterpret_cast<const glm::vec4*>(readbackStagingMapped);
+				const auto* attrPtr = reinterpret_cast<const TerrainChunkAttributeGPU*>(
+					static_cast<const std::uint8_t*>(readbackStagingMapped) + posBytes
+				);
+				for (size_t i = 0; i < vertCount; ++i) {
+					// .x = planar height, .yzw = unit surface normal
+					cachedReadbackData[i] = glm::vec4(
+						posPtr[i].w,
+						attrPtr[i].normalAndBiome.x,
+						attrPtr[i].normalAndBiome.y,
+						attrPtr[i].normalAndBiome.z
+					);
+				}
 			}
 			cachedReadbackOriginWorld = pendingRegion.originWorld;
 			cachedReadbackTexelSize = pendingRegion.texelSize;
@@ -231,7 +242,8 @@ namespace brassica {
 
 		if (cachedReadbackWidth == 1 && cachedReadbackHeight == 1) {
 			const glm::vec4& p = cachedReadbackData[0];
-			return octahedralUVToDirection(glm::vec2(p.z, p.w));
+			glm::vec3        n(p.y, p.z, p.w);
+			return glm::length(n) > 1e-6f ? glm::normalize(n) : fallback;
 		}
 
 		float ts = (cachedReadbackTexelSize > 1e-5f) ? cachedReadbackTexelSize : 0.5f;
@@ -257,7 +269,11 @@ namespace brassica {
 		float fz_clamped = std::clamp(fz, 0.0f, 1.0f);
 
 		uint32_t  w = cachedReadbackWidth;
-		auto      normalOf = [](const glm::vec4& p) { return octahedralUVToDirection(glm::vec2(p.z, p.w)); };
+		auto      normalOf = [](const glm::vec4& p) {
+			glm::vec3 n(p.y, p.z, p.w);
+			float     len = glm::length(n);
+			return len > 1e-6f ? n / len : glm::vec3(0.0f, 1.0f, 0.0f);
+		};
 		glm::vec3 n00 = normalOf(cachedReadbackData[j0_clamped * w + i0_clamped]);
 		glm::vec3 n10 = normalOf(cachedReadbackData[j0_clamped * w + i1]);
 		glm::vec3 n01 = normalOf(cachedReadbackData[j1 * w + i0_clamped]);

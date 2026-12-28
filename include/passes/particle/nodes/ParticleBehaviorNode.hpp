@@ -120,8 +120,8 @@ namespace brassica {
 			r.Read<UnderwaterParticleIndirectBuffer>();
 			r.Read<ParticleGridHeadsBuffer>();
 			r.Read<ParticleGridNextBuffer>();
-			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainMinMaxTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			// Firefly particles atomic-claim a slot in GpuLightsBuffer and write real dynamic
 			// lights into it (shaders/particle_behavior.comp's GPU_LIGHTS_BUFFER_WRITABLE path,
 			// bindless binding 6) -- Modify<>(), not Create<>(): GpuLightsResetNode is the sole
@@ -155,8 +155,8 @@ namespace brassica {
 				.gridSize = gridSize,
 				.cellSize = cellSize,
 				.enableLights = enableLights ? 1u : 0u,
-				.clipmapIndex = ctx.Index<TerrainClipmapTexture>(),
-				.minMaxIndex = ctx.Index<TerrainMinMaxTexture>(),
+				.clipmapIndex = 0u,
+				.minMaxIndex = 0u,
 				.terrainTextureDim = terrainTextureDim,
 				.terrainNumLevels = terrainNumLevels,
 				.waterLevel = waterLevel,

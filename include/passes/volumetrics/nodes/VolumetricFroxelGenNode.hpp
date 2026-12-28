@@ -122,8 +122,9 @@ namespace brassica {
 			r.Read<WeatherTexture>();
 			r.Read<ClimateBiomeTexture>();
 			r.Read<WeatherEffectTexture>();
-			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainMinMaxTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkAttributeBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<CpuLightsBuffer>();
 			r.Read<GpuLightsBuffer>();
 			r.Read<ClusteredLighting>();
@@ -131,7 +132,6 @@ namespace brassica {
 			r.Read<HiZTexture>();
 			r.Read<TransmittanceLUT>();
 			r.Read<MultiScatteringLUT>();
-			r.Read<TerrainBiomeTexture>();
 			r.Read<AmbientProbeBuffer>();
 		}
 
@@ -159,8 +159,8 @@ namespace brassica {
 			// std::uint32_t prevExt2 = ctx.Index<graph::History<VolumetricCascade2Extinction>>();
 
 			std::uint32_t skyViewIndex          = ctx.Index<SkyViewLUT>();
-			std::uint32_t clipmapIndex          = ctx.Index<TerrainClipmapTexture>();
-			std::uint32_t minMaxIndex           = ctx.Index<TerrainMinMaxTexture>();
+			std::uint32_t clipmapIndex          = 0u;
+			std::uint32_t minMaxIndex           = 0u;
 			std::uint32_t cloudShadowIndex      = ctx.Index<CloudShadowMap>();
 			std::uint32_t weatherStorageIndex   = ctx.Index<WeatherTexture>();
 			std::uint32_t climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
@@ -171,7 +171,7 @@ namespace brassica {
 			std::uint32_t hizIndex              = ctx.Index<HiZTexture>();
 			std::uint32_t transmittanceLUTIndex = ctx.Index<TransmittanceLUT>();
 			std::uint32_t multiScatteringIndex  = ctx.Index<MultiScatteringLUT>();
-			std::uint32_t terrainBiomeTexture   = ctx.Index<TerrainBiomeTexture>();
+			std::uint32_t terrainBiomeTexture   = 0u;
 			std::uint32_t ambientProbeIndex     = ctx.BufferIndex<AmbientProbeBuffer>();
 
 			genPush.indices0.x = pack16(scat0, scat1);

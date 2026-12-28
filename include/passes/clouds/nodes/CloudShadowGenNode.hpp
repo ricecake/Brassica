@@ -78,13 +78,14 @@ namespace brassica {
 			r.Read<WeatherTexture>();
 			r.Read<ClimateBiomeTexture>();
 			r.Read<WeatherEffectTexture>();
-			r.Read<TerrainMinMaxTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
 			push.volumeIndices.x = ctx.Index<CloudDetailVolume>();
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
-			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
+			push.minMaxIndex = 0u;
 			push.shadowMapStorageIdx = ctx.StorageIndex<CloudShadowMap>();
 			push.cameraPos = glm::vec4(cameraPos, 320000.0f);
 			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();

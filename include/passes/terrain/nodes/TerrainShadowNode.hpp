@@ -69,8 +69,8 @@ namespace brassica {
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Compute);
 			r.Create<TerrainShadowMap>();
-			r.Read<TerrainMinMaxTexture>();
-			r.Read<TerrainClipmapTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {

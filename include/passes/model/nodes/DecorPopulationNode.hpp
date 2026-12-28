@@ -133,7 +133,9 @@ struct DecorGenPushConstants {
 			r.Active(totalMeshletCount > 0 && QueryArchetypeIndices() != nullptr);
 			r.After<ModelInstanceScatterNode>();
 			r.Modify<ModelInstanceBuffer>();
-			r.Read<TerrainClipmapTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkAttributeBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -161,7 +163,7 @@ struct DecorGenPushConstants {
 			std::vector<DecorGenerateEntry> toGenerate = allocator.UpdateAllocation(cameraPosition, kTileSize, freedBlockBases);
 
 			std::uint32_t instanceBufIdx = ctx.BufferIndex<ModelInstanceBuffer>();
-			std::uint32_t clipmapIdx = ctx.Index<TerrainClipmapTexture>();
+			std::uint32_t clipmapIdx = 0u;
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
 
 			for (std::uint32_t blockBase : freedBlockBases) {

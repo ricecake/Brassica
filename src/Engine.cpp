@@ -571,9 +571,6 @@ namespace brassica {
 		textureDumpService.RegisterDumpable<TerrainWeatherMapBTexture>("Weather CA State (B)");
 		textureDumpService.RegisterDumpable<TerrainBiomeMapATexture>("Biome CA State (A)");
 		textureDumpService.RegisterDumpable<TerrainBiomeMapBTexture>("Biome CA State (B)");
-		textureDumpService.RegisterDumpable<TerrainClipmapTexture>("Terrain Height/Normal (LOD 0)");
-		textureDumpService.RegisterDumpable<TerrainMinMaxTexture>("Terrain Min/Max (LOD 0)");
-		textureDumpService.RegisterDumpable<TerrainBiomeTexture>("Terrain Biome Index (LOD 0)");
 		textureDumpService.RegisterDumpable<TerrainShadowMap>("Terrain Shadow Map");
 		textureDumpService.RegisterDumpable<CloudShadowMap>("Cloud Shadow Map");
 		textureDumpService.RegisterDumpable<ShadingRateMap>("Shading Rate Map");
@@ -1953,8 +1950,7 @@ ubo.realDeltaTime           = realDeltaTime;
 		uint32_t meshletsPerRow = constants::Class::Terrain::MeshletsPerRow;
 		uint32_t totalMeshlets = lods * meshletsPerRow * meshletsPerRow;
 
-		TerrainPushConstants terrainPush{};
-		terrainPush.gridParams = glm::uvec4(lods, meshletsPerRow, totalMeshlets, constants::Class::Terrain::MapDim);
+		glm::uvec4 terrainGridParams(lods, meshletsPerRow, totalMeshlets, constants::Class::Terrain::MapDim);
 
 		bool forceRegeneration = terrainManager.ShouldForceRegeneration();
 
@@ -1987,7 +1983,7 @@ ubo.realDeltaTime           = realDeltaTime;
 			.cameraRight = camera.GetRight(),
 			.fov = camera.fov,
 			.aspectRatio = camera.aspectRatio,
-			.terrainGridParams = terrainPush.gridParams,
+			.terrainGridParams = terrainGridParams,
 			.forceRegeneration = forceRegeneration,
 			.waterColor = glm::vec3(0.05f, 0.45f, 0.85f),
 			.waterLevel = 0.0f,

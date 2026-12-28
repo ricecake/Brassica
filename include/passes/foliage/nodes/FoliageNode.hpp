@@ -17,7 +17,7 @@
 #include "Shader.hpp"
 #include "ShaderWatcher.hpp"
 #include "VulkanCompat.hpp"
-#include "passes/terrain/nodes/TerrainNode.hpp"
+#include "passes/terrain/nodes/TerrainChunkManagerNode.hpp"
 
 namespace brassica {
 
@@ -168,15 +168,15 @@ namespace brassica {
 		// compiler (S3) treats as a hard ambiguity error unless both sides opt in.
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Graphics).Active(enabled);
-			r.Before<TerrainNode>();
+			r.After<TerrainChunkRenderNode>();
 			r.Modify<GBufferPosition>().AnyOrder();
 			r.Modify<GBufferNormal>().AnyOrder();
 			r.Modify<GBufferAlbedo>().AnyOrder();
 			r.Modify<GBufferDepth>().AnyOrder();
 			r.ReadPrevious<HiZTexture>();
-			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainMinMaxTexture>();
-			r.Read<TerrainBiomeTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkAttributeBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<WeatherTexture>();
 			r.Read<FoliageBiomeTableTexture>();
 			r.Read<ClimateBiomeTexture>();
@@ -185,9 +185,9 @@ namespace brassica {
 
 		void Execute(graph::NodeContext& ctx) {
 			push.hizIndex = ctx.Index<graph::History<HiZTexture>>();
-			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
-			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.clipmapIndex = 0u;
+			push.minMaxIndex = 0u;
+			push.terrainBiomeIndex = 0u;
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 			push.foliageBiomeTableIndex = ctx.Index<FoliageBiomeTableTexture>();
 			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();

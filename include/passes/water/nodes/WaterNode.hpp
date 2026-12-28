@@ -138,14 +138,15 @@ namespace brassica {
 			// depth attachment, that test had nothing to test against (see
 			// ResourceRealization::asAttachment's comment for the bug this fixes).
 			r.Read<GBufferDepth>().AsAttachment();
-			r.Read<TerrainMinMaxTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkAttributeBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<SkyViewLUT>();
 			r.Read<CpuLightsBuffer>();
 			r.Read<GpuLightsBuffer>();
 			r.Modify<HdrColor>();
 			r.After<DeferredNode>();
 			r.Before<CirrusNode>();
-			r.Read<TerrainBiomeTexture>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -153,12 +154,12 @@ namespace brassica {
 			push.gAlbedoIndex = ctx.Index<GBufferAlbedo>();
 			push.gNormalIndex = ctx.Index<GBufferNormal>();
 			push.sceneColor = ctx.Index<HdrColor>();
-			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
+			push.minMaxIndex = 0u;
 			push.gMaterialIndex = ctx.Index<GBufferMaterial>();
 			push.skyViewIndex = ctx.Index<SkyViewLUT>();
 			push.cpuLightsIndex = ctx.BufferIndex<CpuLightsBuffer>();
 			push.gpuLightsIndex = ctx.BufferIndex<GpuLightsBuffer>();
-			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.terrainBiomeIndex = 0u;
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};
 			std::array<vk::Format, 1>      colorFormats{vk::Format::eR16G16B16A16Sfloat};

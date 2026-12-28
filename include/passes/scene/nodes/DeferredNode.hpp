@@ -142,9 +142,9 @@ namespace brassica {
 			r.Read<ClusteredLighting>();
 			r.Read<CpuLightsBuffer>();
 			r.Read<GpuLightsBuffer>();
-			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainMinMaxTexture>();
-			r.Read<TerrainBiomeTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkAttributeBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<WeatherTexture>();
 			r.Read<SkyViewLUT>();
 			r.Read<GTAOTexture>();
@@ -171,9 +171,9 @@ namespace brassica {
 			push.gMaterialIndex = ctx.Index<GBufferMaterial>();
 			push.gDepthIndex = ctx.Index<GBufferDepth>();
 			push.backgroundIndex = ctx.Index<AtmosphereRadiance>();
-			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
-			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.clipmapIndex = 0u;
+			push.minMaxIndex = 0u;
+			push.terrainBiomeIndex = 0u;
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 			push.skyViewIndex = ctx.Index<SkyViewLUT>();
 			push.gtaoIndex = enableGTAO ? ctx.Index<GTAOTexture>() : 0u;

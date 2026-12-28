@@ -30,8 +30,6 @@
 
 namespace brassica {
 
-	struct TerrainNode;
-
 	namespace terrain_chunk_detail {
 		inline bool IsChunkSystemEnabled() {
 			if (ServiceLocator::HasInstance() && ServiceLocator::Instance().Has<ITerrainManager>()) {
@@ -230,7 +228,6 @@ namespace brassica {
 			);
 			r.After<TerrainChunkGenerateNode>();
 			r.After<SceneTlasBuildNode>();
-			r.After<TerrainNode>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {

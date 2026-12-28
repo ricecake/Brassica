@@ -39,9 +39,9 @@ namespace brassica {
 
 	struct TerrainSamplingRole {
 		static void Setup(graph::SetupBuilder& r) {
-			r.Read<TerrainClipmapTexture>();
-			r.Read<TerrainMinMaxTexture>();
-			r.Read<TerrainBiomeTexture>();
+			r.Read<TerrainChunkPositionBuffer>();
+			r.Read<TerrainChunkAttributeBuffer>();
+			r.Read<TerrainChunkMetaBuffer>();
 			r.Read<WeatherTexture>();
 		}
 
@@ -53,16 +53,16 @@ namespace brassica {
 				{ p.weatherStorageIndex } -> std::same_as<std::uint32_t&>;
 			}
 		static void Populate(graph::NodeContext& ctx, PushT& push) {
-			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
-			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
-			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.clipmapIndex = 0u;
+			push.minMaxIndex = 0u;
+			push.terrainBiomeIndex = 0u;
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 		}
 	};
 
 	struct BiomeReader {
 		static void Setup(graph::SetupBuilder& r) {
-			r.Read<TerrainBiomeTexture>();
+			r.Read<TerrainChunkAttributeBuffer>();
 			r.Read<WeatherTexture>();
 			r.Read<ClimateBiomeTexture>();
 			r.Read<WeatherEffectTexture>();
@@ -76,7 +76,7 @@ namespace brassica {
 				{ p.effectStateIndex } -> std::same_as<std::uint32_t&>;
 			}
 		static void Populate(graph::NodeContext& ctx, PushT& push) {
-			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.terrainBiomeIndex = 0u;
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
 			push.effectStateIndex    = ctx.Index<WeatherEffectTexture>();
