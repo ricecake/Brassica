@@ -140,7 +140,8 @@ namespace brassica {
 			graph::ResourceDesc desc = graph::StorageBufferDesc(byteSize);
 			desc.usageMask |= static_cast<std::uint32_t>(
 				vk::BufferUsageFlagBits::eShaderDeviceAddress |
-				vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR
+				vk::BufferUsageFlagBits::eAccelerationStructureBuildInputReadOnlyKHR |
+				vk::BufferUsageFlagBits::eTransferSrc
 			);
 			desc.persistent = true;
 			return desc;
@@ -153,7 +154,10 @@ namespace brassica {
 			const std::uint64_t byteSize = static_cast<std::uint64_t>(constants::Class::Terrain::ChunkManager::MaxAllocatedChunks) *
 				constants::Class::Terrain::ChunkManager::VerticesPerChunk * sizeof(TerrainChunkAttributeGPU);
 			graph::ResourceDesc desc = graph::StorageBufferDesc(byteSize);
-			desc.usageMask |= static_cast<std::uint32_t>(vk::BufferUsageFlagBits::eShaderDeviceAddress);
+			desc.usageMask |= static_cast<std::uint32_t>(
+				vk::BufferUsageFlagBits::eShaderDeviceAddress |
+				vk::BufferUsageFlagBits::eTransferSrc
+			);
 			desc.persistent = true;
 			return desc;
 		}
