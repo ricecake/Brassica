@@ -40,8 +40,19 @@ float evalChebyshevVisibility(uint surfelIdx, vec3 surfelPos, vec3 surfelNorm, v
 		return 0.0;
 	}
 
-	uint mCell = surfelDirToMomentCell(dir, surfelNorm);
-	vec2 m = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[surfelIdx * 16u + mCell];
+	vec2  uv = surfelDirToMomentUV(dir, surfelNorm);
+	// Texel centers sit at (coord + 0.5) / 4.0
+	vec2  st = clamp(uv * 4.0 - 0.5, vec2(0.0), vec2(3.0));
+	ivec2 c0 = min(ivec2(floor(st)), ivec2(2));
+	ivec2 c1 = c0 + ivec2(1);
+	vec2  f = st - vec2(c0);
+
+	uint base = surfelIdx * 16u;
+	vec2 m00 = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[base + uint(c0.y * 4 + c0.x)];
+	vec2 m10 = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[base + uint(c0.y * 4 + c1.x)];
+	vec2 m01 = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[base + uint(c1.y * 4 + c0.x)];
+	vec2 m11 = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[base + uint(c1.y * 4 + c1.x)];
+	vec2 m = mix(mix(m00, m10, f.x), mix(m01, m11, f.x), f.y);
 
 	if (dist <= m.x) {
 		return wPlane;

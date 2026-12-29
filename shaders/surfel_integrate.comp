@@ -434,12 +434,16 @@ vec3 sampleCosineHemisphere(vec2 u, vec3 n) {
 	return normalize(t * localDir.x + b * localDir.y + n * localDir.z);
 }
 
-float octTexelSolidAngle(vec2 uv, float uvStep) {
-	float h = 0.25 * uvStep;
-	vec3  dPdu = (normalize(octahedralUVToDirection(uv + vec2(h, 0.0))) -
-		normalize(octahedralUVToDirection(uv - vec2(h, 0.0)))) / (2.0 * h);
-	vec3  dPdv = (normalize(octahedralUVToDirection(uv + vec2(0.0, h))) -
-		normalize(octahedralUVToDirection(uv - vec2(0.0, h)))) / (2.0 * h);
+float octTexelSolidAngleAt(vec2 uv, ivec2 binCoord, float uvStep) {
+	const float h = 0.004;
+	vec2 binMin = vec2(binCoord) * uvStep;
+	vec2 binMax = binMin + vec2(uvStep);
+	vec2 uLo = clamp(uv - vec2(h, 0.0), binMin, binMax);
+	vec2 uHi = clamp(uv + vec2(h, 0.0), binMin, binMax);
+	vec2 vLo = clamp(uv - vec2(0.0, h), binMin, binMax);
+	vec2 vHi = clamp(uv + vec2(0.0, h), binMin, binMax);
+	vec3 dPdu = (normalize(octahedralUVToDirection(uHi)) - normalize(octahedralUVToDirection(uLo))) / max(uHi.x - uLo.x, 1e-5);
+	vec3 dPdv = (normalize(octahedralUVToDirection(vHi)) - normalize(octahedralUVToDirection(vLo))) / max(vHi.y - vLo.y, 1e-5);
 	return max(length(cross(dPdu, dPdv)) * (uvStep * uvStep), 1e-4);
 }
 
@@ -448,7 +452,8 @@ shared vec3  sRayRawRad[SURFEL_RAYS_PER_SURFEL];
 shared vec4  sRayHitPosDist[SURFEL_RAYS_PER_SURFEL];
 shared vec3  sRayHitNormal[SURFEL_RAYS_PER_SURFEL];
 shared float sRayPdfMix[SURFEL_RAYS_PER_SURFEL];
-shared uint  sMomentCell[SURFEL_RAYS_PER_SURFEL];
+shared vec2 sMomentUV[SURFEL_RAYS_PER_SURFEL];
+
 shared float sRayDepth[SURFEL_RAYS_PER_SURFEL];
 shared float sGuideW[16];
 shared float sGuideCDF[16];
@@ -540,7 +545,8 @@ void main() {
 		// Defensive 50/50 stratified cosine + guiding mixture (exact MIS balance heuristic)
 		float guideFrac = (sGuideSum > 8.0) ? (float(activeRays / 2u) / float(activeRays)) : 0.0;
 		bool  useGuide = (guideFrac > 0.0) && ((rIdx & 1u) == 1u);
-		vec2  r2Shift = fract(vec2(0.75487766, 0.56984029) * float(push.frameIndex * 17u + sIdx));
+		uint shiftKey = (push.frameIndex * 17u + sIdx) & 0xFFFFu;
+		vec2 r2Shift = fract(vec2(0.75487766, 0.56984029) * float(shiftKey));
 		vec3  rayDir;
 
 		if (useGuide) {
@@ -575,7 +581,7 @@ void main() {
 			sRayHitPosDist[rIdx] = vec4(rayDir, -1.0);
 			sRayHitNormal[rIdx] = -rayDir;
 			sRayPdfMix[rIdx] = 0.0;
-			sMomentCell[rIdx] = 0xFFFFFFFFu;
+			sMomentUV[rIdx] = vec2(-1.0);
 			sRayDepth[rIdx] = 0.0;
 		} else {
 			vec2  gUV = directionToOctahedralUV(rayDir);
@@ -585,7 +591,7 @@ void main() {
 			float pdfCos = nDotR / SURFEL_PI;
 			float pdfMix = pdfCos;
 			if (guideFrac > 0.0) {
-				float dOmegaB = octTexelSolidAngle((vec2(gCoord) + 0.5) * 0.25, 0.25);
+				float dOmegaB = octTexelSolidAngleAt(gUV, gCoord, 0.25);
 				float pdfGuide = (sGuideW[gBin] / sGuideSum) / dOmegaB;
 				pdfMix = (1.0 - guideFrac) * pdfCos + guideFrac * pdfGuide;
 			}
@@ -649,8 +655,8 @@ void main() {
 			}
 
 			sRayRadiance[rIdx] = clamp(weightedRad, vec3(0.0), vec3(12.0));
-			sMomentCell[rIdx] = surfelDirToMomentCell(rayDir, s.normalAge.xyz);
-			sRayDepth[rIdx] = min(hit.t, s.posRadius.w * 8.0);
+			sMomentUV[rIdx] = surfelDirToMomentUV(rayDir, s.normalAge.xyz);
+			sRayDepth[rIdx] = clamp(hit.t + rayBias, s.posRadius.w * 0.12, s.posRadius.w * 8.0);
 		}
 	}
 	barrier();
@@ -663,12 +669,35 @@ void main() {
 
 		for (uint i = 0u; i < activeRays; ++i) {
 			avgRad += sRayRadiance[i];
-			uint mCell = sMomentCell[i];
-			if (mCell != 0xFFFFFFFFu) {
-				uint mIdx = sIdx * 16u + mCell;
-				vec2 prevM = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[mIdx];
+			vec2 mUV = sMomentUV[i];
+			if (mUV.x >= 0.0) {
+				vec2  st = clamp(mUV * 4.0 - 0.5, vec2(0.0), vec2(3.0));
+				ivec2 c0 = min(ivec2(floor(st)), ivec2(2));
+				ivec2 c1 = c0 + ivec2(1);
+				vec2  f = st - vec2(c0);
+				uint  mBase = sIdx * 16u;
 				float d = sRayDepth[i];
-				uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[mIdx] = mix(prevM, vec2(d, d * d), 0.15);
+				vec2  sampleM = vec2(d, d * d);
+
+				float ws[4] = float[4](
+					(1.0 - f.x) * (1.0 - f.y),
+					f.x * (1.0 - f.y),
+					(1.0 - f.x) * f.y,
+					f.x * f.y
+				);
+				uint idxs[4] = uint[4](
+					mBase + uint(c0.y * 4 + c0.x),
+					mBase + uint(c0.y * 4 + c1.x),
+					mBase + uint(c1.y * 4 + c0.x),
+					mBase + uint(c1.y * 4 + c1.x)
+				);
+				for (uint k = 0u; k < 4u; ++k) {
+					if (ws[k] > 0.001) {
+						vec2 prevM = uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[idxs[k]];
+						uSurfelMoments[nonuniformEXT(push.momentsIndex)].moments[idxs[k]] =
+							mix(prevM, sampleM, 0.15 * ws[k]);
+					}
+				}
 			}
 
 			if (enableRestir) {

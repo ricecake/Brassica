@@ -85,7 +85,7 @@ void main() {
 
 			bool outOfBounds = !surfelIsValidCell(centerCell);
 			bool expired = framesUnused > 120u;
-			bool extremeMismatch = (ratio < 0.15) || (ratio > 6.00);
+			bool extremeMismatch = (ratio < 0.08) || (ratio > 12.00);
 
 			if (outOfBounds || expired || extremeMismatch) {
 				freeSurfelSlot(idx, s);

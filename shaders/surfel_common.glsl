@@ -58,7 +58,7 @@ layout(std430, set = 1, binding = 6) buffer SurfelUintBufferArray {
 uSurfelUintBufs[];
 
 #define SURFEL_PRIORITY_BINS 16u
-#define SURFEL_EVICT_FADE_FRAMES 6u
+#define SURFEL_EVICT_FADE_FRAMES 12u
 #define SURFEL_DIRTY_WORDS ((SURFEL_TOTAL_CELLS + 31u) / 32u) // 3,968
 #define SURFEL_FLAG_REENTERED (1u << 24u)
 #define SURFEL_DORMANT_FRAMES 20u
@@ -474,11 +474,15 @@ vec2 surfelDirToHemiOct(vec3 localDir) {
 	return vec2(localDir.x + localDir.y, localDir.x - localDir.y) * 0.5 + 0.5;
 }
 
-uint surfelDirToMomentCell(vec3 worldDir, vec3 normal) {
+vec2 surfelDirToMomentUV(vec3 worldDir, vec3 normal) {
 	vec3 t, b;
 	surfelBuildBasis(normal, t, b);
 	vec3 localDir = vec3(dot(worldDir, t), dot(worldDir, b), max(dot(worldDir, normal), 0.0));
-	vec2 uv = clamp(surfelDirToHemiOct(localDir), vec2(0.0), vec2(0.9999));
+	return clamp(surfelDirToHemiOct(localDir), vec2(0.0), vec2(0.9999));
+}
+
+uint surfelDirToMomentCell(vec3 worldDir, vec3 normal) {
+	vec2  uv = surfelDirToMomentUV(worldDir, normal);
 	ivec2 coord = ivec2(uv * 4.0);
 	return uint(coord.y * 4 + coord.x);
 }
