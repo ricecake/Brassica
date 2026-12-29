@@ -56,12 +56,6 @@ void spSampleTerrainHeightAndNormal(
     out float outHeight,
     out vec3 outNormal
 ) {
-    if (clipmapIndex == 0u) {
-        outHeight = 0.0;
-        outNormal = vec3(0.0, 1.0, 0.0);
-        return;
-    }
-
     uint lodLevel = terrainClipmapLevelFor(worldXZ, textureDim, numLevels);
     vec4 texSample = sampleTerrainClipmap(clipmapIndex, worldXZ, lodLevel, textureDim);
 

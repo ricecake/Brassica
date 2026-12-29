@@ -77,8 +77,6 @@ void main() {
 	float chunkSize = push.baseChunkSize * lodScale;
 	float invQuads = 1.0 / float(dim - 1u);
 
-	TerrainConfig con = TerrainConfig(0.00001, -500.0, 2000.0, 0.14, 0.5);
-
 	float localMin = 1e30;
 	float localMax = -1e30;
 
@@ -97,7 +95,7 @@ void main() {
 		float substrate = 0.0;
 		vec3  normal = vec3(0.0, 1.0, 0.0);
 
-		h = evaluate_terrain_analytical(p, 0.1, 0.75, req.lod, texelSize, con, normal, waterLevel, ridgeMap, substrate, biome);
+		h = evaluate_terrain_analytical(p, 0.1, 0.75, req.lod, texelSize, terrainConfiguration, normal, waterLevel, ridgeMap, substrate, biome);
 
 		// Bake pseudo-spherical dropOff into chunk-local vertex Y so hardware BLAS and raster share one curved space.
 		vec2  relAnchorXZ = worldXZ - req.anchorXZ;
