@@ -37,7 +37,7 @@ taskPayloadSharedEXT WaterTaskPayload payload;
 shared uint meshletCount;
 
 float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
-	if ((params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) && uTerrainSSBOIndices.x == 0u) {
+	if (params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) {
 		return 0.0;
 	}
 	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
@@ -104,7 +104,7 @@ void main() {
 		}
 
 		// Dry-land cull
-		if (visible && (params.minMaxIndex > 0u || uTerrainSSBOIndices.w > 0u)) {
+		if (visible && params.minMaxIndex > 0u) {
 			vec2 worldMinXZ = cameraSnap + (vec2(float(col), float(row)) - float(meshletsPerRow) * 0.5) * meshletSize;
 			vec2 worldMaxXZ = worldMinXZ + vec2(meshletSize);
 			uint sampleLOD  = min(lodLevel + 3u, numRings - 1u);

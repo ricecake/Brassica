@@ -12,6 +12,7 @@
 #include "graph/PhysicalRegistry.hpp"
 #include "graph/PhysicalResource.hpp"
 #include "graph/SetupBuilder.hpp"
+#include "passes/model/resources.hpp"
 #include "passes/RenderPhases.hpp"
 #include "passes/scene/resources.hpp"
 #include "resources.hpp"
@@ -39,7 +40,7 @@ namespace brassica {
 		alignas(16) glm::uvec4 indices0{0xFFFFFFFFu};
 		// x = clipmap|minMax, y = cloudShadow|weatherBiome, z = shadowMap|gridTextureDim, w = cpuLights|gpuLights
 		alignas(16) glm::uvec4 indices1{0xFFFFFFFFu};
-		// x = hiz|transmittanceLUT, y = multiScatteringLUT|climateBiome, z = weatherEffect|terrainBiome, w = ambientProbe|0
+		// x = hiz|transmittanceLUT, y = multiScatteringLUT|climateBiome, z = weatherEffect|terrainBiome, w = ambientProbe|tlasIndex
 		alignas(16) glm::uvec4 indices2{0xFFFFFFFFu};
 	};
 
@@ -126,6 +127,7 @@ namespace brassica {
 			r.Read<TerrainChunkPositionBuffer>();
 			r.Read<TerrainChunkAttributeBuffer>();
 			r.Read<TerrainChunkMetaBuffer>();
+			r.Read<DecorTLAS>();
 			r.Read<CpuLightsBuffer>();
 			r.Read<GpuLightsBuffer>();
 			r.Read<ClusteredLighting>();
@@ -174,6 +176,7 @@ namespace brassica {
 			std::uint32_t multiScatteringIndex  = ctx.Index<MultiScatteringLUT>();
 			std::uint32_t terrainBiomeTexture   = 0u;
 			std::uint32_t ambientProbeIndex     = ctx.BufferIndex<AmbientProbeBuffer>();
+			std::uint32_t tlasIndex             = ctx.Index<DecorTLAS>();
 
 			genPush.indices0.x = pack16(scat0, scat1);
 			genPush.indices0.y = pack16(scat2, ext0);
@@ -188,7 +191,7 @@ namespace brassica {
 			genPush.indices2.x = pack16(hizIndex, transmittanceLUTIndex);
 			genPush.indices2.y = pack16(multiScatteringIndex, climateBiomeIndex);
 			genPush.indices2.z = pack16(weatherEffectIndex, terrainBiomeTexture);
-			genPush.indices2.w = pack16(ambientProbeIndex, 0u);
+			genPush.indices2.w = pack16(ambientProbeIndex, tlasIndex);
 
 			// genPush.indices3.x = pack16(prevScat2, prevExt0);
 			// genPush.indices3.y = pack16(prevExt1, prevExt2);

@@ -56,7 +56,7 @@ void main() {
 	vec2 vertexWorldXZ = tileOrigin + localFrac * push.tileSize;
 
 	vec4 clipSample = vec4(0.0);
-	if ((push.clipmapIndex > 0u && push.clipmapIndex != 0xFFFFFFFFu) || uTerrainSSBOIndices.x > 0u) {
+	if (push.clipmapIndex > 0u && push.clipmapIndex != 0xFFFFFFFFu) {
 		clipSample = sampleTerrainClipmap(push.clipmapIndex, vertexWorldXZ, 0u, push.gridParams.w);
 	}
 

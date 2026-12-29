@@ -1841,12 +1841,6 @@ ubo.frameFlags              = frameFlags;
 
 ubo.time                    = static_cast<float>(simulationTime);
 ubo.timeMs                  = static_cast<std::uint32_t>(simulationTime * 1000.0);
-ubo.terrainSSBOIndices      = glm::uvec4(
-	physicalRegistry.BufferIndexOf(graph::IdOf<TerrainPageTableSlotBuffer>()),
-	physicalRegistry.BufferIndexOf(graph::IdOf<TerrainChunkPositionBuffer>()),
-	physicalRegistry.BufferIndexOf(graph::IdOf<TerrainChunkAttributeBuffer>()),
-	physicalRegistry.BufferIndexOf(graph::IdOf<TerrainChunkMetaBuffer>())
-);
 ubo.deltaTime               = deltaTime;
 ubo.realDeltaTime           = realDeltaTime;
 

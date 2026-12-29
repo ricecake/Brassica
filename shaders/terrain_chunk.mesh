@@ -75,15 +75,19 @@ void emitVertex(
 	TerrainChunkAttribute attr = uChunkAttributes[nonuniformEXT(params.attrBufIdx)].attrs[globalVertIdx];
 
 	vec3 camPos = getCameraPos();
-	// posH.xyz is chunk-local XZ + baked dropOff Y. Reconstruct camera-relative position cleanly.
-	vec2 worldXZ = worldOriginXZ + posH.xz;
-	float dropOff = posH.w - posH.y;
-	vec3 relWorldPos = vec3(worldXZ.x - camPos.x, posH.y - skirtDropY - camPos.y, worldXZ.y - camPos.z);
+	// posH.xz is chunk-local XZ, posH.w is uncurved planar height (posH.y holds baked dropOff for BLAS).
+	// Recompute dropOff live against getCameraPos().xz so rasterized chunks stay 100% seamless
+	// between budgeted curvature re-bakes.
+	vec2  worldXZ = worldOriginXZ + posH.xz;
+	vec2  relFlatXZ = worldXZ - camPos.xz;
+	float dropOff = dot(relFlatXZ, relFlatXZ) / (2.0 * FAKE_PLANET_RADIUS);
+	float curvedY = posH.w - dropOff;
+	vec3  relWorldPos = vec3(relFlatXZ.x, (curvedY - skirtDropY) - camPos.y, relFlatXZ.y);
 
 	vec3 viewPos = mat3(uCamRelViewMatrix) * relWorldPos;
 	gl_MeshVerticesEXT[outIdx].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
 
-	vec3  absWorldPos = vec3(worldXZ.x, posH.y - skirtDropY, worldXZ.y);
+	vec3  absWorldPos = vec3(worldXZ.x, curvedY - skirtDropY, worldXZ.y);
 	vec3  normal = attr.normalAndBiome.xyz;
 	float geoBiome = attr.normalAndBiome.w;
 	float localWaterLevel = attr.materialAndVar.x - dropOff;
@@ -99,7 +103,7 @@ void emitVertex(
 
 	TerrainBaseSurface surf = evaluateTerrainBaseSurface(
 		absWorldPos,
-		posH.y,
+		curvedY,
 		normal,
 		geoBiome,
 		localWaterLevel,

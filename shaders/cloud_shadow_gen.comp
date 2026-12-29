@@ -1,7 +1,10 @@
-#version 450
+#version 460
 #extension GL_EXT_nonuniform_qualifier : require
+#extension GL_EXT_ray_query : require
 
 #include "bindless.glsl"
+#include "bindless_tlas.glsl"
+#define BRASSICA_USE_TERRAIN_RT
 #include "atmosphere/common.glsl"
 #include "common.glsl"
 #include "terrain.glsl"
@@ -17,7 +20,7 @@ layout(push_constant) uniform CloudShadowGenPushConstants {
 	uvec4 volumeIndices;         // x = sampled bindless index for CloudDetailVolume
 	vec4  cameraPos;             // xyz = camera position, w = shadowMapExtent (320000.0)
 	uint  weatherStorageIdx;     // bindless index for weather map
-	uint  minMaxIndex;           // bindless index for TerrainMinMaxTexture
+	uint  tlasIndex;             // bindless index for unified SceneTLAS (DecorTLAS)
 	uint  shadowMapStorageIdx;   // bindless index for storage image array
 	uint  climateBiomeIndex;     // sampled bindless index for climate/biome map
 	uint  effectStateIndex;      // sampled bindless index for weather effect state map
@@ -108,14 +111,10 @@ void main() {
 	float maxRayDist = (topY - bottomY) / raySunY;
 
 	float distToTerrain = maxRayDist;
-	if (push.minMaxIndex > 0u && push.minMaxIndex != 0xFFFFFFFFu) {
-		TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(push.minMaxIndex, TerrainTextureDim, 11u, 0.0);
-		traceTerrainOcclusion(occCtx, p_top, -sunDir, maxRayDist, distToTerrain);
-	} else if (uTerrainSSBOIndices.x > 0u) {
-		// Planar terrain height at the shadow column's ground footprint (no dropOff mismatch).
-		float groundH = sampleTerrainClipmap(0u, label, 0u, TerrainTextureDim).r;
-		float clampedGroundY = clamp(groundH, bottomY, topY);
-		distToTerrain = (topY - clampedGroundY) / raySunY;
+	if (push.tlasIndex != 0xFFFFFFFFu) {
+		// Enter curved TLAS space to intersect the sun ray directly against terrain geometry.
+		vec3 p_top_curved = vec3(p_top.x, p_top.y - terrainDropOff(p_top.xz), p_top.z);
+		traceTerrainOcclusionRT(push.tlasIndex, p_top_curved, -sunDir, maxRayDist, kTerrainRTMaskTerrain, distToTerrain);
 	}
 
 	vec3 p_terrain = p_top + distToTerrain * (-sunDir);

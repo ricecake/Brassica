@@ -9,13 +9,13 @@
 #include "helpers/climate_sample.glsl"
 
 // ============================================================================
-// O(1) Toroidal SSBO Terrain Sampling (driven by FrameUBO uTerrainSSBOIndices)
+// O(1) Toroidal SSBO Terrain Sampling (explicit bindless buffer indices)
 // ============================================================================
-const uint  kTerrainSSBO_ChunkDim     = 17u;
+const uint  kTerrainSSBO_ChunkDim      = 17u;
 const uint  kTerrainSSBO_VertsPerChunk = 289u;
-const uint  kTerrainSSBO_ChunksPerRow = 16u;
-const int   kTerrainSSBO_RowMask      = 15;
-const uint  kTerrainSSBO_NumLODs      = 12u;
+const uint  kTerrainSSBO_ChunksPerRow  = 16u;
+const int   kTerrainSSBO_RowMask       = 15;
+const uint  kTerrainSSBO_NumLODs       = 12u;
 const float kTerrainSSBO_BaseChunkSize = 32.0;
 
 struct TerrainSSBOAttr {
@@ -55,11 +55,18 @@ uTerrainSSBO_Meta[];
 
 // Finds the finest resident toroidal chunk covering worldXZ starting at minLod.
 // Returns physicalSlot (0xFFFFFFFF if none resident) and outputs chunkSize & local grid UV [0..16].
-uint findTerrainSSBOChunk(vec2 worldXZ, uint minLod, out float outChunkSize, out vec2 outGridCoord, out uint outLod) {
+uint findTerrainSSBOChunk(
+	uint      pageTableIdx,
+	vec2      worldXZ,
+	uint      minLod,
+	out float outChunkSize,
+	out vec2  outGridCoord,
+	out uint  outLod
+) {
 	outChunkSize = kTerrainSSBO_BaseChunkSize;
 	outGridCoord = vec2(0.0);
 	outLod = 0u;
-	if (uTerrainSSBOIndices.x == 0u || uTerrainSSBOIndices.y == 0u || uTerrainSSBOIndices.z == 0u) {
+	if (pageTableIdx == 0u || pageTableIdx == 0xFFFFFFFFu) {
 		return 0xFFFFFFFFu;
 	}
 
@@ -78,7 +85,7 @@ uint findTerrainSSBOChunk(vec2 worldXZ, uint minLod, out float outChunkSize, out
 			uint tz = uint(cellZ & kTerrainSSBO_RowMask);
 			uint virtualId = lod * (kTerrainSSBO_ChunksPerRow * kTerrainSSBO_ChunksPerRow) +
 			                 tz * kTerrainSSBO_ChunksPerRow + tx;
-			uint phys = uTerrainSSBO_PageTable[nonuniformEXT(uTerrainSSBOIndices.x)].slots[virtualId];
+			uint phys = uTerrainSSBO_PageTable[nonuniformEXT(pageTableIdx)].slots[virtualId];
 			if (phys != 0xFFFFFFFFu) {
 				vec2 originXZ = vec2(float(cellX) * chunkSize, float(cellZ) * chunkSize);
 				vec2 localUV = clamp((worldXZ - originXZ) / chunkSize, vec2(0.0), vec2(1.0));
@@ -93,6 +100,9 @@ uint findTerrainSSBOChunk(vec2 worldXZ, uint minLod, out float outChunkSize, out
 }
 
 bool sampleTerrainSSBO(
+	uint      pageTableIdx,
+	uint      posIdx,
+	uint      attrIdx,
 	vec2      worldXZ,
 	uint      minLod,
 	out float outHeight,
@@ -100,10 +110,17 @@ bool sampleTerrainSSBO(
 	out vec3  outNormal,
 	out vec4  outBiomeWaterRidgeSub
 ) {
+	if (pageTableIdx == 0u || posIdx == 0u || attrIdx == 0u) {
+		outHeight = 0.0;
+		outVariance = 0.0;
+		outNormal = vec3(0.0, 1.0, 0.0);
+		outBiomeWaterRidgeSub = vec4(0.5, 0.0, 0.0, 0.0);
+		return false;
+	}
 	float chunkSize;
 	vec2  gridCoord;
 	uint  actualLod;
-	uint  phys = findTerrainSSBOChunk(worldXZ, minLod, chunkSize, gridCoord, actualLod);
+	uint  phys = findTerrainSSBOChunk(pageTableIdx, worldXZ, minLod, chunkSize, gridCoord, actualLod);
 	if (phys == 0xFFFFFFFFu) {
 		outHeight = 0.0;
 		outVariance = 0.0;
@@ -122,9 +139,6 @@ bool sampleTerrainSSBO(
 	uint idx10 = idx00 + 1u;
 	uint idx01 = idx00 + kTerrainSSBO_ChunkDim;
 	uint idx11 = idx01 + 1u;
-
-	uint posIdx = uTerrainSSBOIndices.y;
-	uint attrIdx = uTerrainSSBOIndices.z;
 
 	float h00 = uTerrainSSBO_Pos[nonuniformEXT(posIdx)].positions[idx00].w;
 	float h10 = uTerrainSSBO_Pos[nonuniformEXT(posIdx)].positions[idx10].w;
@@ -149,15 +163,18 @@ bool sampleTerrainSSBO(
 	return true;
 }
 
-vec2 sampleTerrainSSBOMinMax(vec2 worldXZ, uint minLod) {
+vec2 sampleTerrainSSBOMinMax(uint pageTableIdx, uint metaIdx, vec2 worldXZ, uint minLod) {
+	if (pageTableIdx == 0u || metaIdx == 0u) {
+		return vec2(-200.0, 1500.0);
+	}
 	float chunkSize;
 	vec2  gridCoord;
 	uint  actualLod;
-	uint  phys = findTerrainSSBOChunk(worldXZ, minLod, chunkSize, gridCoord, actualLod);
-	if (phys == 0xFFFFFFFFu || uTerrainSSBOIndices.w == 0u) {
+	uint  phys = findTerrainSSBOChunk(pageTableIdx, worldXZ, minLod, chunkSize, gridCoord, actualLod);
+	if (phys == 0xFFFFFFFFu) {
 		return vec2(-200.0, 1500.0);
 	}
-	TerrainSSBOMeta m = uTerrainSSBO_Meta[nonuniformEXT(uTerrainSSBOIndices.w)].chunks[phys];
+	TerrainSSBOMeta m = uTerrainSSBO_Meta[nonuniformEXT(metaIdx)].chunks[phys];
 	return vec2(m.minHeight, m.maxHeight);
 }
 
@@ -177,21 +194,12 @@ vec2 sampleToroidalUV(vec2 worldXZ, uint level, uint textureDim) {
 }
 
 // Sample terrain clipmap (r = height, g = variance, ba = octahedral encoded normal)
-// Falls back to O(1) SSBO chunk buffers when clipmapIndex == 0u (legacy clipmap retired).
 vec4 sampleTerrainClipmap(
 	uint  clipmapIndex,
 	vec2  worldXZ,
 	uint  level,
 	uint  textureDim
 ) {
-	if (clipmapIndex == 0u) {
-		float h, var;
-		vec3  n;
-		vec4  brs;
-		sampleTerrainSSBO(worldXZ, level, h, var, n, brs);
-		vec2 oct = directionToOctahedralUV(n);
-		return vec4(h, var, oct.x, oct.y);
-	}
 	vec2 uv = sampleToroidalUV(worldXZ, level, textureDim);
 	return SAMPLE_ARRAY_WRAP(clipmapIndex, vec3(uv, float(level)));
 }
@@ -203,9 +211,6 @@ vec2 sampleTerrainMinMax(
 	uint  level,
 	uint  textureDim
 ) {
-	if (minMaxIndex == 0u) {
-		return sampleTerrainSSBOMinMax(worldXZ, level);
-	}
 	vec2 uv = sampleToroidalUV(worldXZ, level, textureDim);
 	return SAMPLE_ARRAY_WRAP(minMaxIndex, vec3(uv, float(level))).rg;
 }
@@ -217,13 +222,6 @@ vec4 sampleTerrainBiome(
 	uint  level,
 	uint  textureDim
 ) {
-	if (terrainBiomeIndex == 0u) {
-		float h, var;
-		vec3  n;
-		vec4  brs;
-		sampleTerrainSSBO(worldXZ, level, h, var, n, brs);
-		return brs;
-	}
 	vec2 uv = sampleToroidalUV(worldXZ, level, textureDim);
 	return SAMPLE_ARRAY_WRAP(terrainBiomeIndex, vec3(uv, float(level)));
 }
@@ -295,9 +293,6 @@ vec2 sampleTerrainMinMaxMip(
 	uint  mip,
 	uint  textureDim
 ) {
-	if (minMaxIndex == 0u) {
-		return sampleTerrainSSBOMinMax(worldXZ, level);
-	}
 	int   dimInt    = int((textureDim > 0u) ? textureDim : TerrainTextureDim);
 	int   halfDim   = dimInt >> 1;
 	float ts        = texelSize(level);

@@ -74,13 +74,8 @@ namespace brassica {
 		std::uint32_t timeMs{0};                   // 1092 .. 1095
 		float         deltaTime{0.001f};           // 1096 .. 1099
 		float         realDeltaTime{0.001f};       // 1100 .. 1103
-
-		// Global bindless storage-buffer indices for O(1) SSBO terrain sampling (0 = unavailable).
-		// x = TerrainPageTableSlotBuffer, y = TerrainChunkPositionBuffer,
-		// z = TerrainChunkAttributeBuffer, w = TerrainChunkMetaBuffer.
-		glm::uvec4    terrainSSBOIndices{0u};      // 1104 .. 1119
 	};
 
-	static_assert(sizeof(FrameUBO) == 1120, "FrameUBO struct size must be 1120 bytes");
+	static_assert(sizeof(FrameUBO) == 1104, "FrameUBO struct size must be 1104 bytes");
 
 } // namespace brassica

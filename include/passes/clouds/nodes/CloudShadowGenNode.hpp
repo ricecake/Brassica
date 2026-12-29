@@ -15,6 +15,7 @@
 #include "passes/biome/resources.hpp"
 #include "passes/clouds/resources.hpp"
 #include "passes/biome/nodes/TerrainBiomeNode.hpp"
+#include "passes/model/resources.hpp"
 #include "render/NodeCommands.hpp"
 #include "render/NodeLifecycle.hpp"
 #include "render/PipelineLibrary.hpp"
@@ -28,7 +29,7 @@ namespace brassica {
 		alignas(16) glm::uvec4 volumeIndices{0};
 		alignas(16) glm::vec4 cameraPos{0.0f};
 		std::uint32_t weatherStorageIndex{0};
-		std::uint32_t minMaxIndex{0};
+		std::uint32_t tlasIndex{0};
 		std::uint32_t shadowMapStorageIdx{0};
 		std::uint32_t  climateBiomeIndex{0};
 		std::uint32_t  effectStateIndex{0};
@@ -78,15 +79,13 @@ namespace brassica {
 			r.Read<WeatherTexture>();
 			r.Read<ClimateBiomeTexture>();
 			r.Read<WeatherEffectTexture>();
-			r.Read<TerrainPageTableSlotBuffer>();
-			r.Read<TerrainChunkPositionBuffer>();
-			r.Read<TerrainChunkMetaBuffer>();
+			r.Read<DecorTLAS>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
 			push.volumeIndices.x = ctx.Index<CloudDetailVolume>();
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
-			push.minMaxIndex = 0u;
+			push.tlasIndex = ctx.Index<DecorTLAS>();
 			push.shadowMapStorageIdx = ctx.StorageIndex<CloudShadowMap>();
 			push.cameraPos = glm::vec4(cameraPos, 320000.0f);
 			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();

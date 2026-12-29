@@ -368,6 +368,7 @@ namespace brassica {
 
 		struct NewChunkReq {
 			std::uint32_t virtualId;
+			std::uint32_t oldPhysSlot; // Kept resident until newPhys is allocated (zero empty squares)
 			std::int32_t  worldCellX;
 			std::int32_t  worldCellZ;
 			std::uint32_t lod;
@@ -430,27 +431,13 @@ namespace brassica {
 						slot.coordX != worldCellX || slot.coordZ != worldCellZ || slot.lod != lod;
 
 					if (needsNewSlot) {
-						if (slot.resident && slot.physicalSlot != 0xFFFFFFFFu) {
-							m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
-								.physicalSlot = slot.physicalSlot,
-								.coordX = slot.coordX,
-								.coordZ = slot.coordZ,
-								.lod = 0xFFFFFFFFu,
-								.worldOriginXZ = glm::vec2(0.0f),
-								.anchorXZ = cameraXZ
-							});
-							DeferFreePhysicalSlot(slot.physicalSlot, frameIndex);
-							slot.resident = false;
-							slot.physicalSlot = 0xFFFFFFFFu;
-							m_pageTableSlots[virtualId] = 0xFFFFFFFFu;
-							m_pageTableDirty = true;
-						}
-
+						const std::uint32_t oldPhys = slot.resident ? slot.physicalSlot : 0xFFFFFFFFu;
 						const float visW = computeVisibilityWeight(centerXZ);
 						const float dist = glm::length(centerXZ - cameraXZ);
 						const float prio = visW * lodWeight / (1.0f + dist * 0.002f);
 						newReqs.push_back(NewChunkReq{
 							.virtualId = virtualId,
+							.oldPhysSlot = oldPhys,
 							.worldCellX = worldCellX,
 							.worldCellZ = worldCellZ,
 							.lod = lod,
@@ -486,7 +473,19 @@ namespace brassica {
 		for (const NewChunkReq& req : newReqs) {
 			const std::uint32_t newPhys = AllocatePhysicalSlot(frameIndex);
 			if (newPhys == 0xFFFFFFFFu) {
-				break; // Pool temporarily exhausted; retry next frame after deferred frees retire
+				break; // Pool temporarily exhausted; keep old resident slots intact until next frame
+			}
+			// Atomic swap-on-allocate: only evict/recycle the old slot once its replacement is ready.
+			if (req.oldPhysSlot != 0xFFFFFFFFu) {
+				m_dirtyChunks.push_back(TerrainDirtyChunkGPU{
+					.physicalSlot = req.oldPhysSlot,
+					.coordX = 0,
+					.coordZ = 0,
+					.lod = 0xFFFFFFFFu,
+					.worldOriginXZ = glm::vec2(0.0f),
+					.anchorXZ = cameraXZ
+				});
+				DeferFreePhysicalSlot(req.oldPhysSlot, frameIndex);
 			}
 			VirtualChunkSlot& slot = m_virtualTable[req.virtualId];
 			slot.physicalSlot = newPhys;

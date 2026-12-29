@@ -256,7 +256,7 @@ void main() {
 
 				float yMin = -200.0 - getCameraPos().y;
 				float yMax = 1500.0 - getCameraPos().y;
-				if (params.minMaxIndex > 0u || uTerrainSSBOIndices.w > 0u) {
+				if (params.minMaxIndex > 0u) {
 					vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, patchCenterWorld, minMaxLevel, params.gridParams.w);
 					yMin = minMax.x - yMinPad - getCameraPos().y;
 					yMax = minMax.y + yMaxPad - getCameraPos().y;

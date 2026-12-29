@@ -78,7 +78,7 @@ void main() {
 
         if (chunkFade > 0.01) {
             float hC = 0.0, h00 = 0.0, h11 = 0.0;
-            if (clipmapIndex > 0u || uTerrainSSBOIndices.x > 0u) {
+            if (clipmapIndex > 0u) {
                 uint lodLevel = terrainClipmapLevelFor(cellCenterXZ, terrainTexDim, terrainNumLevels);
                 hC  = sampleTerrainClipmap(clipmapIndex, cellCenterXZ, lodLevel, terrainTexDim).r;
                 h00 = sampleTerrainClipmap(clipmapIndex, worldCellOriginXZ, lodLevel, terrainTexDim).r;
