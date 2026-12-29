@@ -240,7 +240,4 @@ void main() {
 			}
 		}
 	}
-	// else {
-	// 	atomicAdd(uSurfelPoolStates[nonuniformEXT(push.poolStateIndex)].freeCount, 1); // Restore counter on pool exhaustion
-	// }
 }

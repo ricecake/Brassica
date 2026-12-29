@@ -1,52 +1,44 @@
 #pragma once
 
-// Biome-feature graph resource-key tags -- split out of the old monolithic
-// passes/ResourceKeys.hpp (S1, design plan's restructure). No logic changes from that split;
-// retrofitted onto the declarative CRTP bases (resources/ResourceTypes.hpp) in a later pass --
-// see passes/clouds/resources.hpp's identical comment for why. All of these are owned/written
-// by TerrainBiomeNode (passes/biome/nodes/TerrainBiomeNode.hpp).
-
 #include "resources/ResourceTypes.hpp"
 
 namespace brassica {
 
-	// TerrainBiomeNode.hpp still uses kSimTextureDim/kCoverageTextureDim/kBiomeTextureDim/
-	// kBlendDitherDivisor/kUpdateInterval directly in its push constants and dispatch math --
-	// nothing there changes, it just reaches them through this header's own existing include.
 	namespace constants::Weather {
-		constexpr std::uint32_t kSimTextureDim = 2048;
+		constexpr std::uint32_t kSimTextureDim      = 2048;
 		constexpr std::uint32_t kCoverageTextureDim = 2048;
-		constexpr std::uint32_t kBiomeTextureDim = 2048;
+		constexpr std::uint32_t kBiomeTextureDim    = 2048;
 		constexpr std::uint32_t kBlendDitherDivisor = 8;
-		constexpr std::uint32_t kUpdateInterval = 300;
-		constexpr std::uint32_t kCellsPerUpdate = 512;
+		constexpr std::uint32_t kUpdateInterval     = 300;
+		constexpr std::uint32_t kCellsPerUpdate     = 512;
 
-		// World-space period (metres) of CloudDetailVolume's periodic tiling, in all 3 axes.
-		// Matches the former near cascade's footprint so existing noise-frequency tuning still
-		// reads at roughly the same visual scale.
 		constexpr float kCloudVolumePeriod = 20000.0f;
 	} // namespace constants::Weather
 
-	// TerrainBiomeNode's blended climate/biome-classification output (TerrainBiomeMapA/B's
-	// ping-pong target) -- deliberately a distinct key from TerrainBiomeTexture
-	// (passes/terrain/resources.hpp), which TerrainGenNode owns and writes per-texel into the
-	// terrain clipmap's own layer/mip shape. The two used to collide on one key (both Create<>'d
-	// it with different, incompatible descs -- the numLODs-layer shape vs this single-layer
-	// kBiomeTextureDim shape -- which silently reprovisioned/retired the resource every frame
-	// and left its bindless descriptor racing between the two shapes, confirmed via
-	// GPU-assisted validation as "descriptor index never updated").
+	// Static terrain/hydrology input for climate_ca.comp (written once by climate_initial.comp):
+	//   .r  signed elevation  (rawElevation / max_height; 0.0 = sea level, < 0.0 = seafloor)
+	//   .g  signed waterLevel (waterLevel / max_height)
+	//   .ba octahedral-encoded unit terrain normal (directionToOctahedralUV)
+	struct TerrainClimateStaticTexture: WeatherBiomeImage2D<TerrainClimateStaticTexture> {
+		static constexpr std::uint32_t kDim = constants::Weather::kSimTextureDim;
+	};
+
+	// Output: (.r biomeIndex/15 [point-sample only], .g livingVeg, .b snowCover, .a normTemp)
 	struct ClimateBiomeTexture: WeatherBiomeImage2D<ClimateBiomeTexture> {
 		static constexpr std::uint32_t kDim = constants::Weather::kBiomeTextureDim;
 	};
 
+	// Output: (.r cloudCoverage, .g precipRate, .b airMoisture, .a aerosol)
 	struct WeatherTexture: WeatherBiomeImage2D<WeatherTexture> {
 		static constexpr std::uint32_t kDim = constants::Weather::kCoverageTextureDim;
 	};
 
+	// Output: (.r fireIntensity, .g burnScar, .b activeFrontIntensity, .a lightningPropensity)
 	struct WeatherEffectTexture: WeatherBiomeImage2D<WeatherEffectTexture> {
 		static constexpr std::uint32_t kDim = constants::Weather::kCoverageTextureDim;
 	};
 
+	// Dynamic ping-pong 1: (.r airMoisture, .g groundwater, .b vegetation, .a aerosol)
 	struct TerrainWeatherMapATexture: WeatherBiomeImage2D<TerrainWeatherMapATexture> {
 		static constexpr std::uint32_t kDim = constants::Weather::kCoverageTextureDim;
 	};
@@ -55,6 +47,7 @@ namespace brassica {
 		static constexpr std::uint32_t kDim = constants::Weather::kCoverageTextureDim;
 	};
 
+	// Dynamic ping-pong 2: (.rg octahedral windDir, .b windSpeed, .a substrate)
 	struct TerrainBiomeMapATexture: WeatherBiomeImage2D<TerrainBiomeMapATexture> {
 		static constexpr std::uint32_t kDim = constants::Weather::kBiomeTextureDim;
 	};
@@ -63,24 +56,4 @@ namespace brassica {
 		static constexpr std::uint32_t kDim = constants::Weather::kBiomeTextureDim;
 	};
 
-	// struct BiomeCaCell {
-	// 	float elevation;    // Static height (0.0 to 1.0)
-	// 	float airMoisture;  // Moisture carried in the air
-	// 	float groundwater;  // Pooled water in soil
-	// 	float vegetation;   // Plant coverage (>0 alive, 0 absent, -1 dead, <-1 active dieoff/fire)
-	// 	float waterLevel;   // Geology groundwater table elevation
-	// 	float slope;        // Directionless steepness [0, 1]
-	// 	float substrate;    // Sediment / nutrient capacity [0, 1]
-	// 	float aerosol;      // Non-water air particles (CCN / smoke)
-	// };
-	// static_assert(sizeof(BiomeCaCell) == 32);
-
-	// struct BiomeCaCellBufferA: FixedBuffer<BiomeCaCellBufferA> {
-	// 	static constexpr std::uint64_t kByteSize = static_cast<std::uint64_t>(constants::Weather::kSimTextureDim * constants::Weather::kSimTextureDim) * sizeof(BiomeCaCell);
-	// 	static constexpr vk::BufferUsageFlags kUsage = vk::BufferUsageFlagBits::eStorageBuffer;
-	// };
-	// struct BiomeCaCellBufferB: FixedBuffer<BiomeCaCellBufferB> {
-	// 	static constexpr std::uint64_t kByteSize = static_cast<std::uint64_t>(constants::Weather::kSimTextureDim * constants::Weather::kSimTextureDim) * sizeof(BiomeCaCell);
-	// 	static constexpr vk::BufferUsageFlags kUsage = vk::BufferUsageFlagBits::eStorageBuffer;
-	// };
 } // namespace brassica

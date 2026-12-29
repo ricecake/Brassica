@@ -24,21 +24,15 @@
 
 namespace brassica {
 
-	// constants::Weather and WeatherBiomeImageDesc moved to ResourceKeys.hpp (TerrainBiomeTexture
-	// etc.'s Desc() needs them, and ResourceKeys.hpp can't include this file back) -- still
-	// reachable here through the existing #include above, nothing below changes. kSimTextureDim
-	// is 2048 there too (not the stale 1024 this namespace had before the move) -- origin/main
-	// independently bumped it to match kCoverageTextureDim/kBiomeTextureDim while this was moved;
-	// see ResourceKeys.hpp.
-
 	struct ClimateInitialPushConstants {
+		std::uint32_t outStaticStorageIdx{0};
 		std::uint32_t outStorageIdx1{0};
 		std::uint32_t outStorageIdx2{0};
 		std::uint32_t textureDim{constants::Weather::kCoverageTextureDim};
-		std::uint32_t pad{0};
 	};
 
 	struct ClimateCAPushConstants {
+		std::uint32_t staticMapStorageIdx{0};
 		std::uint32_t inMapStorageIdx1{0};
 		std::uint32_t inMapStorageIdx2{0};
 		std::uint32_t outMapStorageIdx1{0};
@@ -52,10 +46,6 @@ namespace brassica {
 		std::uint32_t cpuLightsIndex{0};
 	};
 
-	// S4: no kPhase -- this node is the sole writer of all seven of its weather/biome keys (six
-	// of them touched nowhere else in the codebase at all), so there's nothing left for a phase
-	// to order it against; every reader of WeatherTexture (the one key with other
-	// touchers) gets a real resource edge from this node's Modify<> instead.
 	struct TerrainBiomeNode: render::NodeRegistrar<TerrainBiomeNode> {
 		render::PipelineLibrary* pipelineLibrary = nullptr;
 		ComputeShader            initialShader;
@@ -67,8 +57,7 @@ namespace brassica {
 		std::uint32_t frameCounter{0};
 		std::uint32_t cellOffset{0};
 		std::uint32_t cellsPerUpdate{constants::Weather::kCellsPerUpdate};
-		bool paused{false};
-
+		bool          paused{false};
 
 		void Init(const render::NodeServices& services) {
 			pipelineLibrary = services.pipelineLibrary;
@@ -80,7 +69,6 @@ namespace brassica {
 			if (services.shaderWatcher) {
 				RegisterShaders(*services.shaderWatcher);
 			}
-
 		}
 
 		void RegisterShaders(ShaderWatcher& watcher) {
@@ -95,18 +83,15 @@ namespace brassica {
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			forceRegeneration = p.forceRegeneration;
-			paused = p.pauseState;
+			paused            = p.pauseState;
 			if (!paused) {
 				++frameCounter;
 			}
 		}
 
-		// All seven are Modify (not Create): legacy used ReadWrite for every one of these, since
-		// each is persistent ping-pong/display state read back in by this same node next frame,
-		// not a fresh-every-frame allocation. Dims now come from each key's own catalog Desc()
-		// (ResourceKeys.hpp's WeatherBiomeImageDesc) instead of this Setup rebuilding them by hand.
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Compute);
+			r.Modify<TerrainClimateStaticTexture>();
 			r.Modify<WeatherTexture>();
 			r.Modify<TerrainWeatherMapATexture>();
 			r.Modify<TerrainWeatherMapBTexture>();
@@ -114,19 +99,12 @@ namespace brassica {
 			r.Modify<TerrainBiomeMapATexture>();
 			r.Modify<TerrainBiomeMapBTexture>();
 			r.Modify<WeatherEffectTexture>();
-			// shaders/climate_ca.comp reads uCpuLightsBuffers[...].lights[0].direction (the sun).
 			r.Read<CpuLightsBuffer>();
-			// climate_ca.comp's lightning trigger claims a ring-buffer slot and writes a fresh
-			// strike directly (see shaders/lighting.glsl's LightningStrikePool).
 			r.Modify<LightningStrikePool>();
 		}
 
-		// Shared square-workgroup dispatch math for all three CA passes below -- bind/push itself
-		// comes from render::BindCompute, this just adds the one piece genuinely specific to this
-		// node's shaders (dispatchDim -> group count).
 		template <typename PushT>
-		void
-		DispatchCompute2D(
+		void DispatchCompute2D(
 			graph::NodeContext& ctx,
 			ComputeShader&      shader,
 			const PushT&        push,
@@ -145,25 +123,30 @@ namespace brassica {
 		}
 
 		template <typename PushT>
-		void
-		DispatchCompute(graph::NodeContext& ctx, ComputeShader& shader, const PushT& push, std::uint32_t dispatchDim) {
+		void DispatchCompute(
+			graph::NodeContext& ctx,
+			ComputeShader&      shader,
+			const PushT&        push,
+			std::uint32_t       dispatchDim
+		) {
 			DispatchCompute2D(ctx, shader, push, dispatchDim, dispatchDim);
 		}
 
 		void Execute(graph::NodeContext& ctx) {
-			if(paused) {
+			if (paused) {
 				return;
 			}
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
 
-			std::uint32_t mainWeatherIdx = ctx.StorageIndex<WeatherTexture>();
-			std::uint32_t weatherMapAIdx = ctx.StorageIndex<TerrainWeatherMapATexture>();
-			std::uint32_t weatherMapBIdx = ctx.StorageIndex<TerrainWeatherMapBTexture>();
-			std::uint32_t biomeMapAIdx = ctx.StorageIndex<TerrainBiomeMapATexture>();
-			std::uint32_t biomeMapBIdx = ctx.StorageIndex<TerrainBiomeMapBTexture>();
+			std::uint32_t staticMapIdx      = ctx.StorageIndex<TerrainClimateStaticTexture>();
+			std::uint32_t mainWeatherIdx    = ctx.StorageIndex<WeatherTexture>();
+			std::uint32_t weatherMapAIdx    = ctx.StorageIndex<TerrainWeatherMapATexture>();
+			std::uint32_t weatherMapBIdx    = ctx.StorageIndex<TerrainWeatherMapBTexture>();
+			std::uint32_t biomeMapAIdx      = ctx.StorageIndex<TerrainBiomeMapATexture>();
+			std::uint32_t biomeMapBIdx      = ctx.StorageIndex<TerrainBiomeMapBTexture>();
 			std::uint32_t climateBiomeIndex = ctx.StorageIndex<ClimateBiomeTexture>();
-			std::uint32_t effectIdx = ctx.StorageIndex<WeatherEffectTexture>();
+			std::uint32_t effectIdx         = ctx.StorageIndex<WeatherEffectTexture>();
 
 			auto insertComputeBarrier = [&](vk::CommandBuffer cmd) {
 				vk::MemoryBarrier2 barrier{};
@@ -182,15 +165,14 @@ namespace brassica {
 			const std::uint32_t textureDim = constants::Weather::kCoverageTextureDim;
 
 			if (!hasEverGenerated || forceRegeneration) {
-				// Initial baseline CA generation
 				DispatchCompute(
 					ctx,
 					initialShader,
 					ClimateInitialPushConstants{
-						.outStorageIdx1 = weatherMapAIdx,
-						.outStorageIdx2 = biomeMapAIdx,
-						.textureDim = textureDim,
-						.pad = 0
+						.outStaticStorageIdx = staticMapIdx,
+						.outStorageIdx1      = weatherMapAIdx,
+						.outStorageIdx2      = biomeMapAIdx,
+						.textureDim          = textureDim
 					},
 					textureDim
 				);
@@ -199,22 +181,22 @@ namespace brassica {
 				cellOffset = 0;
 				std::uint32_t cellsToProcess = std::min(cellsPerUpdate, textureDim - cellOffset);
 
-				// First Cellular Automata partial update step from Map A -> Map B, writing outputs to main weather and biome maps
 				DispatchCompute2D(
 					ctx,
 					caShader,
 					ClimateCAPushConstants{
-						.inMapStorageIdx1 = weatherMapAIdx,
-						.inMapStorageIdx2 = biomeMapAIdx,
-						.outMapStorageIdx1 = weatherMapBIdx,
-						.outMapStorageIdx2 = biomeMapBIdx,
+						.staticMapStorageIdx  = staticMapIdx,
+						.inMapStorageIdx1     = weatherMapAIdx,
+						.inMapStorageIdx2     = biomeMapAIdx,
+						.outMapStorageIdx1    = weatherMapBIdx,
+						.outMapStorageIdx2    = biomeMapBIdx,
 						.weatherOutStorageIdx = mainWeatherIdx,
-						.climateBiomeIndex = climateBiomeIndex,
-						.effectStateIndex = effectIdx,
-						.textureDim = textureDim,
-						.cellOffset = cellOffset,
-						.cellsPerUpdate = cellsToProcess,
-						.cpuLightsIndex = ctx.BufferIndex<CpuLightsBuffer>(),
+						.climateBiomeIndex    = climateBiomeIndex,
+						.effectStateIndex     = effectIdx,
+						.textureDim           = textureDim,
+						.cellOffset           = cellOffset,
+						.cellsPerUpdate       = cellsToProcess,
+						.cpuLightsIndex       = ctx.BufferIndex<CpuLightsBuffer>(),
 					},
 					textureDim,
 					cellsToProcess
@@ -222,36 +204,36 @@ namespace brassica {
 
 				cellOffset += cellsToProcess;
 				if (cellOffset >= textureDim) {
-					cellOffset = 0;
+					cellOffset    = 0;
 					pingPongState = true;
 				} else {
 					pingPongState = false;
 				}
 				hasEverGenerated = true;
 			} else {
-				std::uint32_t inStateIdx1 = pingPongState ? weatherMapBIdx : weatherMapAIdx;
-				std::uint32_t inStateIdx2 = pingPongState ? biomeMapBIdx : biomeMapAIdx;
+				std::uint32_t inStateIdx1  = pingPongState ? weatherMapBIdx : weatherMapAIdx;
+				std::uint32_t inStateIdx2  = pingPongState ? biomeMapBIdx   : biomeMapAIdx;
 				std::uint32_t outStateIdx1 = pingPongState ? weatherMapAIdx : weatherMapBIdx;
-				std::uint32_t outStateIdx2 = pingPongState ? biomeMapAIdx : biomeMapBIdx;
+				std::uint32_t outStateIdx2 = pingPongState ? biomeMapAIdx   : biomeMapBIdx;
 
 				std::uint32_t cellsToProcess = std::min(cellsPerUpdate, textureDim - cellOffset);
 
-				// Run cellular automata step for fixed subset of cells
 				DispatchCompute2D(
 					ctx,
 					caShader,
 					ClimateCAPushConstants{
-						.inMapStorageIdx1 = inStateIdx1,
-						.inMapStorageIdx2 = inStateIdx2,
-						.outMapStorageIdx1 = outStateIdx1,
-						.outMapStorageIdx2 = outStateIdx2,
+						.staticMapStorageIdx  = staticMapIdx,
+						.inMapStorageIdx1     = inStateIdx1,
+						.inMapStorageIdx2     = inStateIdx2,
+						.outMapStorageIdx1    = outStateIdx1,
+						.outMapStorageIdx2    = outStateIdx2,
 						.weatherOutStorageIdx = mainWeatherIdx,
-						.climateBiomeIndex = climateBiomeIndex,
-						.effectStateIndex = effectIdx,
-						.textureDim = textureDim,
-						.cellOffset = cellOffset,
-						.cellsPerUpdate = cellsToProcess,
-						.cpuLightsIndex = ctx.BufferIndex<CpuLightsBuffer>(),
+						.climateBiomeIndex    = climateBiomeIndex,
+						.effectStateIndex     = effectIdx,
+						.textureDim           = textureDim,
+						.cellOffset           = cellOffset,
+						.cellsPerUpdate       = cellsToProcess,
+						.cpuLightsIndex       = ctx.BufferIndex<CpuLightsBuffer>(),
 					},
 					textureDim,
 					cellsToProcess
@@ -259,7 +241,7 @@ namespace brassica {
 
 				cellOffset += cellsToProcess;
 				if (cellOffset >= textureDim) {
-					cellOffset = 0;
+					cellOffset    = 0;
 					pingPongState = !pingPongState;
 				}
 			}
