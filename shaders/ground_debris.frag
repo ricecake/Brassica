@@ -4,22 +4,25 @@
 #include "terrain.glsl"
 #include "helpers/wind.glsl"
 
-layout(location = 0) in vec3 inWorldPos;
-layout(location = 1) in vec3 inNormal;
-layout(location = 2) in vec2 inUV;
+layout(location = 0) in vec3  inWorldPos;
+layout(location = 1) in vec3  inNormal;
+layout(location = 2) in vec2  inUV;
 layout(location = 3) in float inHeightFactor;
+layout(location = 4) in vec3  inSnowWaterElev; // x = effSnow, y = localWaterLevel, z = un-dropped terrainH
 
 layout(push_constant) uniform GroundDebrisPushConstants {
-	uvec4 gridParams;        // x = tilesPerSide, y = totalTiles, z = reserved, w = textureDim
-	vec4  cameraPos;         // camera world position xyz, w = camera altitude above ground
+	uvec4 gridParams;
+	vec4  cameraPos;
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	float maxGroundDistance; // max camera altitude above ground to render
-	float tileSize;          // world size per tile
-	float heightOffset;      // height offset above terrain
+	float maxGroundDistance;
+	float tileSize;
+	float heightOffset;
 	float time;
 	uint  terrainBiomeIndex;
 	uint  weatherStorageIdx;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
 } push;
 
 layout(location = 0) out vec4 outPosition;
@@ -195,298 +198,292 @@ float evaluateLeafShape(vec2 uv, vec2 cellID, out float leafHue) {
 }
 
 void main() {
-	// Global camera proximity fade
-	float distToCam = length(inWorldPos.xz - getCameraPos().xz);
-	float distanceFade = 1.0-smoothstep(25, 35.0, distToCam) * inHeightFactor;
+	float effSnow = clamp(inSnowWaterElev.x, 0.0, 1.0);
+
+	// Fixed inverted altitude multiply: fades cleanly to 0 at max altitude, and extends range with snow
+	float fadeStart    = mix(25.0, 62.0, effSnow);
+	float fadeEnd      = mix(35.0, 92.0, effSnow);
+	float distToCam    = length(inWorldPos.xz - getCameraPos().xz);
+	float distanceFade = (1.0 - smoothstep(fadeStart, fadeEnd, distToCam)) * inHeightFactor;
 	if (distanceFade <= 0.001) {
 		discard;
 	}
 
 	vec2 p = inWorldPos.xz;
-
-	// Add continuous organic domain warping to break any lingering grid alignment
 	vec2 warp = vec2(
-		dot_noise_fbm(vec3(p * 0.4, 0.5), 2.0, 0.0),
-		dot_noise_fbm(vec3(p * 0.4 + vec2(5.2, 1.3), 1.7), 2.0, 2.0)
+		dot_noise_fbm(vec3(p * 0.4, 0.5), 2, 0.0),
+		dot_noise_fbm(vec3(p * 0.4 + vec2(5.2, 1.3), 1.7), 2, 2.0)
 	) * 0.35 + vec2(
-		dot_noise_fbm(vec3(p * 1.85 + vec2(9.1, 2.7), 0.8), 2.0, 1.0),
-		dot_noise_fbm(vec3(p * 1.85 + vec2(3.4, 7.9), 2.3), 2.0, 3.0)
+		dot_noise_fbm(vec3(p * 1.85 + vec2(9.1, 2.7), 0.8), 2, 1.0),
+		dot_noise_fbm(vec3(p * 1.85 + vec2(3.4, 7.9), 2.3), 2, 3.0)
 	) * 0.14;
 	vec2 warpedP = p + warp;
 
-	float temp = 0.5;
-	float severity = 0.0;
-	float waterLevel = 0.0;
+	// Sample true climate state (fixes old bug that read precipRate as temp & aerosol as severity)
+	ClimateState climate = sampleClimateStateOrganic(
+		push.weatherStorageIdx,
+		push.climateBiomeIndex,
+		push.effectStateIndex,
+		p
+	);
+	float temp          = 0.5;
+	float moisture      = 0.5;
+	float severity      = 0.0;
+	float waterLevel    = inSnowWaterElev.y;
 	float substrateSand = 0.0;
-	float moisture = 0.5;
-	vec3 biomeBaseTint = vec3(0.14, 0.22, 0.08);
+	vec3  biomeBaseTint = vec3(0.14, 0.22, 0.08);
 
-	if (push.weatherStorageIdx > 0u && push.weatherStorageIdx != 0xFFFFFFFFu) {
-		vec4 weatherData = sampleTerrainWeatherBiome(push.weatherStorageIdx, inWorldPos);
-		temp = weatherData.g;
-		moisture = weatherData.b;
-		severity = weatherData.a;
-
+	if (climate.hasClimate) {
+		temp     = clamp((climate.tempC + 20.0) / 55.0, 0.0, 1.0);
+		moisture = climate.airMoisture;
+		severity = clamp(max(climate.stormFront, climate.lightningPropensity), 0.0, 1.0);
 		float precipType = (temp < 0.25) ? 1.0 : ((temp < 0.35) ? 0.5 : 0.0);
-		WhittakerBiome wb = evaluateWhittakerBiome(temp, moisture, severity, precipType);
+		WhittakerBiomeBlend wb = evaluateWhittakerBiomeBlend(temp, moisture, severity, precipType);
 		biomeBaseTint = evalCosinePalette(wb.palA, wb.palB, wb.palC, wb.palD, 0.45);
 	}
 
 	if (push.terrainBiomeIndex > 0u && push.terrainBiomeIndex != 0xFFFFFFFFu) {
 		vec4 biomeData = sampleTerrainBiome(push.terrainBiomeIndex, p, 0u, push.gridParams.w);
-		waterLevel = biomeData.g;
-		substrateSand = biomeData.a; // substrate map (sand/gravel vs soil)
+		waterLevel     = biomeData.g;
+		substrateSand  = biomeData.a;
 	}
-
 
 	float validSand = (substrateSand < 0.99) ? substrateSand : 0.0;
 	float sandMask  = 1.0 - smoothstep(0.35, 0.65, validSand);
 
-	// Height above water level: shoreline proximity
-	float heightAboveWater = inWorldPos.y - waterLevel;
-	bool nearWater = (heightAboveWater >= -0.2 && heightAboveWater <= 4.0);
-	float waterMask = (abs(waterLevel) > 1e-4) ? smoothstep(0.2, 2.0, heightAboveWater) : 1.0;
-	bool isSandy = (substrateSand > 0.45) || (nearWater && heightAboveWater <= 2.5);
-	float slopeMask   = smoothstep(0.55, 0.85, inNormal.y);
-	float dryLandMask = smoothstep(0.4, 2.2, heightAboveWater) * (1.0 - smoothstep(0.35, 0.65, substrateSand));
-	float climateMask = smoothstep(0.16, 0.32, temp) * smoothstep(0.22, 0.62, moisture);
-	float vegDensity  = slopeMask * sandMask * waterMask * climateMask;
+	// Use un-dropped terrain height against un-dropped waterLevel
+	float heightAboveWater = inSnowWaterElev.z - waterLevel;
+	bool  nearWater        = (heightAboveWater >= -0.2 && heightAboveWater <= 4.0);
+	float waterMask        = (abs(waterLevel) > 1e-4) ? smoothstep(0.2, 2.0, heightAboveWater) : 1.0;
+	bool  isSandy          = (substrateSand > 0.45) || (nearWater && heightAboveWater <= 2.5);
+	float slopeMask        = smoothstep(0.55, 0.85, inNormal.y);
+	float climateMask      = smoothstep(0.16, 0.32, temp) * smoothstep(0.22, 0.62, moisture);
+	float vegDensity       = slopeMask * sandMask * waterMask * climateMask;
 
-	// Multi-frequency macro distribution: debris clusters around natural patches
-	float clusterNoise = dot_noise_fbm(vec3(warpedP * 0.12, 0.0), 2.0, 0.0) * 0.6 + dot_noise_fbm(vec3(warpedP * 0.35, 1.5), 2.0, 1.0) * 0.4;
+	float clusterNoise = dot_noise_fbm(vec3(warpedP * 0.12, 0.0), 2, 0.0) * 0.6
+	                   + dot_noise_fbm(vec3(warpedP * 0.35, 1.5), 2, 1.0) * 0.4;
 	float clusterFloor = mix(0.05, -0.32, vegDensity);
 	float clusterMask  = smoothstep(clusterFloor, clusterFloor + 0.42, clusterNoise);
-	if (clusterMask <= 0.05) {
+
+	// Keep ground continuous once snow starts filling between bare patches
+	bool continuousSnow = (effSnow > 0.08);
+	if (!continuousSnow && clusterMask <= 0.05) {
 		discard;
 	}
 
-	// 1. Sticks / Twigs evaluation with 2-level neighborhood & chaotic jitter
-	float stickScale = 3.2; // ~0.3m cell size
-	vec2  stickGrid = warpedP * stickScale;
-	vec2  stickCell = floor(stickGrid);
-	vec2  stickFrac = fract(stickGrid) - 0.5;
-
-	float minStickDist = 100.0;
+	// 1. Sticks / Twigs
+	float stickScale = 3.2;
+	vec2  stickGrid  = warpedP * stickScale;
+	vec2  stickCell  = floor(stickGrid);
+	vec2  stickFrac  = fract(stickGrid) - 0.5;
+	float minStickDist     = 100.0;
 	float activeStickWidth = 0.02;
-
-	// Check neighboring cells for overlapping sticks
 	for (int dy = -1; dy <= 1; ++dy) {
 		for (int dx = -1; dx <= 1; ++dx) {
-			vec2 neighbor = vec2(float(dx), float(dy));
-			vec2 cID = stickCell + neighbor;
+			vec2  neighbor = vec2(float(dx), float(dy));
 			float w;
-			float d = evaluateStickSegment(stickFrac - neighbor, cID, w);
+			float d = evaluateStickSegment(stickFrac - neighbor, stickCell + neighbor, w);
 			if (d < minStickDist) {
-				minStickDist = d;
+				minStickDist     = d;
 				activeStickWidth = w;
 			}
 		}
 	}
-
-	bool isStick = minStickDist < activeStickWidth;
+	bool  isStick   = minStickDist < activeStickWidth;
 	float stickEdge = smoothstep(activeStickWidth, activeStickWidth * 0.7, minStickDist);
 
-	// 2. Fallen Leaves evaluation with chaotic orientations & offsets
-	float leafScale = 4.8; // ~0.2m cell size
-	vec2  leafGrid = (warpedP + vec2(17.3, 31.9)) * leafScale;
-	vec2  leafCell = floor(leafGrid);
-	vec2  leafFrac = fract(leafGrid) - 0.5;
-
+	// 2. Fallen Leaves
+	float leafScale   = 4.8;
+	vec2  leafGrid    = (warpedP + vec2(17.3, 31.9)) * leafScale;
+	vec2  leafCell    = floor(leafGrid);
+	vec2  leafFrac    = fract(leafGrid) - 0.5;
 	float minLeafDist = 100.0;
-	float chosenHue = 0.0;
-
+	float chosenHue   = 0.0;
 	for (int dy = -1; dy <= 1; ++dy) {
 		for (int dx = -1; dx <= 1; ++dx) {
-			vec2 neighbor = vec2(float(dx), float(dy));
-			vec2 cID = leafCell + neighbor;
+			vec2  neighbor = vec2(float(dx), float(dy));
 			float hue;
-			float d = evaluateLeafShape(leafFrac - neighbor, cID, hue);
+			float d = evaluateLeafShape(leafFrac - neighbor, leafCell + neighbor, hue);
 			if (d < minLeafDist) {
 				minLeafDist = d;
-				chosenHue = hue;
+				chosenHue   = hue;
 			}
 		}
 	}
-
-	bool isLeaf = minLeafDist < 1.0;
+	bool  isLeaf   = minLeafDist < 1.0;
 	float leafEdge = smoothstep(1.0, 0.78, minLeafDist);
 
-	// 3. Small Brush / Fine needle fibers with chaotic jitter & varied orientation
-	float brushScale = 11.0;
-	vec2  brushGrid = (warpedP + vec2(43.7, 8.2)) * brushScale;
-	vec2  brushCell = floor(brushGrid);
-	vec2  brushFrac = fract(brushGrid) - 0.5;
-	vec2  hBrush = hash(brushCell * 73.11 + vec2(3.3, 1.9));
-	vec2  brushCenter = (hBrush - 0.5) * 0.7;
-	float brushDist = length(brushFrac - brushCenter);
-	bool  isBrush = (hBrush.x > 0.62) && (brushDist < mix(0.12, 0.32, hBrush.y));
+	// 3. Brush
+	float brushScale  = 11.0;
+	vec2  brushGrid   = (warpedP + vec2(43.7, 8.2)) * brushScale;
+	vec2  brushCell   = floor(brushGrid);
+	vec2  brushFrac   = fract(brushGrid) - 0.5;
+	vec2  hBrush      = hash(brushCell * 73.11 + vec2(3.3, 1.9));
+	float brushDist   = length(brushFrac - (hBrush - 0.5) * 0.7);
+	bool  isBrush     = (hBrush.x > 0.62) && (brushDist < mix(0.12, 0.32, hBrush.y));
 
-	// 5. Seashells evaluation near water shorelines
-	float shellScale = 6.0;
-	vec2  shellGrid = (warpedP + vec2(64.1, 19.4)) * shellScale;
-	vec2  shellCell = floor(shellGrid);
-	vec2  shellFrac = fract(shellGrid) - 0.5;
-	float minShellDist = 100.0;
-	float chosenRidge = 0.0;
-	float chosenTint = 0.0;
-
+	// 4. Seashells near shorelines
+	float shellScale    = 6.0;
+	vec2  shellGrid     = (warpedP + vec2(64.1, 19.4)) * shellScale;
+	vec2  shellCell     = floor(shellGrid);
+	vec2  shellFrac     = fract(shellGrid) - 0.5;
+	float minShellDist  = 100.0;
+	float chosenRidge   = 0.0;
+	float chosenTint    = 0.0;
 	if (nearWater) {
 		for (int dy = -1; dy <= 1; ++dy) {
 			for (int dx = -1; dx <= 1; ++dx) {
-				vec2 neighbor = vec2(float(dx), float(dy));
-				vec2 cID = shellCell + neighbor;
+				vec2  neighbor = vec2(float(dx), float(dy));
 				float ridge, tint;
-				float d = evaluateShellShape(shellFrac - neighbor, cID, ridge, tint);
+				float d = evaluateShellShape(shellFrac - neighbor, shellCell + neighbor, ridge, tint);
 				if (d < minShellDist) {
 					minShellDist = d;
-					chosenRidge = ridge;
-					chosenTint = tint;
+					chosenRidge  = ridge;
+					chosenTint   = tint;
 				}
 			}
 		}
 	}
-	bool isShell = nearWater && (minShellDist < 1.0);
+	bool  isShell   = nearWater && (minShellDist < 1.0);
 	float shellEdge = smoothstep(1.0, 0.82, minShellDist);
 
-	// 6. Small Pebbles / Rocks in sandy / beach / gravel areas
-	float pebbleScale = 5.2;
-	vec2  pebbleGrid = (warpedP + vec2(88.3, 47.9)) * pebbleScale;
-	vec2  pebbleCell = floor(pebbleGrid);
-	vec2  pebbleFrac = fract(pebbleGrid) - 0.5;
-	float minPebbleDist = 100.0;
+	// 5. Pebbles in sandy/beach/gravel areas
+	float pebbleScale    = 5.2;
+	vec2  pebbleGrid     = (warpedP + vec2(88.3, 47.9)) * pebbleScale;
+	vec2  pebbleCell     = floor(pebbleGrid);
+	vec2  pebbleFrac     = fract(pebbleGrid) - 0.5;
+	float minPebbleDist  = 100.0;
 	float stoneRoundness = 0.5;
-
 	if (isSandy) {
 		for (int dy = -1; dy <= 1; ++dy) {
 			for (int dx = -1; dx <= 1; ++dx) {
-				vec2 neighbor = vec2(float(dx), float(dy));
-				vec2 cID = pebbleCell + neighbor;
+				vec2  neighbor = vec2(float(dx), float(dy));
 				float roundness;
-				float d = evaluatePebbleShape(pebbleFrac - neighbor, cID, roundness);
+				float d = evaluatePebbleShape(pebbleFrac - neighbor, pebbleCell + neighbor, roundness);
 				if (d < minPebbleDist) {
-					minPebbleDist = d;
+					minPebbleDist  = d;
 					stoneRoundness = roundness;
 				}
 			}
 		}
 	}
-	bool isPebble = isSandy && (minPebbleDist < 1.0);
+	bool  isPebble   = isSandy && (minPebbleDist < 1.0);
 	float pebbleEdge = smoothstep(1.0, 0.75, minPebbleDist);
 
+	// 6. Humus / thatch underlayer
 	float toneA, toneB;
-	vec2 gradA, gradB;
-	float matDensity = mix(0.15, 0.88, vegDensity);
-	float matA = evaluateGrassMatLayer(rot2D(0.33) * warpedP, 17.5,  matDensity, toneA, gradA);
-	float matB = evaluateGrassMatLayer(rot2D(1.47) * (warpedP+ vec2(11.4, 27.8)), 13.0, matDensity * 0.9, toneB, gradB);
-
+	vec2  gradA, gradB;
+	float matDensity    = mix(0.15, 0.88, vegDensity);
+	float matA          = evaluateGrassMatLayer(rot2D(0.33) * warpedP, 17.5, matDensity, toneA, gradA);
+	float matB          = evaluateGrassMatLayer(rot2D(1.47) * (warpedP + vec2(11.4, 27.8)), 13.0, matDensity * 0.9, toneB, gradB);
 	float grassMatCover = max(matA, matB * 0.85) * vegDensity;
+	float thatchBreakup = dot_noise_fbm(vec3(warpedP * 2.4, 0.7), 2, 0.0) * 0.5 + 0.5;
+	float interiorMask  = smoothstep(0.35, 0.85, clusterMask);
+	float denseVegMask  = smoothstep(0.45, 0.85, vegDensity);
+	float humusBase     = clamp(denseVegMask * interiorMask * mix(0.65, 1.25, thatchBreakup), 0.0, 1.0);
+	float bladeMask     = smoothstep(0.12, 0.45, grassMatCover);
+	float matAlpha      = max(humusBase, bladeMask * clusterMask);
+	bool  isGrassMat    = matAlpha > 0.02;
 
-	// High-frequency organic breakup so the humus edge erodes into clumps rather than a smooth ramp
-	float thatchBreakup = dot_noise_fbm(vec3(warpedP * 2.4, 0.7), 2.0, 0.0) * 0.5 + 0.5;
-
-	// Continuous underlayer: saturates to 1.0 in dense interiors, drops to 0.0 at patch perimeters
-	float interiorMask = smoothstep(0.35, 0.85, clusterMask);
-	float denseVegMask = smoothstep(0.45, 0.85, vegDensity);
-	float humusBase    = clamp(denseVegMask * interiorMask * mix(0.65, 1.25, thatchBreakup), 0.0, 1.0);
-
-	// Gaps fill with humus in dense zones; only individual blades remain at patch borders
-	float bladeMask  = smoothstep(0.12, 0.45, grassMatCover);
-	float matAlpha   = max(humusBase, bladeMask * clusterMask);
-	bool  isGrassMat = matAlpha > 0.02;
-
-	// In sandy / water areas, prioritize shells and pebbles; reduce dense forest leaves
 	if (nearWater || isSandy) {
-		isLeaf = isLeaf && (!isShell && !isPebble);
+		isLeaf  = isLeaf && (!isShell && !isPebble);
 		isStick = isStick && (!isShell && !isPebble);
 	}
 
-	// If neither stick, leaf, brush, shell, nor pebble, this spot is transparent ground
-	if (!isStick && !isLeaf && !isBrush && !isShell && !isPebble && !isGrassMat) {
+	bool anyDebris = isStick || isLeaf || isBrush || isShell || isPebble || isGrassMat;
+	if (!continuousSnow && !anyDebris) {
 		discard;
 	}
 
-	// Calculate base color and material properties
-	vec3  albedo = vec3(0.0);
-	float roughness = 0.8;
-	float metallic = 0.0;
+	vec3  albedo          = biomeBaseTint * 0.35;
+	float roughness       = 0.85;
+	float metallic        = 0.0;
 	vec3  perturbedNormal = inNormal;
 
 	if (isShell) {
-		// Seashell coloration: pearlescent ivory, peach, soft rose-pink, cream with fine growth ridges
-		vec3 shellWhite = vec3(0.92, 0.88, 0.82);
-		vec3 shellPeach = vec3(0.95, 0.81, 0.71);
-		vec3 shellRose  = vec3(0.88, 0.75, 0.74);
-		vec3 shellColor = mix(shellWhite, mix(shellPeach, shellRose, chosenTint), 0.5);
-		shellColor = mix(shellColor * 0.82, shellColor * 1.12, chosenRidge);
-		albedo = shellColor * shellEdge;
-		roughness = 0.35; // smooth seashell finish
-		metallic = 0.05;
+		vec3 shellColor = mix(vec3(0.92, 0.88, 0.82), mix(vec3(0.95, 0.81, 0.71), vec3(0.88, 0.75, 0.74), chosenTint), 0.5);
+		albedo    = mix(shellColor * 0.82, shellColor * 1.12, chosenRidge) * shellEdge;
+		roughness = 0.35;
+		metallic  = 0.05;
 	} else if (isPebble) {
-		// Small pebble / rock coloration: granite, quartzite, slate, ochre sandstone
-		vec3 stoneDark  = vec3(0.32, 0.30, 0.28);
-		vec3 stoneLight = vec3(0.55, 0.52, 0.48);
-		vec3 sandStone  = vec3(0.62, 0.53, 0.38);
-		vec3 stoneBase = mix(stoneDark, stoneLight, stoneRoundness);
-		if (substrateSand > 0.6) {
-			stoneBase = mix(stoneBase, sandStone, 0.6);
-		}
-		// Fine mineral grain
+		vec3  stoneBase    = mix(vec3(0.32, 0.30, 0.28), vec3(0.55, 0.52, 0.48), stoneRoundness);
+		if (substrateSand > 0.6) stoneBase = mix(stoneBase, vec3(0.62, 0.53, 0.38), 0.6);
 		float mineralGrain = fract(sin(dot(p, vec2(93.1, 417.3))) * 43758.5453);
-		albedo = mix(stoneBase * 0.9, stoneBase * 1.1, mineralGrain) * pebbleEdge;
+		albedo    = mix(stoneBase * 0.9, stoneBase * 1.1, mineralGrain) * pebbleEdge;
 		roughness = 0.82;
 	} else if (isStick) {
-		// Wood / Bark tones: rich brown with subtle bark striations
-		vec3 barkDark = vec3(0.18, 0.11, 0.06);
-		vec3 barkLight = vec3(0.32, 0.22, 0.13);
 		float grain = fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-		albedo = mix(barkDark, barkLight, grain * 0.5 + 0.5) * stickEdge;
+		albedo    = mix(vec3(0.18, 0.11, 0.06), vec3(0.32, 0.22, 0.13), grain * 0.5 + 0.5) * stickEdge;
 		roughness = 0.88;
 	} else if (isLeaf) {
-		// Leaf coloration: palette ranging from autumn ochre/russet to dry olive green
 		vec3 leafBrown = vec3(0.36, 0.22, 0.08);
 		vec3 leafOchre = vec3(0.48, 0.33, 0.12);
 		vec3 leafOlive = vec3(0.25, 0.32, 0.14);
-		vec3 leafDry = vec3(0.42, 0.28, 0.16);
-
-		if (chosenHue < 0.3) {
-			albedo = mix(leafBrown, leafOchre, chosenHue / 0.3);
-		} else if (chosenHue < 0.7) {
-			albedo = mix(leafOchre, leafOlive, (chosenHue - 0.3) / 0.4);
-		} else {
-			albedo = mix(leafOlive, leafDry, (chosenHue - 0.7) / 0.3);
-		}
-		albedo *= leafEdge;
+		vec3 leafDry   = vec3(0.42, 0.28, 0.16);
+		if (chosenHue < 0.3)      albedo = mix(leafBrown, leafOchre, chosenHue / 0.3);
+		else if (chosenHue < 0.7) albedo = mix(leafOchre, leafOlive, (chosenHue - 0.3) / 0.4);
+		else                      albedo = mix(leafOlive, leafDry, (chosenHue - 0.7) / 0.3);
+		albedo   *= leafEdge;
 		roughness = 0.65;
 	} else if (isBrush) {
-		// Small brush tufts / lichen
-		vec3 brushGreen = vec3(0.20, 0.30, 0.12);
-		vec3 brushDry = vec3(0.32, 0.27, 0.15);
-		albedo = mix(brushGreen, brushDry, hBrush.y);
+		albedo    = mix(vec3(0.20, 0.30, 0.12), vec3(0.32, 0.27, 0.15), hBrush.y);
 		roughness = 0.75;
 	} else if (isGrassMat) {
-		float humusGrain = fract(sin(dot(floor(warpedP * 95.0), vec2(127.1, 311.7))) * 43758.5453);
+		float humusGrain  = fract(sin(dot(floor(warpedP * 95.0), vec2(127.1, 311.7))) * 43758.5453);
 		float humusMottle = mix(0.75, 1.25, thatchBreakup * 0.7 + humusGrain * 0.3);
-
-		// Dark shaded humus/thatch base mixed with scraggly muted green-brown stems
-		vec3 deepThatch  = biomeBaseTint * vec3(0.26, 0.28, 0.20) * humusMottle;
-		vec3 scragglyDry = mix(biomeBaseTint * 0.55, vec3(0.22, 0.19, 0.09), 0.45);
-		vec3 scragglyGrn = mix(biomeBaseTint * 0.65, vec3(0.11, 0.22, 0.07), smoothstep(0.35, 0.75, moisture));
-
-		float tone = (matA >= matB * 0.85) ? toneA : toneB;
-		vec3 stemColor = mix(scragglyDry, scragglyGrn, smoothstep(0.25, 0.75, tone));
-
+		vec3  deepThatch  = biomeBaseTint * vec3(0.26, 0.28, 0.20) * humusMottle;
+		vec3  scragglyDry = mix(biomeBaseTint * 0.55, vec3(0.22, 0.19, 0.09), 0.45);
+		vec3  scragglyGrn = mix(biomeBaseTint * 0.65, vec3(0.11, 0.22, 0.07), smoothstep(0.35, 0.75, moisture));
+		float tone        = (matA >= matB * 0.85) ? toneA : toneB;
+		vec3  stemColor   = mix(scragglyDry, scragglyGrn, smoothstep(0.25, 0.75, tone));
 		float shadeFactor = mix(0.85, 0.52, smoothstep(0.4, 0.85, moisture));
-		albedo = mix(deepThatch, stemColor, smoothstep(0.05, 0.65, grassMatCover)) * shadeFactor;
+
+		albedo    = mix(deepThatch, stemColor, smoothstep(0.05, 0.65, grassMatCover)) * shadeFactor;
 		roughness = mix(0.96, 0.90, bladeMask);
 
-		vec2 humusGrad = vec2(thatchBreakup - 0.5, humusGrain - 0.5) * 0.22;
-		vec2 matGrad   = rot2D(-0.33) * gradA + rot2D(-1.47) * gradB * 0.7 + humusGrad * (1.0 - bladeMask);
+		vec2 humusGrad  = vec2(thatchBreakup - 0.5, humusGrain - 0.5) * 0.22;
+		vec2 matGrad    = rot2D(-0.33) * gradA + rot2D(-1.47) * gradB * 0.7 + humusGrad * (1.0 - bladeMask);
 		perturbedNormal = normalize(inNormal + vec3(matGrad.x, 0.0, matGrad.y) * 0.45);
 	}
 
-	// Keep upper debris solid where it sits atop an opaque humus mat, while preserving cluster edges elsewhere
 	bool  upperDebris       = isShell || isPebble || isStick || isLeaf || isBrush;
 	float effectiveCoverage = upperDebris ? max(clusterMask, matAlpha) : matAlpha;
+
+	// Progressive snow dusting -> full burial into rounded white pillows
+	if (effSnow > 0.01) {
+		float snowDriftNoise = clamp(dot_noise_fbm(vec3(p * 0.52, 2.1), 2, 0.0) * 0.5 + 0.5, 0.0, 1.0);
+		float crestBias      = clamp(dot(perturbedNormal, vec3(0.0, 1.0, 0.0)), 0.0, 1.0);
+
+		// Tall sticks/pebbles poke through slightly longer before burying
+		float burialBias     = (isStick || isPebble) ? -0.18 : (isBrush ? -0.08 : 0.08);
+		float snowBlanket    = smoothstep(0.04, 0.72, effSnow + burialBias + (snowDriftNoise - 0.5) * 0.35 + (crestBias - 0.7) * 0.15);
+		float frostDust      = smoothstep(0.02, 0.35, effSnow) * (0.4 + 0.6 * crestBias);
+
+		vec2 windDir       = getPrevailingWind(vec3(p.x, inSnowWaterElev.z, p.y), push.time);
+		float pillowNormH  = evalSnowPillowHeight(p, windDir, max(effSnow, 0.35)) / max(evalSnowPillowHeight(p, windDir, 1.0), 0.12);
+		vec3 snowHollow    = vec3(0.82, 0.87, 0.94); // cool soft shadow tint inside drift troughs
+		vec3 snowCrest     = vec3(0.95, 0.97, 0.99);
+		vec3 snowColor     = mix(snowHollow, snowCrest, clamp(pillowNormH * 0.75 + snowDriftNoise * 0.25, 0.0, 1.0));
+
+		// Subtle micro sparkle grain inside powdery snow
+		float sparkleGrain = fract(sin(dot(floor(p * 42.0), vec2(127.1, 311.7))) * 43758.5453);
+		float snowRough    = mix(0.84, 0.66, smoothstep(0.85, 0.99, sparkleGrain));
+
+		vec3 frostedDebris = mix(albedo, vec3(0.86, 0.90, 0.95), frostDust * 0.55);
+		albedo    = mix(frostedDebris, snowColor, snowBlanket);
+		roughness = mix(roughness, snowRough, max(frostDust * 0.45, snowBlanket));
+		metallic *= (1.0 - max(frostDust, snowBlanket));
+
+		// Smoothly soften sharp twig/humus normals into pillowy drift contours
+		vec3 snowSurfNorm = evalSnowPillowNormal(p, windDir, effSnow, inNormal, 0.22);
+		perturbedNormal   = normalize(mix(perturbedNormal, snowSurfNorm, snowBlanket));
+
+		// Expand opacity across bare ground as snow accumulates
+		effectiveCoverage = mix(effectiveCoverage, 1.0, smoothstep(0.08, 0.62, effSnow + (snowDriftNoise - 0.5) * 0.25));
+		if (!anyDebris) {
+			effectiveCoverage = max(effectiveCoverage, smoothstep(0.10, 0.58, effSnow + (snowDriftNoise - 0.5) * 0.30));
+		}
+	}
 
 	float dither = bayerDither4x4(gl_FragCoord.xy);
 	if (dither >= distanceFade * effectiveCoverage) {
@@ -495,9 +492,8 @@ void main() {
 
 	vec3 relPos = inWorldPos - getCameraPos();
 
-	// G-Buffer Outputs
-	outPosition = vec4(relPos, 0.0); // .a = 0.0 (non-emissive)
-	outNormal = vec4(normalize(perturbedNormal), roughness);
-	outAlbedo = vec4(albedo, 1.0);
+	outPosition = vec4(relPos, 0.0);
+	outNormal   = vec4(normalize(perturbedNormal), roughness);
+	outAlbedo   = vec4(albedo, 1.0);
 	outMaterial = vec4(metallic, roughness, 0.0, 1.0);
 }

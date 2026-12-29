@@ -23,6 +23,9 @@ layout(push_constant) uniform WaterPushConstants {
 	uint  cpuLightsIndex;
 	uint  gpuLightsIndex;
 	uint  terrainBiomeIndex;
+	uint  weatherStorageIndex;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
 } params;
 
 struct WaterTaskPayload {

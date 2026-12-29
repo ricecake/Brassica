@@ -5,11 +5,12 @@
 #include "common.glsl"
 #include "terrain.glsl"
 #include "helpers/wind.glsl"
+
 layout(local_size_x = 11, local_size_y = 11, local_size_z = 1) in;
 layout(triangles, max_vertices = 121, max_primitives = 200) out;
 
 layout(push_constant) uniform WaterPushConstants {
-	uvec4 gridParams; // x = numRings, y = meshletsPerRow, z = totalMeshlets, w = textureDim
+	uvec4 gridParams;
 	vec3  waterColor;
 	float waterLevel;
 	uint  gPositionIndex;
@@ -22,6 +23,9 @@ layout(push_constant) uniform WaterPushConstants {
 	uint  cpuLightsIndex;
 	uint  gpuLightsIndex;
 	uint  terrainBiomeIndex;
+	uint  weatherStorageIndex;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
 } params;
 
 struct WaterTaskPayload {
@@ -39,11 +43,7 @@ shared vec3 sharedPos[121];
 layout(location = 0) out vec3  outWorldPos[];
 layout(location = 1) out vec3  outNormal[];
 layout(location = 2) out float outWaveCrest[];
-
-// Produces a strictly divergence-free, seamless 3D periodic wind field.
-// prevailingWind: constant mean flow (divergence-free)
-// period:         3D world-space tile dimensions (Lx, Ly, Lz)
-// loopPhase:      normalized [0, 1) loop timer; integer cycle counts guarantee seamless time looping
+layout(location = 3) out vec3  outIceSnowSurf[]; // x = iceFactor, y = iceSnowCover, z = waterBaseHeight
 
 float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
 	if (params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) {
@@ -55,22 +55,23 @@ float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
 
 float getTerrainBedHeight(vec2 worldXZ, uint lodLevel) {
 	if (params.minMaxIndex == 0u || params.minMaxIndex == 0xFFFFFFFFu) {
-		return 0.0 - 50.0;
+		return -50.0;
 	}
 	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
 	return sampleTerrainMinMax(params.minMaxIndex, worldXZ, sampleLOD, params.gridParams.w).x;
 }
 
 vec3 calculateWaveOffsetAndNormal(
-	vec2  worldXZ,
-	float time,
-	float distToCam,
-	uint  lodLevel,
-	float vertexSpacing,
+	vec2      worldXZ,
+	float     waterBaseHeight,
+	float     time,
+	float     distToCam,
+	uint      lodLevel,
+	float     vertexSpacing,
 	out vec3  normal,
-	out float normalizedCrest
+	out float normalizedCrest,
+	out float outWaterDepth
 ) {
-	// 1. Bathymetric gradient (only refracts waves in shallow water)
 	float eps = max(2.0, vertexSpacing);
 	float hC  = getTerrainBedHeight(worldXZ, lodLevel);
 	float hE  = getTerrainBedHeight(worldXZ + vec2(eps, 0.0), lodLevel);
@@ -80,35 +81,35 @@ vec3 calculateWaveOffsetAndNormal(
 
 	vec2  terrainGrad = vec2(hE - hW, hN - hS) / (2.0 * eps);
 	float gradLen     = length(terrainGrad);
+	vec3  terrainNorm = normalize(vec3(-terrainGrad.x, 1.0, -terrainGrad.y));
 
-	// vec2 prevailingDir = normalize(vec2(0.8, 0.6));
-	vec3 prevailingDir = getLocalWind(vec3(worldXZ.x, 0.0, worldXZ.y), uTimeMs);
-	vec2 shoreDir      = (gradLen > 0.005) ? (terrainGrad / gradLen) : prevailingDir.xz;
-	// vec2 shoreDir      = mix((terrainGrad / gradLen), normalize(50*terrainGrad+prevailingDir), smoothstep(0, 0.5, gradLen));
+	// Pass bed height & slope normal so Rossby-Haurwitz flow guides open ocean and wraps headlands
+	vec3 wind3D        = getLocalWind(vec3(worldXZ.x, waterBaseHeight, worldXZ.y), uTimeMs, hC, terrainNorm);
+	vec2 prevailingXZ  = (dot(wind3D.xz, wind3D.xz) > 1e-6) ? normalize(wind3D.xz) : vec2(1.0, 0.0);
+	vec2 shoreDir      = (gradLen > 0.005) ? (terrainGrad / gradLen) : prevailingXZ;
 
-	float waterDepth    = max(0.0, getWaterSurfaceHeight(worldXZ, lodLevel) - hC);
+	float waterDepth    = max(0.0, waterBaseHeight - hC);
+	outWaterDepth       = waterDepth;
 	float shallowFactor = 1.0 - smoothstep(0.0, 28.0, waterDepth);
-	vec2  waveDir       = normalize(mix(shoreDir+prevailingDir.xz, shoreDir, shallowFactor));
+	vec2  blendedDir    = mix(shoreDir + prevailingXZ, shoreDir, shallowFactor);
+	vec2  waveDir       = (dot(blendedDir, blendedDir) > 1e-6) ? normalize(blendedDir) : prevailingXZ;
 	vec3  waveDir3D     = vec3(waveDir.x, 0.0, waveDir.y);
 
 	float speed      = mix(1.25, 0.65, shallowFactor);
 	float shadingAmp = mix(0.25, 1.65, clamp(waterDepth / 15.0, 0.0, 1.0));
 
-	// Bound geometric displacement by vertexSpacing to prevent triangle fold-over
 	float geometryMaxAmp = min(vertexSpacing * 0.35, 1.65);
 	float distFade       = 1.0 - smoothstep(1500.0, 6000.0, distToCam);
 	float geometryAmp    = mix(0.25, geometryMaxAmp, clamp(waterDepth / 15.0, 0.0, 1.0)) * max(distFade, shallowFactor);
 
-	// 2. Continuous 3-octave LOD cascade
 	float lodDistanceScale = 1.0 / 60.0;
 	float baseFrequency    = 0.06;
 	float growthFactor     = 2.0;
 	NoiseCascade cascade   = calculateDynamicLOD(distToCam * lodDistanceScale, baseFrequency, growthFactor);
 
-	// Nyquist frequency gate: only displace vertices when wavelength >= 2.5x..6x vertexSpacing
-	vec3 wavelengths    = 1.0 / max(cascade.frequencies, vec3(1e-4));
-	vec3 nyquistGate    = smoothstep(vec3(2.5 * vertexSpacing), vec3(6.0 * vertexSpacing), wavelengths);
-	vec3 dispWeights    = cascade.weights * nyquistGate;
+	vec3 wavelengths = 1.0 / max(cascade.frequencies, vec3(1e-4));
+	vec3 nyquistGate = smoothstep(vec3(2.5 * vertexSpacing), vec3(6.0 * vertexSpacing), wavelengths);
+	vec3 dispWeights = cascade.weights * nyquistGate;
 
 	vec3 tierTime  = time * speed * clamp(cascade.frequencies, 0.125, 1.0);
 	vec3 basePos   = vec3(worldXZ.x, 0.0, worldXZ.y);
@@ -123,20 +124,17 @@ vec3 calculateWaveOffsetAndNormal(
 	float lenMid  = max(length(phaseMid),  0.001);
 	float lenFar  = max(length(phaseFar),  0.001);
 
-	// Real component = vertical elevation; imaginary/quadrature component = lateral Gerstner pinch
 	vec3 cosVals = vec3(phaseNear.x / lenNear, phaseMid.x / lenMid, phaseFar.x / lenFar);
 	vec3 sinVals = vec3(phaseNear.y / lenNear, phaseMid.y / lenMid, phaseFar.y / lenFar);
 
-	float rawWave     = dot(cosVals, dispWeights);
-	float waveH       = rawWave * geometryAmp;
-	normalizedCrest   = clamp(dot(cosVals, cascade.weights) * 0.5 + 0.5, 0.0, 1.0);
+	float rawWave   = dot(cosVals, dispWeights);
+	float waveH     = rawWave * geometryAmp;
+	normalizedCrest = clamp(dot(cosVals, cascade.weights) * 0.5 + 0.5, 0.0, 1.0);
 
-	// Trochoidal (Gerstner) horizontal displacement for sharp crests and wide troughs
 	float steepness    = 0.45;
 	float lateralShift = -dot(sinVals, dispWeights) * geometryAmp * steepness;
 	vec2  lateralXZ    = waveDir * lateralShift;
 
-	// Analytical surface normal retains all cascade octaves for crisp far-field reflections
 	vec2 gNear = gradNear.xz * cascade.frequencies.x;
 	vec2 gMid  = gradMid.xz  * cascade.frequencies.y;
 	vec2 gFar  = gradFar.xz  * cascade.frequencies.z;
@@ -172,7 +170,6 @@ void main() {
 	uint ly          = gl_LocalInvocationID.y;
 	uint vertexIndex = ly * 11u + lx;
 
-	// Camera-independent world anchor (prevents float32 subtraction shimmer)
 	vec2 cameraSnapForMorph = floor(getCameraPos().xz / parentMeshletSize) * parentMeshletSize;
 	vec2 pureGridOffset =
 		(vec2(float(macroCol), float(macroRow)) - float(meshletsPerRow) * 0.5) * parentMeshletSize +
@@ -182,20 +179,38 @@ void main() {
 	vec2 relBaseXZ      = relMeshletMinXZ + localPos;
 	vec2 morphedWorldXZ = cameraSnapForMorph + pureGridOffset + localPos;
 
+	float baseHeight = getWaterSurfaceHeight(morphedWorldXZ, morphLOD);
 	float vertexSpacing = meshletSize / 10.0;
 	vec3  waveNormal;
 	float waveCrest;
+	float waterDepth;
 	vec3  waveOffset = calculateWaveOffsetAndNormal(
 		morphedWorldXZ,
+		baseHeight,
 		uTime,
 		length(relBaseXZ),
 		morphLOD,
 		vertexSpacing,
 		waveNormal,
-		waveCrest
+		waveCrest,
+		waterDepth
 	);
 
-	// Blend wave amplitude down smoothly across outer ring transition
+	// Freeze state: damp wave amplitude and flatten surface normal into rigid ice sheets
+	ClimateState climate = sampleClimateStateOrganic(
+		params.weatherStorageIndex,
+		params.climateBiomeIndex,
+		params.effectStateIndex,
+		morphedWorldXZ
+	);
+	bool  isOcean = (baseHeight <= 0.35);
+	float iceFactor, iceSnowCover;
+	evaluateWaterIceState(morphedWorldXZ, waterDepth, isOcean, climate, iceFactor, iceSnowCover);
+
+	float freezeDamp = smoothstep(0.05, 0.85, iceFactor);
+	waveOffset *= (1.0 - freezeDamp * 0.96);
+	waveNormal  = normalize(mix(waveNormal, vec3(0.0, 1.0, 0.0), freezeDamp * 0.92));
+
 	float outerDist = (float(meshletsPerRow) * 0.5) * parentMeshletSize;
 	if (morphLOD < params.gridParams.x - 1u && outerDist > 0.0) {
 		vec2  snappedRelPos = pureGridOffset + localPos;
@@ -211,10 +226,8 @@ void main() {
 
 	float distSq      = dot(relBaseXZ, relBaseXZ);
 	float dropOff     = distSq / (2.0 * FAKE_PLANET_RADIUS);
-	float baseHeight  = getWaterSurfaceHeight(morphedWorldXZ, morphLOD);
 	vec3  relWorldPos = vec3(relBaseXZ.x, baseHeight - dropOff - getCameraPos().y, relBaseXZ.y) + waveOffset;
 
-	// Stitch T-junctions along outer macro-slot edges (matches terrain.mesh)
 	sharedPos[vertexIndex] = relWorldPos;
 	barrier();
 
@@ -235,18 +248,20 @@ void main() {
 
 	vec3 viewPos = mat3(uViewMatrix) * relWorldPos;
 	gl_MeshVerticesEXT[vertexIndex].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
-	outWorldPos[vertexIndex]  = relWorldPos;
-	outNormal[vertexIndex]    = waveNormal;
+	outWorldPos[vertexIndex]    = relWorldPos;
+	outNormal[vertexIndex]      = waveNormal;
+	outIceSnowSurf[vertexIndex] = vec3(iceFactor, iceSnowCover, baseHeight);
 
 	vec3 crestGrad;
-	float mask = tilingGyroidFbm3D(vec3(morphedWorldXZ.x, 0.0, morphedWorldXZ.y),
+	float mask = tilingGyroidFbm3D(
+		vec3(morphedWorldXZ.x, 0.0, morphedWorldXZ.y),
 		vec3(128.0),
-		vec3(uTime*0.001),
+		vec3(uTime * 0.001),
 		2,
 		true,
 		crestGrad
 	);
-	outWaveCrest[vertexIndex] = clamp(mask, 0, 1)*waveCrest;
+	outWaveCrest[vertexIndex] = clamp(mask, 0.0, 1.0) * waveCrest * (1.0 - freezeDamp);
 
 	if (lx < 10u && ly < 10u) {
 		uint quadIdx = ly * 10u + lx;

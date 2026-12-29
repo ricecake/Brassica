@@ -69,7 +69,7 @@ void main() {
 
 	// Seed persistent 3D wind vector from zonal prevailing circulation
 	float lat            = uv.y * 2.0 - 1.0;
-	vec2  prevailingWind = getPrevailingWind(lat);
+	vec2  prevailingWind = getPrevailingWind(worldP, 0.0);
 	float initSpeed      = length(prevailingWind);
 	vec3  initWindDir    = (initSpeed > 1e-4)
 		? vec3(prevailingWind.x / initSpeed, 0.0, prevailingWind.y / initSpeed)

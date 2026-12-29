@@ -133,7 +133,7 @@ void main() {
 		substrate       = biomeSample.a;
 	}
 
-	ClimateState climate = sampleClimateState(
+ClimateState climate = sampleClimateStateOrganic(
 		params.weatherStorageIndex,
 		params.climateBiomeIndex,
 		params.effectStateIndex,
@@ -142,57 +142,54 @@ void main() {
 
 	TerrainBaseSurface surf = evaluateTerrainBaseSurface(
 		absWorldPos,
-		height-dropOff,
+		height - dropOff,
 		normal,
 		geoBiome,
 		localWaterLevel,
-		0.0-dropOff,
+		0.0 - dropOff,
 		ridgeMap,
 		climate
 	);
 
-	// Hoist foliage biome table lookups to vertex stage for smooth cross-biome interpolation
+	// 4-way blended foliage biome table lookup (eliminates discrete texel seams)
 	vec3  grassTopCol = vec3(0.0);
 	vec3  grassBotCol = vec3(0.0);
 	float grassDens   = 0.0;
 	float grassVar    = 0.0;
 	if (params.foliageBiomeTableIndex > 0u && params.grassDensityMultiplier > 0.001) {
-		vec4 bColorTop    = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 0u);
-		vec4 bColorBottom = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 1u);
-		vec4 bHWDF        = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 2u);
-		vec4 bCVE         = fetchFoliageBiomeTexel(params.foliageBiomeTableIndex, surf.biomeIdx, 4u);
+		float rawDens = 0.0;
+		sampleFoliageBiomeTableBlended(
+			params.foliageBiomeTableIndex,
+			surf.biomeBlend,
+			grassTopCol,
+			grassBotCol,
+			rawDens,
+			grassVar
+		);
 
-		if (bCVE.y >= 0.5) {
-			float vegHealth   = climate.hasClimate ? smoothstep(0.08, 0.65, climate.livingVeg) : 1.0;
-			float fireMask    = 1.0 - smoothstep(0.12, 0.55, max(climate.burnScar, climate.fireIntensity));
-			float snowMask    = 1.0 - smoothstep(0.35, 0.85, climate.snowCover);
-			float ridgeMask   = 1.0 - smoothstep(0.25, 0.85, ridgeMap) * 0.85;
-
-			grassTopCol = bColorTop.rgb;
-			grassBotCol = bColorBottom.rgb;
-			grassDens   = bHWDF.z * params.grassDensityMultiplier * vegHealth * fireMask * snowMask * ridgeMask;
-			grassVar    = bCVE.x;
-		}
+		float vegHealth = climate.hasClimate ? smoothstep(0.08, 0.65, climate.livingVeg) : 1.0;
+		float fireMask  = 1.0 - smoothstep(0.12, 0.55, max(climate.burnScar, climate.fireIntensity));
+		float snowMask  = 1.0 - smoothstep(0.35, 0.85, climate.snowCover);
+		float ridgeMask = 1.0 - smoothstep(0.25, 0.85, ridgeMap) * 0.85;
+		grassDens       = rawDens * params.grassDensityMultiplier * vegHealth * fireMask * snowMask * ridgeMask;
 	}
 
-	float lat   = clamp(absWorldPos.z / (FAKE_PLANET_RADIUS * 1.5707963), -1.0, 1.0);
-	vec2  pWind = getPrevailingWind(lat);
+	vec2 pWind = getPrevailingWind(absWorldPos, uTime);
 
 	vec4 packedWeather = vec4(climate.cloudCoverage, climate.precipRate, climate.airMoisture, climate.aerosol);
 	vec4 packedEffects = vec4(climate.fireIntensity, climate.burnScar, climate.stormFront, climate.lightningPropensity);
 
-	outPosAndWater[vertexIndex]        = vec4(relWorldPos, localWaterLevel);
-	outNormalAndTree[vertexIndex]      = vec4(normal, float(surf.treeType));
-	outAlbedo[vertexIndex]             = vec4(surf.albedo, 1.0);
-	outMaterial[vertexIndex]           = vec4(surf.metallic, surf.roughness, surf.glint, substrate);
-	outMaterialWeights[vertexIndex]    = surf.matWeights;
-	outWeather[vertexIndex]            = surf.weather;
-	outShoreWeights[vertexIndex]       = surf.shoreWeights;
-	outGrassTopAndDensity[vertexIndex] = vec4(grassTopCol, grassDens);
-	outGrassBotAndVar[vertexIndex]     = vec4(grassBotCol, grassVar);
+	outPosAndWater[vertexIndex]            = vec4(relWorldPos, localWaterLevel);
+	outNormalAndTree[vertexIndex]          = vec4(normal, float(surf.treeType));
+	outAlbedo[vertexIndex]                 = vec4(surf.albedo, 1.0);
+	outMaterial[vertexIndex]               = vec4(surf.metallic, surf.roughness, surf.glint, substrate);
+	outMaterialWeights[vertexIndex]        = surf.matWeights;
+	outWeather[vertexIndex]                = packedWeather;
+	outShoreWeights[vertexIndex]           = surf.shoreWeights;
+	outGrassTopAndDensity[vertexIndex]     = vec4(grassTopCol, grassDens);
+	outGrassBotAndVar[vertexIndex]         = vec4(grassBotCol, grassVar);
 	outPrevailingWindAndRidge[vertexIndex] = vec3(pWind, ridgeMap);
-	outWeather[vertexIndex]        = packedWeather;
-	outClimateEffects[vertexIndex] = packedEffects;
+	outClimateEffects[vertexIndex]         = packedEffects;
 
 	// Boundary skirt vertices
 	bool isBoundarySample = (lx % 2 == 0) && (ly % 2 == 0) && (lx == 0 || lx == 10 || ly == 0 || ly == 10);
@@ -208,18 +205,17 @@ void main() {
 		vec3  relSkirtPos  = relWorldPos - vec3(0.0, overlapWidth, 0.0);
 
 		gl_MeshVerticesEXT[skirtIdx].gl_Position = uProjMatrix * vec4(mat3(uViewMatrix) * relSkirtPos, 1.0);
-		outPosAndWater[skirtIdx]        = vec4(relSkirtPos, localWaterLevel);
-		outNormalAndTree[skirtIdx]      = vec4(normal, float(surf.treeType));
-		outAlbedo[skirtIdx]             = vec4(surf.albedo, 1.0);
-		outMaterial[skirtIdx]           = vec4(surf.metallic, surf.roughness, surf.glint, substrate);
-		outMaterialWeights[skirtIdx]    = surf.matWeights;
-		outWeather[skirtIdx]            = surf.weather;
-		outShoreWeights[skirtIdx]       = surf.shoreWeights;
-		outGrassTopAndDensity[skirtIdx] = vec4(grassTopCol, grassDens);
-		outGrassBotAndVar[skirtIdx]     = vec4(grassBotCol, grassVar);
+		outPosAndWater[skirtIdx]            = vec4(relSkirtPos, localWaterLevel);
+		outNormalAndTree[skirtIdx]          = vec4(normal, float(surf.treeType));
+		outAlbedo[skirtIdx]                 = vec4(surf.albedo, 1.0);
+		outMaterial[skirtIdx]               = vec4(surf.metallic, surf.roughness, surf.glint, substrate);
+		outMaterialWeights[skirtIdx]        = surf.matWeights;
+		outWeather[skirtIdx]                = packedWeather;
+		outShoreWeights[skirtIdx]           = surf.shoreWeights;
+		outGrassTopAndDensity[skirtIdx]     = vec4(grassTopCol, grassDens);
+		outGrassBotAndVar[skirtIdx]         = vec4(grassBotCol, grassVar);
 		outPrevailingWindAndRidge[skirtIdx] = vec3(pWind, ridgeMap);
-		outWeather[skirtIdx]        = packedWeather;
-		outClimateEffects[skirtIdx] = packedEffects;
+		outClimateEffects[skirtIdx]         = packedEffects;
 	}
 
 	if (lx < 10 && ly < 10) {

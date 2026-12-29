@@ -168,7 +168,7 @@ void main() {
 	}
 
 	// 2. PERSISTENT 3D WIND SEMI-LAGRANGIAN ADVECTION (decode octahedral vectors BEFORE interpolating)
-	vec2  prevailingWind     = getPrevailingWind(lat);
+	vec2  prevailingWind     = getPrevailingWind(vec3(pos.x, 0.0, pos.y), uTime);
 	vec2  stormOffset        = vec2(uTime * 0.002, uTime * 0.001);
 	float pNoiseX            = dot_noise_fbm(vec3(pos.x, pos.y, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);
 	float pNoiseY            = dot_noise_fbm(vec3(pos.x + 500.0, pos.y - 500.0, 0.0) * 0.004 + vec3(stormOffset, 0.0), 2, 0.0);

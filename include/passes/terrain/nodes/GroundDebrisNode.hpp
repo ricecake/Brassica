@@ -36,9 +36,11 @@ namespace brassica {
 		float         time{0.0f};
 		std::uint32_t terrainBiomeIndex{0};
 		std::uint32_t weatherStorageIndex{0};
+		std::uint32_t climateBiomeIndex{0};
+		std::uint32_t effectStateIndex{0};
 	};
 
-	static_assert(sizeof(GroundDebrisPushConstants) == 64, "GroundDebrisPushConstants size must be 64 bytes");
+	static_assert(sizeof(GroundDebrisPushConstants) == 72, "GroundDebrisPushConstants size must be 72 bytes");
 
 	struct GroundDebrisNode: render::NodeRegistrar<GroundDebrisNode> {
 		static constexpr render::GraphicsPipelineState kPipelineState{
@@ -112,6 +114,8 @@ namespace brassica {
 			r.Read<TerrainMinMaxTexture>();
 			r.Read<TerrainBiomeTexture>();
 			r.Read<WeatherTexture>();
+			r.Read<ClimateBiomeTexture>();
+			r.Read<WeatherEffectTexture>();
 			r.ReadPrevious<ShadingRateMap>().ShadingRateTexelSize(
 				{s_shadingRateTileWidth, s_shadingRateTileHeight}
 			);
@@ -123,6 +127,8 @@ namespace brassica {
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
 			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
+			push.climateBiomeIndex = ctx.Index<ClimateBiomeTexture>();
+			push.effectStateIndex = ctx.Index<WeatherEffectTexture>();
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};
 			std::array<vk::Format, 4>      colorFormats{

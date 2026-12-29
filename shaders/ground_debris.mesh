@@ -6,21 +6,22 @@
 #include "terrain.glsl"
 #include "helpers/wind.glsl"
 
-// 8x8 subdivisions per tile = 9x9 vertices = 81 vertices, 64 quads = 128 triangles
 layout(local_size_x = 9, local_size_y = 9, local_size_z = 1) in;
 layout(triangles, max_vertices = 81, max_primitives = 128) out;
 
 layout(push_constant) uniform GroundDebrisPushConstants {
-	uvec4 gridParams;        // x = tilesPerSide, y = totalTiles, z = reserved, w = textureDim
-	vec4  cameraPos;         // camera world position xyz, w = camera altitude above ground
+	uvec4 gridParams;
+	vec4  cameraPos;
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	float maxGroundDistance; // max camera altitude above ground to render
-	float tileSize;          // world size per tile
-	float heightOffset;      // height offset above terrain
+	float maxGroundDistance;
+	float tileSize;
+	float heightOffset;
 	float time;
 	uint  terrainBiomeIndex;
 	uint  weatherStorageIdx;
+	uint  climateBiomeIndex;
+	uint  effectStateIndex;
 } push;
 
 struct DebrisTaskPayload {
@@ -29,30 +30,31 @@ struct DebrisTaskPayload {
 
 taskPayloadSharedEXT DebrisTaskPayload payload;
 
-layout(location = 0) out vec3 outWorldPos[];
-layout(location = 1) out vec3 outNormal[];
-layout(location = 2) out vec2 outUV[];
+layout(location = 0) out vec3  outWorldPos[];
+layout(location = 1) out vec3  outNormal[];
+layout(location = 2) out vec2  outUV[];
 layout(location = 3) out float outHeightFactor[];
+layout(location = 4) out vec3  outSnowWaterElev[]; // x = effSnow, y = localWaterLevel, z = un-dropped terrainH
 
 void main() {
 	uint taskIdx = gl_WorkGroupID.x;
-	uint tileID = payload.tileIDs[taskIdx];
+	uint tileID  = payload.tileIDs[taskIdx];
 
 	SetMeshOutputsEXT(81, 128);
 
-	uint lx = gl_LocalInvocationID.x;
-	uint ly = gl_LocalInvocationID.y;
+	uint lx          = gl_LocalInvocationID.x;
+	uint ly          = gl_LocalInvocationID.y;
 	uint vertexIndex = ly * 9 + lx;
 
 	uint tilesPerSide = push.gridParams.x;
-	uint col = tileID % tilesPerSide;
-	uint row = tileID / tilesPerSide;
+	uint col          = tileID % tilesPerSide;
+	uint row          = tileID / tilesPerSide;
 
 	float halfExtent = float(tilesPerSide) * 0.5 * push.tileSize;
-	vec2  camSnap = floor(getCameraPos().xz / push.tileSize) * push.tileSize;
+	vec2  camSnap    = floor(getCameraPos().xz / push.tileSize) * push.tileSize;
 	vec2  tileOrigin = camSnap - vec2(halfExtent) + vec2(float(col), float(row)) * push.tileSize;
 
-	vec2 localFrac = vec2(float(lx), float(ly)) / 8.0;
+	vec2 localFrac     = vec2(float(lx), float(ly)) / 8.0;
 	vec2 vertexWorldXZ = tileOrigin + localFrac * push.tileSize;
 
 	vec4 clipSample = vec4(0.0);
@@ -60,53 +62,67 @@ void main() {
 		clipSample = sampleTerrainClipmap(push.clipmapIndex, vertexWorldXZ, 0u, push.gridParams.w);
 	}
 
-	float terrainH = clipSample.r;
+	float terrainH    = clipSample.r;
 	vec3  terrainNorm = vec3(0.0, 1.0, 0.0);
 	if (length(clipSample.gba) > 0.1) {
 		terrainNorm = octahedralUVToDirection(clipSample.ba);
 	}
 
-	float dropOff = terrainDropOff(vertexWorldXZ);
+	float localWaterLevel = 0.0;
+	if (push.terrainBiomeIndex > 0u && push.terrainBiomeIndex != 0xFFFFFFFFu) {
+		localWaterLevel = sampleTerrainBiome(push.terrainBiomeIndex, vertexWorldXZ, 0u, push.gridParams.w).g;
+	}
 
-	// Mild terrain offset to give some slight spatial feel to the debris:
-	// micro-undulations and curvature across the debris mesh
-	float spatialMound = dot_noise_fbm(vec3(vertexWorldXZ * 1.5, 0.3), 2.0, 0.0) * 0.025;
-	float lift = max(0.015, push.heightOffset) + spatialMound;
+	ClimateState climate = sampleClimateStateOrganic(
+		push.weatherStorageIdx,
+		push.climateBiomeIndex,
+		push.effectStateIndex,
+		vertexWorldXZ
+	);
+	float rawSnow    = climate.hasClimate ? climate.snowCover : 0.0;
+	float slopeGate  = smoothstep(0.30, 0.72, terrainNorm.y);
+	float waterGate  = smoothstep(-0.05, 0.18, terrainH - localWaterLevel);
+	float effSnow    = rawSnow * slopeGate * waterGate;
 
-	// Wind ripple using cheap phasor noise for leaves and lightweight debris
-	float lat = clamp(vertexWorldXZ.y / (FAKE_PLANET_RADIUS * 1.5707963), -1.0, 1.0);
-	vec2 prevailingWind = getPrevailingWind(lat);
-	vec2 windDir = length(prevailingWind) > 1e-4 ? normalize(prevailingWind) : vec2(1.0, 0.0);
+	// Use full Rossby-Haurwitz wind at real world coordinates (not hardcoded lon = 0)
+	vec2 prevailingWind = getPrevailingWind(vec3(vertexWorldXZ.x, terrainH, vertexWorldXZ.y), push.time);
+	vec2 windDir        = (dot(prevailingWind, prevailingWind) > 1e-6) ? normalize(prevailingWind) : vec2(1.0, 0.0);
 
-	// High frequency ripple flutter along wind vector
-	float windRipple = phasimpleNoise(vertexWorldXZ * 4.0, windDir, push.time * 0.5);
-	// Secondary flutter cross-wind
+	// Distance taper matches frag fade band so taller snow pillows tuck smoothly into terrain
+	float distToCam  = length(vertexWorldXZ - getCameraPos().xz);
+	float fadeStart  = mix(25.0, 62.0, effSnow);
+	float fadeEnd    = mix(35.0, 92.0, effSnow);
+	float outerTaper = 1.0 - smoothstep(fadeStart, fadeEnd, distToCam);
+
+	float spatialMound = dot_noise_fbm(vec3(vertexWorldXZ * 1.5, 0.3), 2, 0.0) * 0.025;
+	float pillowLift   = evalSnowPillowHeight(vertexWorldXZ, windDir, effSnow) * outerTaper;
+	float lift         = max(0.015, push.heightOffset) + spatialMound + pillowLift;
+
+	// Damp wind flutter under accumulated snow
+	float windRipple  = phasimpleNoise(vertexWorldXZ * 4.0, windDir, push.time * 0.5);
 	float crossRipple = polyWave(dot(vertexWorldXZ, vec2(-windDir.y, windDir.x)) * 6.0 + push.time * 0.50) * 0.5 + 0.5;
-	float leafFlutter = (windRipple * 0.6 + crossRipple * 0.4 - 0.5) * 0.012;
+	float leafFlutter = (windRipple * 0.6 + crossRipple * 0.4 - 0.5) * 0.012 * (1.0 - smoothstep(0.15, 0.75, effSnow));
 
-	vec3 displacedNormal = terrainNorm;
-	// Perturb vertex position slightly along surface normal and in wind direction
-	vec3 worldPos = vec3(vertexWorldXZ.x, terrainH - dropOff, vertexWorldXZ.y) +
-	                terrainNorm * (lift + leafFlutter) +
-	                vec3(windDir.x, 0.0, windDir.y) * (leafFlutter * 0.5);
+	float dropOff = terrainDropOff(vertexWorldXZ);
+	vec3  worldPos = vec3(vertexWorldXZ.x, terrainH - dropOff, vertexWorldXZ.y)
+	               + terrainNorm * (lift + leafFlutter)
+	               + vec3(windDir.x, 0.0, windDir.y) * (leafFlutter * 0.5);
 
-	// Perturb normal slightly with wind ripple gradient approximation
-	displacedNormal.xz += vec2(windDir.x, windDir.y) * (windRipple * 0.15 - 0.075);
+	vec3 pillowNormal = evalSnowPillowNormal(vertexWorldXZ, windDir, effSnow * outerTaper, terrainNorm, 0.35);
+	vec3 displacedNormal = pillowNormal;
+	displacedNormal.xz += windDir * (windRipple * 0.15 - 0.075) * (1.0 - smoothstep(0.15, 0.75, effSnow));
 	displacedNormal = normalize(displacedNormal);
 
 	vec3 relWorldPos = worldPos - getCameraPos();
+	gl_MeshVerticesEXT[vertexIndex].gl_Position = uProjMatrix * vec4(mat3(uViewMatrix) * relWorldPos, 1.0);
 
-	vec3 viewPos = mat3(uViewMatrix) * relWorldPos;
-	gl_MeshVerticesEXT[vertexIndex].gl_Position = uProjMatrix * vec4(viewPos, 1.0);
+	outWorldPos[vertexIndex]      = worldPos;
+	outNormal[vertexIndex]        = displacedNormal;
+	outUV[vertexIndex]            = vertexWorldXZ;
+	float altCutoff               = max(1.0, push.maxGroundDistance * mix(1.0, 2.0, rawSnow));
+	outHeightFactor[vertexIndex]  = clamp(1.0 - (push.cameraPos.w / altCutoff), 0.0, 1.0);
+	outSnowWaterElev[vertexIndex] = vec3(effSnow, localWaterLevel, terrainH);
 
-	outWorldPos[vertexIndex] = worldPos;
-	outNormal[vertexIndex] = displacedNormal;
-	outUV[vertexIndex] = vertexWorldXZ;
-	// Height factor to fade debris when camera climbs
-	float altitudeFraction = clamp(1.0 - (push.cameraPos.w / max(1.0, push.maxGroundDistance)), 0.0, 1.0);
-	outHeightFactor[vertexIndex] = altitudeFraction;
-
-	// Emit triangle indices for the 8x8 quad grid
 	if (lx < 8 && ly < 8) {
 		uint quadIndex = ly * 8 + lx;
 		uint v0 = ly * 9 + lx;

@@ -35,6 +35,18 @@ struct WhittakerBiome {
 	vec3  palD;
 };
 
+struct WhittakerBiomeBlend {
+	uint  indices[4]; // Up to 4 active terrestrial biomes
+	float weights[4]; // Exact partition of unity (sum == 1.0)
+	vec3  palA;
+	vec3  palB;
+	vec3  palC;
+	vec3  palD;
+	float roughness;
+	float snowCover;
+	uint  dominantIdx;
+};
+
 struct WhittakerWaterContext {
 	float waterDepth;      // Normalized (waterSurface - elevation); > 0 submerged
 	bool  isOcean;         // Marine (elevation <= sea level)
@@ -62,12 +74,10 @@ bool isWhittakerFreshwaterBiome(uint biomeIdx) {
 	return biomeIdx == BIOME_WETLAND_MARSH || biomeIdx == BIOME_FRESHWATER_SHALLOWS;
 }
 
-// Cosine color palette evaluation: color(t) = a + b * cos(2 * PI * (c * t + d))
 vec3 evalCosinePalette(vec3 a, vec3 b, vec3 c, vec3 d, float t) {
 	return clamp(a + b * cos(6.28318530718 * (c * t + d)), 0.0, 1.0);
 }
 
-// Parameterized so a + b = colorTop and a - b = colorBottom matching FoliageManager
 void getWhittakerBiomePalette(uint biomeIdx, out vec3 a, out vec3 b, out vec3 c, out vec3 d) {
 	uint idx = min(biomeIdx, WHITTAKER_BIOME_COUNT - 1u);
 	if (idx == 0u) { // Ice / Glacier / Snow
@@ -100,22 +110,22 @@ void getWhittakerBiomePalette(uint biomeIdx, out vec3 a, out vec3 b, out vec3 c,
 	} else if (idx == 9u) { // Tropical Rainforest
 		a = vec3(0.055, 0.350, 0.090); b = vec3(0.025, 0.110, 0.030);
 		c = vec3(0.50);                d = vec3(0.52, 0.56, 0.46);
-	} else if (idx == 10u) { // Coastal Beach / Rocky Shore (top: 0.76,0.70,0.54; bot: 0.48,0.44,0.34)
+	} else if (idx == 10u) { // Coastal Beach / Rocky Shore
 		a = vec3(0.620, 0.570, 0.440); b = vec3(0.140, 0.130, 0.100);
 		c = vec3(0.50);                d = vec3(0.47, 0.49, 0.43);
-	} else if (idx == 11u) { // Wetland / Marsh / Swamp (top: 0.26,0.44,0.16; bot: 0.10,0.22,0.08)
+	} else if (idx == 11u) { // Wetland / Marsh / Swamp
 		a = vec3(0.180, 0.330, 0.120); b = vec3(0.080, 0.110, 0.040);
 		c = vec3(0.50);                d = vec3(0.51, 0.54, 0.46);
-	} else if (idx == 12u) { // Freshwater Shallows / Pond (top: 0.14,0.40,0.22; bot: 0.06,0.18,0.10)
+	} else if (idx == 12u) { // Freshwater Shallows / Pond
 		a = vec3(0.100, 0.290, 0.160); b = vec3(0.040, 0.110, 0.060);
 		c = vec3(0.50);                d = vec3(0.52, 0.55, 0.49);
-	} else if (idx == 13u) { // Estuary / Seagrass Meadow (top: 0.10,0.34,0.20; bot: 0.05,0.16,0.11)
+	} else if (idx == 13u) { // Estuary / Seagrass Meadow
 		a = vec3(0.075, 0.250, 0.155); b = vec3(0.025, 0.090, 0.045);
 		c = vec3(0.50);                d = vec3(0.52, 0.54, 0.50);
-	} else if (idx == 14u) { // Kelp Forest (top: 0.18,0.30,0.12; bot: 0.04,0.14,0.10)
+	} else if (idx == 14u) { // Kelp Forest
 		a = vec3(0.110, 0.220, 0.110); b = vec3(0.070, 0.080, 0.010);
 		c = vec3(0.50);                d = vec3(0.50, 0.52, 0.48);
-	} else { // 15u: Deep / Polar Ocean (top: 0.06,0.14,0.22; bot: 0.02,0.05,0.10)
+	} else { // 15u: Deep / Polar Ocean
 		a = vec3(0.040, 0.095, 0.160); b = vec3(0.020, 0.045, 0.060);
 		c = vec3(0.50);                d = vec3(0.52, 0.52, 0.55);
 	}
@@ -128,9 +138,6 @@ void getWhittakerBiomePalette(uint biomeIdx, out vec3 colorTop, out vec3 colorBo
 	colorBottom = a - b;
 }
 
-// Callers must guard with !isWhittakerSubmergedBiome(biomeIdx) so trees never spawn underwater.
-// Returns 0..3 strictly to stay safe with fixed-size tree tables.
-// 0: Pine / Evergreen, 1: Deciduous, 2: Palm / Tropical Canopy, 3: Cactus / Arid Scrub
 uint getWhittakerTreeType(uint biomeIdx, float temp, float moisture) {
 	if (biomeIdx == BIOME_COASTAL_SHORE) {
 		return (temp > 0.68) ? 2u : ((temp < 0.36) ? 0u : 3u);
@@ -165,6 +172,132 @@ float getWhittakerBaseRoughness(uint idx, float moisture) {
 	if (idx == 13u) return 0.22;
 	if (idx == 14u) return 0.20;
 	return 0.16;
+}
+
+// Merge a weighted biome index into up to 4 unique slots (used by separable blend below).
+void accumulateWhittakerSlot(inout uint indices[4], inout float weights[4], uint idx, float w) {
+	if (w <= 1e-5) {
+		return;
+	}
+	for (int i = 0; i < 4; ++i) {
+		if (weights[i] > 0.0 && indices[i] == idx) {
+			weights[i] += w;
+			return;
+		}
+	}
+	for (int i = 0; i < 4; ++i) {
+		if (weights[i] <= 0.0) {
+			indices[i] = idx;
+			weights[i] = w;
+			return;
+		}
+	}
+}
+
+// Standardized C1-smooth partition of unity over the terrestrial Whittaker domain.
+// Clamping half-widths to <= 0.095 (temp) and <= 0.12 (moisture) guarantees at most
+// 2 temp bands x 2 moisture bands = 4 active biomes everywhere with exact sum == 1.0.
+WhittakerBiomeBlend evaluateWhittakerBiomeBlend(
+	float temp,
+	float moisture,
+	float severity,
+	float precipType,
+	float tempHalfWidth,
+	float moistHalfWidth
+) {
+	float t  = clamp(temp, 0.0, 1.0);
+	float m  = clamp(moisture, 0.0, 1.0);
+	float wt = clamp(tempHalfWidth, 0.001, 0.095);
+	float wm = clamp(moistHalfWidth, 0.001, 0.120);
+
+	WhittakerBiomeBlend b;
+	for (int i = 0; i < 4; ++i) {
+		b.indices[i] = 0u;
+		b.weights[i] = 0.0;
+	}
+
+	float sT2 = smoothstep(0.2 - wt, 0.2 + wt, t);
+	float sT4 = smoothstep(0.4 - wt, 0.4 + wt, t);
+	float sT7 = smoothstep(0.7 - wt, 0.7 + wt, t);
+
+	float wT0 = 1.0 - sT2;
+	float wT1 = sT2 * (1.0 - sT4);
+	float wT2 = sT4 * (1.0 - sT7);
+	float wT3 = sT7;
+
+	if (wT0 > 1e-5) {
+		float m30 = smoothstep(0.30 - wm, 0.30 + wm, m);
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_TUNDRA, wT0 * (1.0 - m30));
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_ICE,    wT0 * m30);
+	}
+	if (wT1 > 1e-5) {
+		float m30 = smoothstep(0.30 - wm, 0.30 + wm, m);
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_GRASSLAND, wT1 * (1.0 - m30));
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_TAIGA,     wT1 * m30);
+	}
+	if (wT2 > 1e-5) {
+		float m25 = smoothstep(0.25 - wm, 0.25 + wm, m);
+		float m50 = smoothstep(0.50 - wm, 0.50 + wm, m);
+		float m75 = smoothstep(0.75 - wm, 0.75 + wm, m);
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_GRASSLAND,            wT2 * (1.0 - m25));
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_TEMPERATE_WOODLAND,   wT2 * m25 * (1.0 - m50));
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_TEMPERATE_DECIDUOUS,  wT2 * m50 * (1.0 - m75));
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_TEMPERATE_RAINFOREST, wT2 * m75);
+	}
+	if (wT3 > 1e-5) {
+		float m20 = smoothstep(0.20 - wm, 0.20 + wm, m);
+		float m55 = smoothstep(0.55 - wm, 0.55 + wm, m);
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_DESERT,              wT3 * (1.0 - m20));
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_SAVANNA,             wT3 * m20 * (1.0 - m55));
+		accumulateWhittakerSlot(b.indices, b.weights, BIOME_TROPICAL_RAINFOREST, wT3 * m55);
+	}
+
+	b.palA        = vec3(0.0);
+	b.palB        = vec3(0.0);
+	b.palC        = vec3(0.0);
+	b.palD        = vec3(0.0);
+	b.roughness   = 0.0;
+	b.snowCover   = clamp((0.35 - t) * 3.0 + (precipType > 0.5 ? 0.3 : 0.0), 0.0, 1.0);
+	b.dominantIdx = BIOME_GRASSLAND;
+
+	float wSum = 0.0;
+	float bestW = -1.0;
+	for (int i = 0; i < 4; ++i) {
+		float w = b.weights[i];
+		if (w <= 1e-5) continue;
+		vec3 pa, pb, pc, pd;
+		getWhittakerBiomePalette(b.indices[i], pa, pb, pc, pd);
+		b.palA      += pa * w;
+		b.palB      += pb * w;
+		b.palC      += pc * w;
+		b.palD      += pd * w;
+		b.roughness += getWhittakerBaseRoughness(b.indices[i], m) * w;
+		wSum        += w;
+		if (w > bestW) {
+			bestW = w;
+			b.dominantIdx = b.indices[i];
+		}
+	}
+
+	if (wSum > 1e-5) {
+		float inv = 1.0 / wSum;
+		b.palA      *= inv;
+		b.palB      *= inv;
+		b.palC      *= inv;
+		b.palD      *= inv;
+		b.roughness *= inv;
+		for (int i = 0; i < 4; ++i) {
+			b.weights[i] *= inv;
+		}
+	}
+
+	// Mild storm darkening matching finalizeWhittakerBiome
+	b.palA = mix(b.palA, b.palA * 0.75 + vec3(0.02, 0.05, 0.08), clamp(severity, 0.0, 1.0) * 0.4);
+	return b;
+}
+
+WhittakerBiomeBlend evaluateWhittakerBiomeBlend(float temp, float moisture, float severity, float precipType) {
+	return evaluateWhittakerBiomeBlend(temp, moisture, severity, precipType, 0.065, 0.075);
 }
 
 bool inExpandedBiomeDomain(uint prevIdx, float temp, float moisture, float margin) {
@@ -247,34 +380,34 @@ WhittakerBiome evaluateWhittakerBiomeForWaterWithHysteresis(
 		? uint(round(prevBiomeIndex))
 		: 255u;
 
-	// Only allow snow/ice on water below freezing (pack ice / frozen lakes)
+	// Align freeze ramp with water.frag: tempC = mix(-20, 35, temp), so 0 C = 0.364, -1.8 C = 0.331
 	bool  isSubmerged = wctx.isOcean || wctx.isInlandWater;
 	float snow        = isSubmerged
-		? clamp((0.18 - temp) * 5.0, 0.0, 1.0)
+		? clamp(((wctx.isOcean ? 0.33 : 0.36) - temp) / 0.14, 0.0, 1.0)
 		: clamp((0.35 - temp) * 3.0 + (precipType > 0.5 ? 0.3 : 0.0), 0.0, 1.0);
 
 	// 1. Marine regime (ocean)
 	if (wctx.isOcean) {
 		uint idx = BIOME_DEEP_OCEAN;
-		if (temp < 0.16) {
+		if (temp < 0.24) {
 			idx = BIOME_DEEP_OCEAN;
 		} else if (wctx.waterDepth < 0.008 || wctx.hasLandNeighbor) {
 			idx = BIOME_SEAGRASS_ESTUARY;
 		} else if (wctx.waterDepth < 0.017 && wctx.substrate > 0.18 && wctx.slope < 0.45) {
-			// Hysteresis inside the kelp temperature band [0.22, 0.72]
-			float tMin = (prevIdx == BIOME_KELP_FOREST) ? 0.19 : 0.22;
+			float tMin = (prevIdx == BIOME_KELP_FOREST) ? 0.21 : 0.24;
 			float tMax = (prevIdx == BIOME_KELP_FOREST) ? 0.75 : 0.72;
 			idx = (temp >= tMin && temp <= tMax) ? BIOME_KELP_FOREST : BIOME_SEAGRASS_ESTUARY;
 		}
 		return finalizeWhittakerBiome(idx, getWhittakerBaseRoughness(idx, 1.0), snow, severity);
 	}
 
-	// 2. Inland lake / river regime
+	// 2. Inland lake / river regime (freezes slightly below 0 C with hysteresis)
 	if (wctx.isInlandWater) {
-		uint idx;
-		if (temp < 0.16) {
+		float iceCutoff = (prevIdx == BIOME_ICE) ? 0.37 : 0.34;
+		uint  idx;
+		if (temp < iceCutoff) {
 			idx = BIOME_ICE;
-		} else if (wctx.waterDepth < 0.012 && temp >= 0.22) {
+		} else if (wctx.waterDepth < 0.012) {
 			idx = (prevIdx == BIOME_FRESHWATER_SHALLOWS && wctx.waterDepth > 0.009)
 				? BIOME_FRESHWATER_SHALLOWS
 				: BIOME_WETLAND_MARSH;
@@ -284,14 +417,14 @@ WhittakerBiome evaluateWhittakerBiomeForWaterWithHysteresis(
 		return finalizeWhittakerBiome(idx, getWhittakerBaseRoughness(idx, 1.0), snow, severity);
 	}
 
-	// 3. Shoreline / riparian edges (never latch to submerged biomes)
-	if (wctx.nearOcean && temp >= 0.18 && wctx.slope < 0.38) {
-		uint idx = (moisture > 0.68 && temp >= 0.24 && wctx.slope < 0.15)
+	// 3. Shoreline / riparian edges
+	if (wctx.nearOcean && temp >= 0.22 && wctx.slope < 0.38) {
+		uint idx = (moisture > 0.68 && temp >= 0.26 && wctx.slope < 0.15)
 			? BIOME_WETLAND_MARSH
 			: BIOME_COASTAL_SHORE;
 		return finalizeWhittakerBiome(idx, getWhittakerBaseRoughness(idx, moisture), snow, severity);
 	}
-	if (wctx.nearInlandWater && temp >= 0.22 && wctx.slope < 0.30) {
+	if (wctx.nearInlandWater && temp >= 0.24 && wctx.slope < 0.30) {
 		return finalizeWhittakerBiome(
 			BIOME_WETLAND_MARSH,
 			getWhittakerBaseRoughness(BIOME_WETLAND_MARSH, moisture),

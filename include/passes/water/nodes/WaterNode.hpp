@@ -50,6 +50,9 @@ namespace brassica {
 		std::uint32_t cpuLightsIndex{0};
 		std::uint32_t gpuLightsIndex{0};
 		std::uint32_t terrainBiomeIndex{0};
+		std::uint32_t weatherStorageIndex{0};
+		std::uint32_t climateBiomeIndex{0};
+		std::uint32_t effectStateIndex{0};
 	};
 
 	// Authored fresh, not ported from anything -- the acceptance test for the whole Node/Pass
@@ -146,6 +149,9 @@ namespace brassica {
 			r.After<DeferredNode>();
 			r.Before<CirrusNode>();
 			r.Read<TerrainBiomeTexture>();
+			r.Read<WeatherTexture>();
+			r.Read<ClimateBiomeTexture>();
+			r.Read<WeatherEffectTexture>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -159,6 +165,9 @@ namespace brassica {
 			push.cpuLightsIndex = ctx.BufferIndex<CpuLightsBuffer>();
 			push.gpuLightsIndex = ctx.BufferIndex<GpuLightsBuffer>();
 			push.terrainBiomeIndex = ctx.Index<TerrainBiomeTexture>();
+			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
+			push.climateBiomeIndex = ctx.Index<ClimateBiomeTexture>();
+			push.effectStateIndex = ctx.Index<WeatherEffectTexture>();
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};
 			std::array<vk::Format, 1>      colorFormats{vk::Format::eR16G16B16A16Sfloat};
