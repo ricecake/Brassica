@@ -11,6 +11,14 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     add_compile_options(-Wno-stringop-overflow -Wno-stringop-overread)
 endif()
 
+if(MSVC)
+    # Template-heavy TUs (Engine.cpp, SystemHandler.cpp, TerrainMapExporter.cpp,
+    # sandbox/main.cpp) exceed the default COFF section limit with recent MSVC
+    # toolsets (C1128). /bigobj only raises the object-file format limit; no
+    # codegen change. Matches what manifold/Eigen already do for their tests.
+    add_compile_options(/bigobj)
+endif()
+
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)
 set(CMAKE_ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/lib)

@@ -2,6 +2,7 @@
 #include "ambient_probe.glsl"
 #include "surfel_cloud.glsl"
 #include "lighting.glsl"
+#include "helpers/noise.glsl"
 
 layout(local_size_x = 16, local_size_y = 8) in;
 
@@ -20,8 +21,8 @@ layout(push_constant) uniform AmbientProbeReducePushConstants {
 	float cloudAlbedoScale;
 	float cloudBaseReflectance; // e.g. 0.58
 	float groundBounceScale;    // e.g. 1.0
-	uint  pad0;
-	uint  pad1;
+	float airglowStrength;      // repurposed from pad0 (zero struct size change)
+	float auroraStrength;       // repurposed from pad1 (zero struct size change)
 }
 push;
 
@@ -33,6 +34,62 @@ shared vec4 sAcc3[128]; // xyz: sumLz,             w: sumTotalOmega
 shared vec4 sAcc4[128]; // xyz: gVec,              w: unused
 shared vec4 sAcc5[128]; // xyz: sumClearSkyDown,   w: unused
 shared vec4 sAcc6[128]; // xyz: sumUpperSkyCloud,  w: unused
+
+// Low-frequency airglow + 4-step aurora for the 64x64 ambient probe (matches sky.frag shell heights:
+// 9 km airglow, 10-30 km aurora). Strictly gated on nightMask so daytime cost is zero and the crisp
+// curtains in sky.frag are never blurred into the probe or double-counted as sky radiance.
+vec3 evalNightSkyGlow(vec3 ro, vec3 rd, float rGround, float time, float airglowStr, float auroraStr) {
+	vec3 glow = vec3(0.0);
+
+	// 1. Airglow thin shell (van Rhijn brightening near horizon)
+	float a0, a1;
+	if (airglowStr > 0.0 && intersectSphere(ro, rd, rGround + 9.0, a0, a1)) {
+		float tHit = (a0 > 0.0) ? a0 : a1;
+		float p0, p1;
+		bool blocked = intersectSphere(ro, rd, rGround, p0, p1) && p0 > 0.0 && p0 < tHit;
+		if (!blocked && tHit > 0.0) {
+			vec3  n        = normalize(ro + rd * tHit);
+			float vanRhijn = clamp(1.0 / max(0.18, abs(dot(n, rd))), 1.0, 4.2);
+			float wave     = snoise3d(n * 4.5 + vec3(time * 0.004, 0.0, -time * 0.003)) * 0.5 + 0.5;
+			vec3  tint     = mix(vec3(0.12, 0.58, 0.28), vec3(0.45, 0.14, 0.12), wave * 0.25);
+			glow += tint * airglowStr * vanRhijn * mix(0.55, 1.35, wave);
+		}
+	}
+
+	// 2. Coarse 4-step aurora integration
+	float rMin = rGround + 10.0;
+	float rMax = rGround + 30.0;
+	float o0, o1;
+	if (auroraStr > 0.0 && intersectSphere(ro, rd, rMax, o0, o1) && o1 > 0.0) {
+		float tStart = max(0.0, o0);
+		float tEnd   = o1;
+		float p0, p1;
+		if (intersectSphere(ro, rd, rGround, p0, p1) && p0 > 0.0) tEnd = min(tEnd, p0);
+		float i0, i1;
+		float rCam = length(ro);
+		if (rCam < rMin && intersectSphere(ro, rd, rMin, i0, i1)) tStart = max(tStart, i0);
+		else if (rCam > rMax && intersectSphere(ro, rd, rMin, i0, i1) && i0 > 0.0) tEnd = min(tEnd, i0);
+
+		float tSpan = tEnd - tStart;
+		if (tSpan > 0.05) {
+			const int kSteps = 4;
+			float dt = tSpan / float(kSteps);
+			vec3  acc = vec3(0.0);
+			for (int i = 0; i < kSteps; ++i) {
+				vec3  p = ro + rd * (tStart + (float(i) + 0.5) * dt);
+				float h = clamp((length(p) - rMin) / 20.0, 0.0, 1.0);
+				vec3  sDir = normalize(p);
+				float curtain = pow(1.0 - abs(snoise3d(sDir * vec3(4.8, 1.0, 7.5) + vec3(time * 0.008, 0.0, 0.0))), 3.5);
+				float vProf = smoothstep(0.0, 0.14, h) * exp(-h * 2.8);
+				vec3  col = mix(vec3(0.72, 0.18, 0.46), vec3(0.10, 0.88, 0.46), smoothstep(0.02, 0.22, h));
+				col = mix(col, vec3(0.42, 0.14, 0.52), smoothstep(0.48, 0.92, h));
+				acc += col * curtain * vProf * min(dt / 20.0, 0.35);
+			}
+			glow += acc * auroraStr;
+		}
+	}
+	return glow;
+}
 
 void main() {
 	uint tid = gl_LocalInvocationIndex;
@@ -46,13 +103,11 @@ void main() {
 	vec3  planetUp = normalize(camPos - planetCenter);
 	float horizonSinY = ambientHorizonSinY(camPos);
 
-	vec3 sunDir = normalize(uSunDirAndIntensity.xyz);
-	vec3 sunRadiance = vec3(2.5, 2.3, 2.0) * max(uSunDirAndIntensity.w, 0.0);
-	if (push.cpuLightsIndex > 0u && uCpuLightsBuffers[nonuniformEXT(push.cpuLightsIndex)].count > 0u) {
-		Light sunLight = uCpuLightsBuffers[nonuniformEXT(push.cpuLightsIndex)].lights[0];
-		sunDir = normalize(-sunLight.direction);
-		sunRadiance = sunLight.color * max(sunLight.intensity, 0.0);
-	}
+	// SkyViewLUT stays sun-anchored (lights[0]) so its azimuths remain aligned; the dominant
+	// light drives all physical shading below (sun/moon handoff is stateless, index 0 vs 1).
+	vec3          skyLutSunDir = getSunAnchorDir(push.cpuLightsIndex);
+	DominantLight dom          = getDominantDirectionalLight(push.cpuLightsIndex, horizonSinY);
+	vec3          roKm         = vec3(0.0, getCameraPlanetRadiusKM(), 0.0);
 
 	vec3  sumL0 = vec3(0.0);
 	vec3  sumLx = vec3(0.0);
@@ -103,9 +158,14 @@ void main() {
 		vec3 clearSky = vec3(0.0);
 		if (wSky > 0.001 && push.skyViewIndex > 0u) {
 			vec3 sampleDir = normalize(vec3(dir.x, max(dir.y, -0.05), dir.z));
-			clearSky = sampleSkyView(push.skyViewIndex, sampleDir, sunDir);
+			clearSky = sampleSkyView(push.skyViewIndex, sampleDir, skyLutSunDir); // keep sun-anchored!
 			if (any(isnan(clearSky)) || any(isinf(clearSky))) {
 				clearSky = vec3(0.0);
+			}
+			float skyBright = max(max(clearSky.r, clearSky.g), clearSky.b);
+			float nightMask = 1.0 - smoothstep(0.02, 0.35, skyBright);
+			if (nightMask > 0.001) {
+				clearSky += evalNightSkyGlow(roKm, dir, kEarthRadius, uTime, push.airglowStrength, push.auroraStrength) * nightMask;
 			}
 		}
 
@@ -162,24 +222,27 @@ void main() {
 		vec3  clearSkyDown = sAcc5[0].xyz / upperCosOmega;
 		vec3  upperSkyCloud = sAcc6[0].xyz / upperCosOmega;
 
-		// Analytical sun transmittance through the cloud shell overhead for ground upwelling.
+		// Analytical dominant-light transmittance through the cloud shell overhead for ground upwelling.
 		vec4 sunCloud = evalAnalyticCloudShell(
 			camPos,
-			sunDir,
-			sunDir,
+			dom.dirToLight,
+			dom.dirToLight,
+			dom.radiance,
 			push.weatherIndex,
 			push.cloudBaseAlt,
 			push.cloudTopAlt,
 			push.cloudExtinction,
 			push.cloudMaxDist,
-			push.cloudAlbedoScale
+			push.cloudAlbedoScale,
+			vec3(0.0),
+			0.0
 		);
-		float sunUp = dot(planetUp, sunDir);
+		float domUp = dot(planetUp, dom.dirToLight);
 		vec3  groundAlbedo = ambientEstimateGroundAlbedo(camPos, push.weatherIndex);
 		vec3  upwelling = evalAmbientGroundUpwelling(
 			groundAlbedo,
-			sunRadiance,
-			sunUp,
+			dom.radiance,
+			domUp,
 			sunCloud.a,
 			clearSkyDown,
 			meanCloudT,

@@ -9,7 +9,7 @@
 TEST_CASE("CameraData Default Values and Direction Vectors") {
 	brassica::CameraData cam;
 
-	CHECK(cam.position == glm::vec3(0.0f, 15.0f, 30.0f));
+	CHECK(cam.position == glm::dvec3(0.0, 15.0, 30.0));
 	CHECK(cam.fov == doctest::Approx(1.2f));
 	CHECK(cam.speed == doctest::Approx(10.0f));
 	CHECK(cam.defaultSpeed == doctest::Approx(10.0f));
@@ -35,7 +35,17 @@ TEST_CASE("CameraData Matrix and Frustum Plane Updates") {
 	CHECK(cam.aspectRatio == doctest::Approx(16.0f / 9.0f));
 	CHECK(cam.viewMatrix != glm::mat4(1.0f));
 	CHECK(cam.projMatrix != glm::mat4(1.0f));
-	CHECK(cam.viewProjMatrix == cam.projMatrix * cam.viewMatrix);
+	// viewProjMatrix is the float cast of a double-precision product (projD * viewD in
+	// UpdateMatrices), so it won't bit-match the float product projMatrix * viewMatrix --
+	// compare element-wise with tolerance instead (same pattern as the identity checks below).
+	{
+		const glm::mat4 viewProjFloat = cam.projMatrix * cam.viewMatrix;
+		for (int c = 0; c < 4; ++c) {
+			for (int r = 0; r < 4; ++r) {
+				CHECK(cam.viewProjMatrix[c][r] == doctest::Approx(viewProjFloat[c][r]).epsilon(1e-4f));
+			}
+		}
+	}
 	CHECK(cam.invViewMatrix != glm::mat4(1.0f));
 	CHECK(cam.invProjMatrix != glm::mat4(1.0f));
 	CHECK(cam.invViewProjMatrix != glm::mat4(1.0f));
@@ -61,7 +71,7 @@ TEST_CASE("CameraData Reverse-Z Projection and Frustum Planes") {
 
 	const glm::vec3 fwd = cam.GetForward();
 	auto projectZ = [&](float dist) {
-		glm::vec4 clip = cam.viewProjMatrix * glm::vec4(cam.position + fwd * dist, 1.0f);
+		glm::vec4 clip = cam.viewProjMatrix * glm::vec4(glm::vec3(cam.position) + fwd * dist, 1.0f);
 		return clip.z / clip.w;
 	};
 
@@ -76,12 +86,12 @@ TEST_CASE("CameraData Reverse-Z Projection and Frustum Planes") {
 		return glm::dot(glm::vec3(pl), p) + pl.w;
 	};
 
-	const glm::vec3 insidePt = cam.position + fwd * 50.0f;
+	const glm::vec3 insidePt = glm::vec3(cam.position) + fwd * 50.0f;
 	for (int i = 0; i < 6; ++i) {
 		CHECK(signedDist(i, insidePt) > 0.0f);
 	}
-	CHECK(signedDist(4, cam.position + fwd * (cam.nearPlane * 0.5f)) < 0.0f); // Behind Near
-	CHECK(signedDist(5, cam.position + fwd * (cam.farPlane + 50.0f)) < 0.0f); // Beyond Far
+	CHECK(signedDist(4, glm::vec3(cam.position) + fwd * (cam.nearPlane * 0.5f)) < 0.0f); // Behind Near
+	CHECK(signedDist(5, glm::vec3(cam.position) + fwd * (cam.farPlane + 50.0f)) < 0.0f); // Beyond Far
 }
 
 TEST_CASE("Engine GetCamera Access and Uniform Configuration") {
@@ -90,10 +100,10 @@ TEST_CASE("Engine GetCamera Access and Uniform Configuration") {
 	cam.mode = brassica::CameraMode::Instant;
 
 	CHECK(cam.fov == doctest::Approx(1.2f));
-	CHECK(cam.position == glm::vec3(0.0f, 15.0f, 30.0f));
+	CHECK(cam.position == glm::dvec3(0.0, 15.0, 30.0));
 
 	cam.position = glm::vec3(10.0f, 20.0f, 30.0f);
-	CHECK(engine.GetCamera().position == glm::vec3(10.0f, 20.0f, 30.0f));
+	CHECK(engine.GetCamera().position == glm::dvec3(10.0, 20.0, 30.0));
 
 	engine.SetFov(1.5f);
 	CHECK(engine.GetFov() == doctest::Approx(1.5f));
@@ -251,7 +261,7 @@ TEST_CASE("First Person Camera: Earth Gravity and Jump Physics") {
 	// Advance time to top of jump trajectory under Earth gravity (9.81 m/s^2)
 	for (int i = 0; i < 15; ++i) {
 		engine.UpdateCamera(0.05f);
-		peakHeight = std::max(peakHeight, engine.GetCamera().position.y);
+		peakHeight = std::max(peakHeight, static_cast<float>(engine.GetCamera().position.y));
 	}
 
 	// Peak jump height should be superhero jump height (~4-5 units above ground level)
@@ -284,7 +294,7 @@ TEST_CASE("First Person Camera: Underwater Zero-Gravity Swimming") {
 	// own Y (-10.0f, set above) is also < 0.0f -- isUnderwater's real condition
 	// (camera.position.y < 0.0f && terrainHeight < 0.0f) is therefore unconditionally true in
 	// this context, so this no longer needs (or should have) a SampleTerrain-based guard.
-	glm::vec3 underwaterPos = engine.GetCamera().position;
+	glm::vec3 underwaterPos{engine.GetCamera().position};
 
 	// No key pressed -> no gravity falling underwater
 	engine.UpdateCamera(0.1f);
@@ -343,14 +353,14 @@ TEST_CASE("Camera Controls: WASD, Space, Shift, Q, E, Mouse Look") {
 	engine.UpdateCamera(0.016f);
 	REQUIRE(engine.GetCamera().isCaptured);
 
-	glm::vec3 initPos = engine.GetCamera().position;
+	glm::vec3 initPos{engine.GetCamera().position};
 
 	// Hold W (Move Forward)
 	handler->OnKey(nullptr, GLFW_KEY_W, 0, GLFW_PRESS, 0);
 	engine.UpdateCamera(0.1f);
 	handler->OnKey(nullptr, GLFW_KEY_W, 0, GLFW_RELEASE, 0);
 
-	glm::vec3 movedPos = engine.GetCamera().position;
+	glm::vec3 movedPos{engine.GetCamera().position};
 	CHECK(movedPos != initPos);
 
 	// Hold Spacebar (Ascent in world space)

@@ -147,7 +147,10 @@ TEST_CASE("Underwater and AboveWater particle render nodes schedule before and a
 		UnderwaterParticleAliveBuffer,
 		UnderwaterParticleIndirectBuffer,
 		AboveWaterParticleAliveBuffer,
-		AboveWaterParticleIndirectBuffer>>();
+		AboveWaterParticleIndirectBuffer,
+		CpuLightsBuffer,
+		GpuLightsBuffer,
+		TerrainBiomeTexture>>();
 
 	WaterNode                   waterNode;
 	UnderwaterParticleRenderNode underwaterRenderNode;
@@ -212,10 +215,7 @@ TEST_CASE("ParticleSystemNode shader and pass initialization validation") {
 			}
 		);
 
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_CLAMP", 0u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_CLAMP", 1u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_REPEAT_MIP", 2u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_REPEAT", 3u);
+		Shader::RegisterDefaultConstants();
 
 		render::PipelineLibrary pipelineLibrary(vkDevice, nullptr);
 
@@ -285,10 +285,7 @@ TEST_CASE("ParticleResetNode refreshes the particle descriptor set before any di
 			vkDevice.allocateCommandBuffers(vk::CommandBufferAllocateInfo{pool, vk::CommandBufferLevel::ePrimary, 1})
 				.front();
 
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_CLAMP", 0u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_CLAMP", 1u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_REPEAT_MIP", 2u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_REPEAT", 3u);
+		Shader::RegisterDefaultConstants();
 
 		render::PipelineLibrary pipelineLibrary(vkDevice, nullptr);
 
@@ -610,10 +607,7 @@ TEST_CASE("Particle liveness bucket assignment swaps with which side of water th
 			}
 		);
 
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_CLAMP", 0u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_CLAMP", 1u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_REPEAT_MIP", 2u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_REPEAT", 3u);
+		Shader::RegisterDefaultConstants();
 
 		render::PipelineLibrary pipelineLibrary(vkDevice, nullptr);
 
@@ -778,7 +772,7 @@ TEST_CASE("Particle liveness bucket assignment swaps with which side of water th
 
 		auto runOnce = [&](float cameraY) {
 			FrameUBO frameUbo{};
-			frameUbo.cameraPosition = glm::vec4(0.0f, cameraY, 0.0f, 1.0f);
+			frameUbo.cameraOffset = glm::vec4(0.0f, cameraY, 0.0f, 1.0f);
 			std::memcpy(frameAllocResultInfo.pMappedData, &frameUbo, sizeof(FrameUBO));
 
 			vk::CommandBuffer vkCmd = vkDevice

@@ -426,6 +426,17 @@ namespace brassica {
 		if (replacements.find("[[SHADING_RATE_TILE_HEIGHT]]") == replacements.end()) {
 			RegisterConstant("SHADING_RATE_TILE_HEIGHT", constants::Class::ShadingRate::TileHeight);
 		}
+		// Same rationale as SHADING_RATE above: helpers/constants.glsl interpolates these two
+		// terrain-shape tags, and Engine.cpp's InitGlobalDescriptors registers the authoritative
+		// values unconditionally -- the "if not already present" guard keeps that override winning
+		// in the full engine while giving Engine-less callers (node tests, shaderResolver CLI)
+		// valid defaults instead of leaving [[...]] tags to fail shader compilation.
+		if (replacements.find("[[TERRAIN_TEXTURE_DIMENSION]]") == replacements.end()) {
+			RegisterConstant("TERRAIN_TEXTURE_DIMENSION", constants::Class::Terrain::MapDim);
+		}
+		if (replacements.find("[[TERRAIN_LOD_LEVELS]]") == replacements.end()) {
+			RegisterConstant("TERRAIN_LOD_LEVELS", constants::Class::Terrain::DefaultMaxLODs);
+		}
 	}
 
 	bool Shader::ResolveShader(const std::string& shaderPath, const std::string& outputPath) {

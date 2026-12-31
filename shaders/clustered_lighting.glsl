@@ -134,7 +134,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 
 	// Evaluate directional lights (indices 0 and 1) -- always CPU-authored (sun/moon).
 	// uint dir_count = min(uCpuLightsBuffers[nonuniformEXT(cpuLightsIndex)].count, 2u);
-	uint dir_count = 1u;//
+	uint dir_count = 2u;//
 	for (uint i = 0u; i < dir_count; ++i) {
 		Light dirLight = uCpuLightsBuffers[nonuniformEXT(cpuLightsIndex)].lights[i];
 		if (dirLight.type == LIGHT_TYPE_DIRECTIONAL && dirLight.intensity > 0.0) {

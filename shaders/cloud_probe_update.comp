@@ -22,17 +22,18 @@ layout(push_constant) uniform CloudProbePushConstants {
 	float blendAlpha;       // e.g. 0.25
 	float albedoScale;
 	float cloudBaseReflectance;
-	uint  pad0;
+	uint  cpuLightsIndex;  // repurposed from pad0 (zero struct size change)
 }
 push;
 
 // Hook: coarse-march (8-16 steps) the volumetric cloud raymarcher across [t0, t1]
 // and return vec4(accumulatedInscatter.rgb, transmittance).
-vec4 traceVolumetricCloudRay(vec3 origin, vec3 dir, vec3 sunDir, float t0, float t1, vec3 groundUpwelling) {
+vec4 traceVolumetricCloudRay(vec3 origin, vec3 dir, DominantLight dom, float t0, float t1, vec3 groundUpwelling) {
 	return evalAnalyticCloudShell(
 		origin,
 		dir,
-		sunDir,
+		dom.dirToLight,
+		dom.radiance,
 		push.weatherIndex,
 		push.cloudBaseAlt,
 		push.cloudTopAlt,
@@ -58,15 +59,15 @@ void main() {
 
 	vec2 uv = (vec2(coord) + 0.5) / float(push.probeDim);
 	vec3 dir = normalize(octahedralUVToDirection(uv));
-	vec3 sunDir = normalize(uSunDirAndIntensity.xyz);
 	vec3 camPos = getCameraPos();
+	DominantLight dom = getDominantDirectionalLight(push.cpuLightsIndex, ambientHorizonSinY(camPos));
 
 	vec3 groundUpwelling = evalAmbientGroundBounce(push.ambientProbeIndex);
 
 	vec4  sampleVal = vec4(0.0, 0.0, 0.0, 1.0);
 	float t0, t1, originAlt;
 	if (intersectCloudShell(camPos, dir, push.cloudBaseAlt, push.cloudTopAlt, push.cloudMaxDist, t0, t1, originAlt)) {
-		sampleVal = traceVolumetricCloudRay(camPos, dir, sunDir, t0, t1, groundUpwelling);
+		sampleVal = traceVolumetricCloudRay(camPos, dir, dom, t0, t1, groundUpwelling);
 	}
 
 	if (any(isnan(sampleVal)) || any(isinf(sampleVal))) {

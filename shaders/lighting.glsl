@@ -195,4 +195,97 @@ uint getClusterIndex(vec3 frag_pos) {
 	return uint(x_slice + y_slice * 16 + z_slice * 16 * 9);
 }
 
+struct DirectionalLightSample {
+	vec3  dirToLight;
+	vec3  radiance;
+	float luminance;
+	uint  index;
+	bool  valid;
+};
+
+struct DominantLight {
+	vec3  dirToLight;
+	vec3  radiance;
+	float luminance;
+	float dominance; // 0 at exact tie, 1 when one light clearly leads (fades shadow handoff)
+	uint  index;     // 0 = sun, 1 = moon
+	bool  isMoon;
+	bool  valid;
+	DirectionalLightSample secondary;
+};
+
+DirectionalLightSample getDirectionalLightSample(uint cpuLightsIndex, uint idx) {
+	DirectionalLightSample s;
+	s.dirToLight = vec3(0.0, 1.0, 0.0);
+	s.radiance   = vec3(0.0);
+	s.luminance  = 0.0;
+	s.index      = idx;
+	s.valid      = false;
+
+	if (cpuLightsIndex == 0u || cpuLightsIndex == 0xFFFFFFFFu) {
+		if (idx == 0u) {
+			float lenSq  = dot(uSunDirAndIntensity.xyz, uSunDirAndIntensity.xyz);
+			s.dirToLight = (lenSq > 1e-8) ? (uSunDirAndIntensity.xyz * inversesqrt(lenSq)) : vec3(0.0, 1.0, 0.0);
+			s.radiance   = vec3(2.5, 2.3, 2.0) * max(uSunDirAndIntensity.w, 0.0);
+			s.luminance  = dot(s.radiance, vec3(0.2126, 0.7152, 0.0722));
+			s.valid      = (s.luminance > 1e-6);
+		}
+		return s;
+	}
+
+	uint count = uCpuLightsBuffers[nonuniformEXT(cpuLightsIndex)].count;
+	if (idx >= count) {
+		return s;
+	}
+
+	Light l      = uCpuLightsBuffers[nonuniformEXT(cpuLightsIndex)].lights[idx];
+	vec3  rawDir = -l.direction;
+	float lenSq  = dot(rawDir, rawDir);
+	s.dirToLight = (lenSq > 1e-8) ? (rawDir * inversesqrt(lenSq)) : vec3(0.0, 1.0, 0.0);
+	s.radiance   = max(l.color, vec3(0.0)) * max(l.intensity, 0.0);
+	s.luminance  = dot(s.radiance, vec3(0.2126, 0.7152, 0.0722));
+	s.valid      = (s.luminance > 1e-6);
+	return s;
+}
+
+// Always returns lights[0] direction — use for SkyViewLUT lookups (which remain sun-anchored).
+vec3 getSunAnchorDir(uint cpuLightsIndex) {
+	return getDirectionalLightSample(cpuLightsIndex, 0u).dirToLight;
+}
+
+DominantLight getDominantDirectionalLight(uint cpuLightsIndex, float horizonSinY) {
+	DirectionalLightSample sun  = getDirectionalLightSample(cpuLightsIndex, 0u);
+	DirectionalLightSample moon = getDirectionalLightSample(cpuLightsIndex, 1u);
+
+	float sunVis  = (horizonSinY <= -0.99) ? 1.0 : smoothstep(horizonSinY - 0.025, horizonSinY + 0.015, sun.dirToLight.y);
+	float moonVis = (horizonSinY <= -0.99) ? 1.0 : smoothstep(horizonSinY - 0.025, horizonSinY + 0.015, moon.dirToLight.y);
+
+	float sunScore  = sun.luminance * sunVis;
+	float moonScore = moon.luminance * moonVis;
+	bool  pickMoon  = (moonScore > sunScore);
+
+	DirectionalLightSample chosen = pickMoon ? moon : sun;
+	DirectionalLightSample other  = pickMoon ? sun  : moon;
+
+	float totalScore = sunScore + moonScore;
+	float dominance  = (totalScore > 1e-6)
+		? smoothstep(0.0, 0.35, abs(sunScore - moonScore) / totalScore)
+		: 0.0;
+
+	DominantLight res;
+	res.dirToLight = chosen.dirToLight;
+	res.radiance   = chosen.radiance;
+	res.luminance  = chosen.luminance;
+	res.dominance  = dominance;
+	res.index      = pickMoon ? 1u : 0u;
+	res.isMoon     = pickMoon;
+	res.valid      = (max(sunScore, moonScore) > 1e-6);
+	res.secondary  = other;
+	return res;
+}
+
+DominantLight getDominantDirectionalLight(uint cpuLightsIndex) {
+	return getDominantDirectionalLight(cpuLightsIndex, -1.0);
+}
+
 #endif // BRASSICA_LIGHTING_GLSL

@@ -123,21 +123,21 @@ vec3 getSpatialAmbientSH(vec3 worldPos, vec3 N) {
 #ifndef TERRAIN_OCCLUSION_DEFINED
 #define TERRAIN_OCCLUSION_DEFINED
 float calculateTerrainOcclusion(vec3 worldPos, uint minMaxIndex, uint level, uint textureDim) {
-	if (minMaxIndex == 0u) {
+	// if (minMaxIndex == 0u) {
 		return 1.0;
-	}
+	// }
 
-	const uint kMip = 4u; // ~16-texel neighborhood at this level -- cheap, still locally meaningful
+	const uint kMip = 8u; // ~16-texel neighborhood at this level -- cheap, still locally meaningful
 	float cellSize = texelSize(level) * exp2(float(kMip));
 	vec2  frac = fract(worldPos.xz / cellSize);
 
 	float h00 = sampleTerrainMinMaxMip(minMaxIndex, worldPos.xz, level, kMip, textureDim).y;
-	float h10 = sampleTerrainMinMaxMip(minMaxIndex, worldPos.xz + vec2(cellSize, 0.0), level, kMip, textureDim).y;
-	float h01 = sampleTerrainMinMaxMip(minMaxIndex, worldPos.xz + vec2(0.0, cellSize), level, kMip, textureDim).y;
-	float h11 = sampleTerrainMinMaxMip(minMaxIndex, worldPos.xz + vec2(cellSize, cellSize), level, kMip, textureDim).y;
-	float localMax = mix(mix(h00, h10, frac.x), mix(h01, h11, frac.x), frac.y);
+	// float h10 = sampleTerrainMinMaxMip(minMaxIndex, worldPos.xz + vec2(cellSize, 0.0), level, kMip, textureDim).y;
+	// float h01 = sampleTerrainMinMaxMip(minMaxIndex, worldPos.xz + vec2(0.0, cellSize), level, kMip, textureDim).y;
+	// float h11 = sampleTerrainMinMaxMip(minMaxIndex, worldPos.xz + vec2(cellSize, cellSize), level, kMip, textureDim).y;
+	// float localMax = mix(mix(h00, h10, frac.x), mix(h01, h11, frac.x), frac.y);
 
-	float heightBelowPeak = max(0.0, localMax - worldPos.y);
+	float heightBelowPeak = max(0.0, h00 - worldPos.y);
 
 	// Enclosure angle above the horizon subtended by the neighborhood's highest point; cos() of
 	// it is a cheap, bounded [0,1] stand-in for "fraction of the sky hemisphere still visible."

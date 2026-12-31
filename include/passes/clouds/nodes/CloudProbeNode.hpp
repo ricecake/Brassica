@@ -13,6 +13,7 @@
 #include "passes/biome/resources.hpp"
 #include "passes/clouds/resources.hpp"
 #include "passes/lighting/resources.hpp"
+#include "resources/core.hpp"
 #include "render/NodeCommands.hpp"
 #include "render/NodeLifecycle.hpp"
 #include "render/PipelineLibrary.hpp"
@@ -37,7 +38,7 @@ namespace brassica {
 		float         blendAlpha{0.25f};
 		float         albedoScale{0.6f};
 		float         cloudBaseReflectance{0.58f};
-		std::uint32_t pad0{0u};
+		std::uint32_t cpuLightsIndex{0u}; // repurposed from pad0 (zero struct size change)
 	};
 
 	static_assert(sizeof(CloudProbePushConstants) == 64, "CloudProbePushConstants must be 64 bytes");
@@ -54,10 +55,22 @@ namespace brassica {
 		glm::vec3     lastSunDir{0.0f, 1.0f, 0.0f};
 		glm::vec3     cameraPos{0.0f};
 		glm::vec3     sunDir{0.0f, 1.0f, 0.0f};
+		std::uint32_t lastDominantIndex{0}; // 0 = sun, 1 = moon; mirrors the shader's pick
+		bool          dominantFlipped{false};
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			cameraPos = p.cameraPosition;
 			sunDir = p.sunDir;
+
+			// Mirror the shader's dominant-light pick (lighting.glsl getDominantDirectionalLight)
+			// so a sun<->moon handoff triggers a full probe reset (blended probe would otherwise
+			// smear the old dominant light across the blend window).
+			constexpr glm::vec3 kLumWeights{0.2126f, 0.7152f, 0.0722f};
+			float sunLum  = glm::dot(glm::max(p.sunRadiance, glm::vec3(0.0f)), kLumWeights);
+			float moonLum = glm::dot(glm::max(p.moonRadiance, glm::vec3(0.0f)), kLumWeights);
+			std::uint32_t dominant = (moonLum > sunLum) ? 1u : 0u;
+			dominantFlipped = (dominant != lastDominantIndex);
+			lastDominantIndex = dominant;
 		}
 
 		void Init(const render::NodeServices& services) {
@@ -77,6 +90,7 @@ namespace brassica {
 			r.Domain(graph::ExecutionDomain::Compute);
 			r.Read<WeatherTexture>();
 			r.Read<AmbientProbeBuffer>();
+			r.Read<CpuLightsBuffer>();
 			r.Modify<CloudOverheadProbe>();
 		}
 
@@ -90,7 +104,7 @@ namespace brassica {
 
 			const float altJump = std::abs(cameraPos.y - lastCameraPos.y);
 			const float sunDot = glm::dot(glm::normalize(sunDir), glm::normalize(lastSunDir));
-			const bool  forceReset = !initialized || (altJump > 2000.0f) || (sunDot < 0.995f);
+			const bool  forceReset = !initialized || (altJump > 2000.0f) || (sunDot < 0.995f) || dominantFlipped;
 
 			const std::uint32_t curFrame = ++frameIndex;
 			CloudProbePushConstants push{
@@ -109,7 +123,7 @@ namespace brassica {
 				.blendAlpha = 0.25f,
 				.albedoScale = 0.6f,
 				.cloudBaseReflectance = 0.58f,
-				.pad0 = 0u,
+				.cpuLightsIndex = ctx.BufferIndex<CpuLightsBuffer>(),
 			};
 
 			render::ResolvedPipeline res = render::BindCompute(ctx, *pipelineLibrary, updateShader, push);

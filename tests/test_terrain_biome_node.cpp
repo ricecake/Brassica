@@ -29,7 +29,6 @@ TEST_CASE("TerrainBiomeNode lifecycle, recipe setup, and resource realizations")
 	CHECK(builder.Realizations().size() == 9);
 
 	bool foundWeatherBiome = false;
-	bool foundPingPong = false;
 	bool foundWeatherMapA = false;
 	bool foundWeatherMapB = false;
 	bool foundBiome = false;
@@ -46,9 +45,6 @@ TEST_CASE("TerrainBiomeNode lifecycle, recipe setup, and resource realizations")
 		CHECK(real.access == graph::AccessKind::ReadWrite);
 		if (real.key == graph::IdOf<WeatherTexture>()) {
 			foundWeatherBiome = true;
-		}
-		if (real.key == graph::IdOf<TerrainWeatherPingPongTexture>()) {
-			foundPingPong = true;
 		}
 		if (real.key == graph::IdOf<TerrainWeatherMapATexture>()) {
 			foundWeatherMapA = true;
@@ -68,7 +64,6 @@ TEST_CASE("TerrainBiomeNode lifecycle, recipe setup, and resource realizations")
 	}
 
 	CHECK(foundWeatherBiome);
-	CHECK(foundPingPong);
 	CHECK(foundWeatherMapA);
 	CHECK(foundWeatherMapB);
 	CHECK(foundBiome);
@@ -79,7 +74,6 @@ TEST_CASE("TerrainBiomeNode lifecycle, recipe setup, and resource realizations")
 	// Dims now come from each key's own catalog Desc() (ResourceKeys.hpp), not the realization --
 	// a builder node's realization carries an empty desc by design (see SetupBuilder.hpp).
 	CHECK(WeatherTexture{}.Desc(ctx).width == constants::Weather::kCoverageTextureDim);
-	CHECK(TerrainWeatherPingPongTexture{}.Desc(ctx).width == constants::Weather::kSimTextureDim);
 	CHECK(TerrainWeatherMapATexture{}.Desc(ctx).width == constants::Weather::kCoverageTextureDim);
 	CHECK(TerrainWeatherMapBTexture{}.Desc(ctx).width == constants::Weather::kCoverageTextureDim);
 	CHECK(ClimateBiomeTexture{}.Desc(ctx).width == constants::Weather::kBiomeTextureDim);

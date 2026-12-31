@@ -4,6 +4,7 @@
 #include "bindless.glsl"
 #include "atmosphere/common.glsl"
 #include "common.glsl"
+#include "lighting.glsl"
 #include "terrain.glsl"
 #include "helpers/cloud_density.glsl"
 #include "helpers/cloud_shadow_mapping.glsl"
@@ -21,6 +22,8 @@ layout(push_constant) uniform CloudShadowGenPushConstants {
 	uint  shadowMapStorageIdx;   // bindless index for storage image array
 	uint  climateBiomeIndex;     // sampled bindless index for climate/biome map
 	uint  effectStateIndex;      // sampled bindless index for weather effect state map
+	uint  cpuLightsIndex;        // bindless index for CpuLightsBuffer (dominant sun/moon pick)
+	uint  forceFullUpdate;       // set 1 on the frame dominant light index flips (bypass stagger)
 } push;
 
 float sampleCloudExtinction(vec3 p_cloud) {
@@ -79,24 +82,26 @@ void main() {
 	if (vox.x >= 1024 || vox.y >= 1024) return;
 
 #if CLOUD_SHADOW_ENABLE_STAGGER
-	ivec2 bayerOffsets[4] = ivec2[](ivec2(0, 0), ivec2(1, 1), ivec2(1, 0), ivec2(0, 1));
-	ivec2 currentOffset = bayerOffsets[int(uFrameIndex % 4u)];
-	if ((vox.x % 2) != currentOffset.x || (vox.y % 2) != currentOffset.y) {
-		return;
+	if (push.forceFullUpdate == 0u) {
+		ivec2 bayerOffsets[4] = ivec2[](ivec2(0, 0), ivec2(1, 1), ivec2(1, 0), ivec2(0, 1));
+		ivec2 currentOffset = bayerOffsets[int(uFrameIndex % 4u)];
+		if ((vox.x % 2) != currentOffset.x || (vox.y % 2) != currentOffset.y) {
+			return;
+		}
 	}
 #endif
 
 	const vec4 kNeutralMoments = cloudShadowQuantizeMoments(vec4(1.0));
 	float shadowExtent = push.cameraPos.w > 0.0 ? push.cameraPos.w : 320000.0;
-	float sunLen = length(push.sunDir.xyz);
 
-	if (sunLen < 0.001 || push.sunDir.y <= 0.001) {
+	DominantLight dom = getDominantDirectionalLight(push.cpuLightsIndex);
+	if (!dom.valid || dom.dirToLight.y <= 0.001) {
 		// Layer 0: (cloudStartHeight, cloudEndHeight, totalOptDepth, maxExt)
 		writeShadowTexel(vox, vec4(20000.0, -5000.0, 100.0, 0.0), kNeutralMoments);
 		return;
 	}
 
-	vec3 sunDir = push.sunDir.xyz / sunLen;
+	vec3 sunDir = dom.dirToLight; // producer and consumer now derive the exact same direction
 	float raySunY = max(sunDir.y, 0.05);
 
 	vec2 centerXZ = push.cameraPos.xz - sunDir.xz * clamp(10000.0 / raySunY, 0.0, 100000.0);

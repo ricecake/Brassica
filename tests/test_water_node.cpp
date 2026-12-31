@@ -269,10 +269,7 @@ TEST_CASE(
 									  )
 									  .front();
 
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_CLAMP", 0u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_CLAMP", 1u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_REPEAT_MIP", 2u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_REPEAT", 3u);
+		Shader::RegisterDefaultConstants();
 
 		render::PipelineLibrary pipelineLibrary(vkDevice, nullptr);
 

@@ -126,7 +126,7 @@ namespace {
 		};
 
 		FrameUBO frameUbo{};
-		frameUbo.cameraPosition = glm::vec4(0.0f, -10.0f, 0.0f, 1.0f);
+		frameUbo.cameraOffset = glm::vec4(0.0f, -10.0f, 0.0f, 1.0f);
 		result.frameUboMapped = createUboBuffer(sizeof(FrameUBO), result.frameUboBuffer, result.frameUboAllocation);
 		if (result.frameUboMapped) {
 			std::memcpy(result.frameUboMapped, &frameUbo, sizeof(FrameUBO));
@@ -317,10 +317,7 @@ TEST_CASE("Merged CloudCompositeNode (cloud + volumetric fog) executes cleanly i
 									  )
 									  .front();
 
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_CLAMP", 0u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_CLAMP", 1u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_REPEAT_MIP", 2u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_REPEAT", 3u);
+		Shader::RegisterDefaultConstants();
 
 		render::PipelineLibrary pipelineLibrary(vkDevice, nullptr);
 
@@ -360,6 +357,13 @@ TEST_CASE("Merged CloudCompositeNode (cloud + volumetric fog) executes cleanly i
 		graph.Register<graph::Import<CloudAccumulatedColor>>();
 		graph.Register<graph::Import<CloudAccumulatedTransmittance>>();
 		graph.Register<graph::Import<CloudMoments>>();
+		// VolumetricFroxelGenNode also reads the biome/climate/clustered-lighting/ambient-probe
+		// keys TerrainNode+DeferredNode+the lighting passes would own in the real frame.
+		graph.Register<graph::Import<ClimateBiomeTexture>>();
+		graph.Register<graph::Import<WeatherEffectTexture>>();
+		graph.Register<graph::Import<ClusteredLighting>>();
+		graph.Register<graph::Import<TerrainBiomeTexture>>();
+		graph.Register<graph::Import<AmbientProbeBuffer>>();
 		graph.RegisterRef(transNode);
 		graph.RegisterRef(multiNode);
 		graph.RegisterRef(skyNode);

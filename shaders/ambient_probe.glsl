@@ -62,9 +62,14 @@ vec3 evalAmbientGroundUpwelling(
 
 	// Primary un-bounced diffuse sky+cloud downwelling (kept independent of CloudOverheadProbe).
 	vec3 directDown = sunRadiance * (sunFactor * sunCloudT * kInvPi);
-	float overcastBaseLum = mix(0.10, 0.38, sunFactor) * smoothstep(-0.08, 0.08, sunUp);
+	const float kNominalSunLum = 23.21; // lum(vec3(25.0, 23.0, 20.0))
+	float lightLum   = dot(max(sunRadiance, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+	float lightScale = clamp(lightLum / kNominalSunLum, 0.0, 2.0);
+	vec3  lightTint  = (lightLum > 1e-5) ? (sunRadiance / lightLum) : vec3(1.0);
+
+	float overcastBaseLum = mix(0.10, 0.38, sunFactor) * smoothstep(-0.08, 0.08, sunUp) * lightScale;
 	vec3 overcastDown = mix(vec3(0.74, 0.80, 0.88), vec3(1.0, 0.96, 0.90), smoothstep(0.05, 0.30, sunUp))
-		* (overcastBaseLum * cloudOpacity);
+		* lightTint * (overcastBaseLum * cloudOpacity);
 	vec3 primaryDown = directDown + clearSkyDown * meanCloudT + overcastDown;
 
 	// Geometric series: 1 / (1 - rho_g * rho_c * (1 - T_bar)), clamped so extreme snow can never diverge.

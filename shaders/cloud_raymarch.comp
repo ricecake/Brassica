@@ -43,10 +43,12 @@ layout(push_constant) uniform CloudRaymarchPushConstants {
 	uint  outputWidth;
 	uint  outputHeight;
 	uint  ambientProbeIndex;
+	uint  cpuLightsIndex;
+	uint  gpuLightsIndex;
 } push;
 
-vec4 sampleCloudShadow(vec3 p) {
-	return sampleCloudShadow(push.cloudShadowIndex, p, push.sunDir.xyz, getCameraPos(), 320000.0);
+vec4 sampleCloudShadowDir(vec3 p, vec3 lightDir) {
+	return sampleCloudShadow(push.cloudShadowIndex, p, lightDir, getCameraPos(), 320000.0);
 }
 
 vec3 getTransmittance(float r, float mu) {
@@ -135,8 +137,7 @@ CloudMarchResult marchClouds(
 	vec3  worldRay,
 	float t_start,
 	float t_end,
-	vec3  sunDir,
-	vec3  sunRadiance,
+	DominantLight dom,
 	vec4  lightningPulseColor,
 	vec3  lightningGlowWorldPos,
 	vec2  pixel,
@@ -200,7 +201,7 @@ CloudMarchResult marchClouds(
 	float weatherCoverage = 0.0;
 	float weatherMoisture = 0.0;
 
-	// Step-invariant halves of the ambient terms (both only depend on sunDir/sunRadiance) --
+	// Step-invariant halves of the ambient terms (both only depend on dom.dirToLight/dom.radiance) --
 	// horizonAmbient/ambientTop below still get recomputed every step since they fold in the
 	// per-step groundUpwelling term.
 	ClimateState climate;
@@ -221,9 +222,18 @@ CloudMarchResult marchClouds(
 	float lastWeatherT = -1e9;
 	const float kWeatherUpdateInterval = 48.0;
 
-	vec3 skyAmbient = getApproximateSkyAmbient(sunDir, sunRadiance);
-	vec3 groundAmbientBase = getApproximateGroundAmbient(sunDir, sunRadiance);
-	vec3 horizonAmbient = getApproximateHorizonAmbient(sunDir, normalize(-worldRay), sunRadiance);
+	float horizonSinY = ambientHorizonSinY(getCameraPos());
+
+	vec3 probeSkyUp = evalAmbientSH(push.ambientProbeIndex, vec3(0.0, 1.0, 0.0));
+	vec3 analyticSkyAmb = getApproximateSkyAmbient(dom.dirToLight, dom.radiance);
+	vec3 analyticGndAmb = getApproximateGroundAmbient(dom.dirToLight, dom.radiance);
+	if (dom.secondary.valid && dom.secondary.luminance > 1e-4) {
+		analyticSkyAmb += getApproximateSkyAmbient(dom.secondary.dirToLight, dom.secondary.radiance);
+		analyticGndAmb += getApproximateGroundAmbient(dom.secondary.dirToLight, dom.secondary.radiance);
+	}
+	vec3 skyAmbient        = mix(analyticSkyAmb, probeSkyUp, uNightFactor);
+	vec3 groundAmbientBase = mix(analyticGndAmb, evalAmbientGroundBounce(push.ambientProbeIndex), uNightFactor);
+	vec3 horizonAmbient    = getApproximateHorizonAmbient(dom.dirToLight, normalize(-worldRay), dom.radiance);
 
 	for (int iter = 0; iter < kMaxIterations && t < t_end; iter++) {
 		vec3 p_cloud = getCameraPos() + worldRay * t;
@@ -331,16 +341,25 @@ CloudMarchResult marchClouds(
 				float opacityBoost = 1.0;
 				vec3  stepTransmittance = exp(-stepOpticalDepth * opacityBoost);
 
-				vec4  cloudShadowData     = sampleCloudShadow(p_cloud);
-				float scalarExt           = max((rgbExtinction.r + rgbExtinction.g + rgbExtinction.b) / 3.0, 1e-6);
-				vec3  extTint             = rgbExtinction / scalarExt;
-				vec3  opticalDepthToLight = cloudShadowData.b * u_cloudShadowOpticalDepthMultiplier * extTint;
+				vec3  lightDir   = dom.dirToLight;
+				vec3  lightRad   = dom.radiance;
+				vec4  cloudShadowData = sampleCloudShadowDir(p_cloud, lightDir);
+				float scalarExt  = max((rgbExtinction.r + rgbExtinction.g + rgbExtinction.b) / 3.0, 1e-6);
+				vec3  extTint    = rgbExtinction / scalarExt;
+
+				float domUp = max(lightDir.y, 0.08);
+				vec3  approxDomOD = stepDensity * ((1.0 - cloudHeightFrac) * CLOUD_LAYER_THICKNESS / domUp) * 0.12;
+				vec3  opticalDepthToLight = mix(
+					approxDomOD,
+					cloudShadowData.b * u_cloudShadowOpticalDepthMultiplier * extTint,
+					dom.dominance
+				);
 
 				float r_km = r_world / 1000.0;
-                float mu = dot(surfaceDir, sunDir);
-                vec3 atmosphereTransmittance = getTransmittance(r_km, mu);
+				float mu   = dot(surfaceDir, lightDir);
+				vec3  atmosphereTransmittance = getTransmittance(r_km, mu);
 
-				float cosTheta = dot(worldRay, sunDir);
+				float cosTheta = dot(worldRay, lightDir);
 				const int OCTAVES = 3;
 				float currentExtinction = 1.0;
 				float currentKfwd = u_cloudPhaseG1;
@@ -374,15 +393,34 @@ CloudMarchResult marchClouds(
 					currentScatChaos *= 0.5;
 				}
 
+				vec3 directLight = lightRad * atmosphereTransmittance * msScattering * u_cloudSunLightScale;
+
 				vec3 averageTerrainAlbedo = evaluateTerrainBounceAlbedo(0.0);
-				vec3 upwellingBase = sunRadiance * atmosphereTransmittance * max(0.0, sunDir.y) * averageTerrainAlbedo * (1.0 / 3.14159265);
+				vec3 upwellingBase = lightRad * atmosphereTransmittance * max(0.0, lightDir.y) * averageTerrainAlbedo * (1.0 / 3.14159265);
 				vec3 upwellingOpticalDepth = stepDensity * clamp(cloudHeightFrac, 0.0, 1.0) * 15000.0;
 				vec3 groundUpwelling = upwellingBase * exp(-upwellingOpticalDepth * 0.1);
 
 				float topLighting = smoothstep(0.1, 0.9, cloudHeightFrac);
 				float backscatterWeight = max(0.0, -cosTheta) * topLighting;
 				float isotropicPhase = 1.0 / (4.0 * 3.14159265);
-				vec3 diffuseTopBackscatter = sunRadiance * atmosphereTransmittance * max(0.0, sunDir.y) * isotropicPhase * (0.8 + 1.2 * backscatterWeight) * exp(-opticalDepthToLight);
+				vec3 diffuseTopBackscatter = lightRad * atmosphereTransmittance * max(0.0, lightDir.y) * isotropicPhase * (0.8 + 1.2 * backscatterWeight) * exp(-opticalDepthToLight);
+
+				// Secondary directional light (runs only during twilight / daytime full moon overlap)
+				if (dom.secondary.valid && dom.secondary.luminance > 1e-4 && dom.secondary.dirToLight.y > horizonSinY - 0.025) {
+					vec3  sDir  = dom.secondary.dirToLight;
+					float sUp   = max(sDir.y, 0.08);
+					vec3  secOD = stepDensity * ((1.0 - cloudHeightFrac) * CLOUD_LAYER_THICKNESS / sUp) * 0.12;
+					vec3  secT  = getTransmittance(r_km, dot(surfaceDir, sDir));
+					float secCos = dot(worldRay, sDir);
+					float secPhase = mix(isotropicPhase, dualLobeSchlick(secCos, u_cloudPhaseG1, u_cloudPhaseG2, u_cloudPhaseAlpha), 1.0 - u_cloudPhaseIsotropic);
+					vec3  secShadow = mix(
+						beerPowder(secOD, stepDensity, u_directBeerPowderScale, u_cloudPowderMultiplier, u_cloudPowderLocalScale),
+						exp(-secOD),
+						u_cloudBeerPowderMix
+					);
+					directLight   += dom.secondary.radiance * secT * secShadow * secPhase * u_cloudSunLightScale;
+					upwellingBase += dom.secondary.radiance * secT * max(0.0, sDir.y) * averageTerrainAlbedo * (1.0 / 3.14159265);
+				}
 
 				vec3 powder = vec3(1.0) - vec3(1.0) / (vec3(1.0) + (25.0 * stepDensity * u_ambientBeerPowderScale));
 
@@ -422,7 +460,6 @@ CloudMarchResult marchClouds(
 				}
 
 				vec3 smokeTint = mix(vec3(1.0), vec3(0.72, 0.68, 0.64), clamp(climate.aerosol, 0.0, 1.0));
-				vec3 directLight = sunRadiance * atmosphereTransmittance * msScattering * u_cloudSunLightScale;
 				vec3 reflectedLight = (directLight + ambientGlow + diffuseTopBackscatter * powder) * (u_cloudAlbedo * smokeTint);
 				vec3 stepScattering = reflectedLight + emissiveGlow;
 
@@ -505,8 +542,8 @@ void main() {
 			getCameraPos(), worldRay, FAKE_PLANET_RADIUS, CLOUD_LAYER_BOTTOM, CLOUD_LAYER_THICKNESS, t_s1, t_e1, t_s2, t_e2
 		);
 		if (intersection) {
-			vec3 sunDir = normalize(push.sunDir.xyz);
-			vec3 sunRadiance = push.sunRadianceAndSkyExp.xyz;
+			float horizonSinY = ambientHorizonSinY(getCameraPos());
+			DominantLight dom = getDominantDirectionalLight(push.cpuLightsIndex, horizonSinY);
 
 			// Pick the strike most likely to actually glow for THIS ray, not just the brightest
 			// one anywhere on the planet (that -- one global pulse applied to every pixel
@@ -561,8 +598,7 @@ void main() {
 					worldRay,
 					t_s1,
 					min(t_e1, surfaceDistKM),
-					sunDir,
-					sunRadiance,
+					dom,
 					lightningPulseColor,
 					lightningGlowWorldPos,
 					vec2(pixel),
@@ -579,8 +615,7 @@ void main() {
 					worldRay,
 					t_s2,
 					min(t_e2, surfaceDistKM),
-					sunDir,
-					sunRadiance,
+					dom,
 					lightningPulseColor,
 					lightningGlowWorldPos,
 					vec2(pixel),

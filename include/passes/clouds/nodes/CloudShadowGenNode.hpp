@@ -18,6 +18,7 @@
 #include "render/NodeCommands.hpp"
 #include "render/NodeLifecycle.hpp"
 #include "render/PipelineLibrary.hpp"
+#include "resources/core.hpp"
 #include "Shader.hpp"
 #include "ShaderWatcher.hpp"
 
@@ -32,6 +33,8 @@ namespace brassica {
 		std::uint32_t shadowMapStorageIdx{0};
 		std::uint32_t  climateBiomeIndex{0};
 		std::uint32_t  effectStateIndex{0};
+		std::uint32_t  cpuLightsIndex{0};
+		std::uint32_t  forceFullUpdate{0};
 	};
 
 	// Evaluates top-down atmospheric and cloud extinction, storing 5 layers per texel along the
@@ -46,6 +49,7 @@ namespace brassica {
 		ComputeShader               genShader;
 		CloudShadowGenPushConstants push{};
 		glm::vec3                   cameraPos{0.0f};
+		std::uint32_t               lastDominantIndex{0}; // 0 = sun, 1 = moon; mirrors the shader's pick
 
 		void Init(const render::NodeServices& services) {
 			pipelineLibrary = services.pipelineLibrary;
@@ -65,6 +69,16 @@ namespace brassica {
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			push.sunDir = glm::vec4(p.sunDir, 0.0f);
 			cameraPos = p.cameraPosition;
+
+			// Mirror the shader's dominant-light pick (lighting.glsl getDominantDirectionalLight:
+			// score = luminance * visibility, both fully visible here) so a sun<->moon handoff can
+			// bypass the 4-frame Bayer stagger and re-project all 1024x1024 texels immediately.
+			constexpr glm::vec3 kLumWeights{0.2126f, 0.7152f, 0.0722f};
+			float sunLum  = glm::dot(glm::max(p.sunRadiance, glm::vec3(0.0f)), kLumWeights);
+			float moonLum = glm::dot(glm::max(p.moonRadiance, glm::vec3(0.0f)), kLumWeights);
+			std::uint32_t dominant = (moonLum > sunLum) ? 1u : 0u;
+			push.forceFullUpdate = (dominant != lastDominantIndex) ? 1u : 0u;
+			lastDominantIndex = dominant;
 		}
 
 		// S4: no kPhase -- Read<WeatherTexture>() restored (catalog-converted since
@@ -79,6 +93,7 @@ namespace brassica {
 			r.Read<ClimateBiomeTexture>();
 			r.Read<WeatherEffectTexture>();
 			r.Read<TerrainMinMaxTexture>();
+			r.Read<CpuLightsBuffer>();
 		}
 
 		void Execute(graph::NodeContext& ctx) {
@@ -89,6 +104,7 @@ namespace brassica {
 			push.cameraPos = glm::vec4(cameraPos, 320000.0f);
 			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
 			push.effectStateIndex    = ctx.Index<WeatherEffectTexture>();
+			push.cpuLightsIndex       = ctx.BufferIndex<CpuLightsBuffer>();
 
 			render::ResolvedPipeline resolved = render::BindCompute(ctx, *pipelineLibrary, genShader, push);
 			if (!resolved.pipeline) {

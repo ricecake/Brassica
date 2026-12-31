@@ -86,10 +86,7 @@ TEST_CASE(
 namespace {
 
 	void RegisterBindlessSamplerConstants() {
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_CLAMP", 0u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_CLAMP", 1u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_REPEAT_MIP", 2u);
-		Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_REPEAT", 3u);
+		Shader::RegisterDefaultConstants();
 	}
 
 	// Deliberately not the real TerrainGenNode: that node also unconditionally compiles
@@ -827,8 +824,8 @@ TEST_CASE("TerrainMinMaxDownsampleNode's partial dirty-tile rebuild matches a fu
 
 		// Cycle 1: seed A, full. Establishes a real mip chain to apply a partial update against,
 		// rather than starting the partial step from an undefined image.
-		ubo->cameraPosition = glm::vec4(0.0f, 15.0f, 0.0f, 0.5f);
-		ubo->previousCameraPosition = glm::vec4(0.0f, 15.0f, 0.0f, 0.0f);
+		ubo->cameraOffset = glm::vec4(0.0f, 15.0f, 0.0f, 0.5f);
+		ubo->previousCameraOffset = glm::vec4(0.0f, 15.0f, 0.0f, 0.0f);
 		ubo->frameIndex = 0;
 		writer.isFullRebuild = true;
 		writer.seedOffset = 0.0f;
@@ -872,8 +869,8 @@ TEST_CASE("TerrainMinMaxDownsampleNode's partial dirty-tile rebuild matches a fu
 		// span (200 texels, padded to 201 for dilation) wraps the toroidal seam, while coarser
 		// layers (larger texel size) see a smaller or zero integer delta -- the mixed-delta
 		// scenario a real multi-layer clipmap actually produces on a single camera move.
-		ubo->previousCameraPosition = glm::vec4(0.0f, 15.0f, 0.0f, 0.0f);
-		ubo->cameraPosition = glm::vec4(100.0f, 15.0f, 50.0f, 0.5f);
+		ubo->previousCameraOffset = glm::vec4(0.0f, 15.0f, 0.0f, 0.0f);
+		ubo->cameraOffset = glm::vec4(100.0f, 15.0f, 50.0f, 0.5f);
 		ubo->frameIndex = 1;
 		writer.isFullRebuild = false;
 		writer.seedOffset = 100.0f;

@@ -172,9 +172,16 @@ namespace brassica {
 					_cycle.moonPhaseDays += deltaTime * _cycle.speed / 24.0f;
 				}
 
+				constexpr float kLunarInclination  = glm::radians(5.14f);
+				constexpr float kSiderealMonthDays = 27.32166f;
+
 				float phaseRad = std::fmod(_cycle.moonPhaseDays, _cycle.lunarMonth) / _cycle.lunarMonth * glm::two_pi<float>();
-				float deltaMoon = deltaSun * std::cos(phaseRad);
-				float Hmoon = Hsun - phaseRad + glm::radians(_cycle.moonOffset * 15.0f);
+				if (phaseRad < 0.0f) {
+					phaseRad += glm::two_pi<float>();
+				}
+				float siderealRad = std::fmod(_cycle.moonPhaseDays, kSiderealMonthDays) / kSiderealMonthDays * glm::two_pi<float>();
+				float deltaMoon   = deltaSun * std::cos(phaseRad) + kLunarInclination * std::sin(siderealRad);
+				float Hmoon       = Hsun - phaseRad + glm::radians(_cycle.moonOffset * 15.0f);
 
 				glm::vec3 moonDir;
 				moonDir.x = -std::cos(deltaMoon) * std::sin(Hmoon);
@@ -204,8 +211,11 @@ namespace brassica {
 				_lights[0].color = glm::vec3(2.5f, 2.3f, 2.0f);
 				_lights[0].baseIntensity = 10.0f * sunFade;
 
-				float cosPhase = glm::dot(sunDir, moonDir);
-				float phase = glm::clamp((-cosPhase + 1.0f) * 0.5f, 0.05f, 1.0f);
+				float cosPhase   = glm::clamp(glm::dot(sunDir, moonDir), -1.0f, 1.0f);
+				float illumFrac  = glm::clamp((-cosPhase + 1.0f) * 0.5f, 0.0f, 1.0f);
+				float phaseAngle = std::acos(glm::clamp(-cosPhase, -1.0f, 1.0f)); // 0 = full, pi = new
+				float surge      = 1.0f + 0.5f * std::exp(-phaseAngle * 4.0f);
+				float phase      = (std::pow(illumFrac, 2.5f) * surge) / 1.5f;
 
 				const float     lunarAlbedo = _cycle.lunarAlbedo;
 				const glm::vec3 lunarTint = _cycle.moonTint;
@@ -219,10 +229,10 @@ namespace brassica {
 				_cycle.nightFactor = glm::smoothstep(0.1f, -0.1f, sunVis);
 
 				const glm::vec3 airglow{0.0008f, 0.0015f, 0.0022f};
-				glm::vec3       dayAmbient{0.2f, 0.2f, 0.25f};
-				glm::vec3       nightAmbient = airglow + dayAmbient * 0.15f +
-					_lights[1].color * 0.3f * std::max(0.0f, moonVis);
-				float ambientFactor = std::clamp(sunVis * 5.0f + 0.5f, 0.0f, 1.0f);
+				const glm::vec3 dayAmbient{0.2f, 0.2f, 0.25f};
+				const float     moonElev = std::max(0.0f, moonVis);
+				const glm::vec3 nightAmbient = airglow + _lights[1].color * _lights[1].baseIntensity * 0.25f * moonElev;
+				const float     ambientFactor = std::clamp(sunVis * 5.0f + 0.5f, 0.0f, 1.0f);
 				_ambientLight = glm::mix(nightAmbient, dayAmbient, ambientFactor);
 			}
 		}
@@ -390,5 +400,39 @@ namespace brassica {
 		SyncBufferNode();
 		frameGraph.RegisterRef(m_bufferNode);
 	}
+
+	DominantLightInfo LightManager::GetDominantDirectionalLight(const glm::vec3& cameraPosition) const {
+		constexpr float kR = FAKE_PLANET_RADIUS;
+		const float alt = std::max(0.0f, cameraPosition.y);
+		const float horizonSinY = -std::sqrt(alt * (2.0f * kR + alt)) / (kR + alt);
+		const glm::vec3 kLum(0.2126f, 0.7152f, 0.0722f);
+
+		auto evalSlot = [&](uint32_t idx) {
+			DominantLightInfo s{};
+			s.index = idx;
+			if (idx >= _lights.size()) return s;
+			const glm::vec3 raw = -_lights[idx].direction;
+			const float len = glm::length(raw);
+			s.dirToLight = (len > 1e-6f) ? (raw / len) : glm::vec3(0.0f, 1.0f, 0.0f);
+			s.radiance   = glm::max(_lights[idx].color, glm::vec3(0.0f)) * std::max(_lights[idx].intensity, 0.0f);
+			s.luminance  = glm::dot(s.radiance, kLum);
+			s.valid      = (s.luminance > 1e-6f);
+			return s;
+		};
+
+		const auto sun  = evalSlot(0);
+		const auto moon = evalSlot(1);
+		const float sunScore  = sun.luminance  * glm::smoothstep(horizonSinY - 0.025f, horizonSinY + 0.015f, sun.dirToLight.y);
+		const float moonScore = moon.luminance * glm::smoothstep(horizonSinY - 0.025f, horizonSinY + 0.015f, moon.dirToLight.y);
+
+		const bool pickMoon = (moonScore > sunScore);
+		DominantLightInfo out = pickMoon ? moon : sun;
+		out.isMoon = pickMoon;
+		const float total = sunScore + moonScore;
+		out.dominance = (total > 1e-6f) ? glm::smoothstep(0.0f, 0.35f, std::abs(sunScore - moonScore) / total) : 0.0f;
+		out.valid = (std::max(sunScore, moonScore) > 1e-6f);
+		return out;
+	}
+
 
 } // namespace brassica

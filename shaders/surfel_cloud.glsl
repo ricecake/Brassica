@@ -78,10 +78,13 @@ bool intersectCloudShell(
 }
 
 // Returns vec4(L_cloud_inscatter.rgb, T_cloud).
+// Radiance-aware core: lightRadiance drives both tint and brightness scaling
+// (nominal sun lum is 23.21, so a full moon at ~2.8 dims the deck accordingly).
 vec4 evalAnalyticCloudShell(
 	vec3  origin,
 	vec3  dir,
-	vec3  sunDir,
+	vec3  lightDir,
+	vec3  lightRadiance,
 	uint  weatherIndex,
 	float baseAlt,
 	float topAlt,
@@ -119,8 +122,8 @@ vec4 evalAnalyticCloudShell(
 	float transmittance = exp(-tau);
 	float opacity = 1.0 - transmittance;
 
-	float sunUp = max(dot(midUp, sunDir), 0.0);
-	float cosTheta = dot(dir, sunDir);
+	float sunUp = max(dot(midUp, lightDir), 0.0);
+	float cosTheta = dot(dir, lightDir);
 	// Soft clamped dual-lobe HG approximation (avoids bright fireflies near sun disk).
 	float g = 0.55;
 	float phase = 0.25 + 0.75 * clamp((1.0 - g * g) / pow(max(1.0 + g * g - 2.0 * g * cosTheta, 0.15), 1.5), 0.0, 3.0);
@@ -130,26 +133,60 @@ vec4 evalAnalyticCloudShell(
 	float tauOverhead = coverage * extinction / max(sunUp, 0.15);
 
 	float viewTopness = smoothstep(baseAlt, topAlt, originAlt);
-	vec3  sunTint = mix(vec3(1.0, 0.72, 0.45), vec3(1.0, 0.98, 0.95), smoothstep(0.02, 0.25, sunUp));
+	const float kNominalSunLum = 23.21; // lum(vec3(25.0, 23.0, 20.0))
+	float lightLum   = dot(max(lightRadiance, vec3(0.0)), vec3(0.2126, 0.7152, 0.0722));
+	float lightScale = clamp(lightLum / kNominalSunLum, 0.0, 2.0);
+	vec3  lightTint  = (lightLum > 1e-5) ? (lightRadiance / lightLum) : vec3(1.0);
+	vec3 sunTint = mix(vec3(1.0, 0.72, 0.45), vec3(1.0, 0.98, 0.95), smoothstep(0.02, 0.25, sunUp)) * lightTint;
 
 	// Above deck: sunlit white tops. Below deck: multi-scattered cool/neutral overcast base.
 	float topLit = sunUp * mix(0.45, 1.15, phase * 0.4);
 	float baseLit = mix(0.14, 0.48, exp(-tauOverhead * 0.35)) * (0.25 + 0.75 * sunUp) * (0.65 + 0.35 * phase);
-	float baseTwilight = smoothstep(-0.08, 0.05, dot(midUp, sunDir));
+	float baseTwilight = smoothstep(-0.08, 0.05, dot(midUp, lightDir));
 	float baseProximity = exp(-2.5 * clamp((midAlt - baseAlt) / deckThick, 0.0, 1.0));
 	vec3  baseUpwelling = groundUpwelling * (cloudBaseReflectance * baseProximity);
 	vec3  cloudColor = mix(vec3(0.74, 0.80, 0.88), sunTint, mix(0.35, 0.95, viewTopness));
-	float lumFactor = mix(baseLit * baseTwilight, topLit, viewTopness) * powder * albedoScale;
+	float lumFactor = mix(baseLit * baseTwilight, topLit, viewTopness) * powder * albedoScale * lightScale;
 	vec3  totalScatter = (cloudColor * lumFactor + baseUpwelling * powder) * opacity;
 
 	return vec4(totalScatter, transmittance);
+}
+
+// Legacy 11-arg overload — sun radiance assumed (25, 23, 20).
+vec4 evalAnalyticCloudShell(
+	vec3  origin,
+	vec3  dir,
+	vec3  lightDir,
+	uint  weatherIndex,
+	float baseAlt,
+	float topAlt,
+	float extinction,
+	float maxDist,
+	float albedoScale,
+	vec3  groundUpwelling,
+	float cloudBaseReflectance
+) {
+	return evalAnalyticCloudShell(
+		origin,
+		dir,
+		lightDir,
+		vec3(25.0, 23.0, 20.0),
+		weatherIndex,
+		baseAlt,
+		topAlt,
+		extinction,
+		maxDist,
+		albedoScale,
+		groundUpwelling,
+		cloudBaseReflectance
+	);
 }
 
 // Overload without ground upwelling for simple shadow transmittance queries.
 vec4 evalAnalyticCloudShell(
 	vec3  origin,
 	vec3  dir,
-	vec3  sunDir,
+	vec3  lightDir,
 	uint  weatherIndex,
 	float baseAlt,
 	float topAlt,
@@ -160,7 +197,8 @@ vec4 evalAnalyticCloudShell(
 	return evalAnalyticCloudShell(
 		origin,
 		dir,
-		sunDir,
+		lightDir,
+		vec3(25.0, 23.0, 20.0),
 		weatherIndex,
 		baseAlt,
 		topAlt,

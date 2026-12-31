@@ -43,6 +43,8 @@ namespace brassica {
 		std::uint32_t outputHeight{0};
 
 		std::uint32_t ambientProbeIndex{0};
+		std::uint32_t cpuLightsIdx{0};
+		std::uint32_t gpuLightsIdx{0};
 	};
 
 	// Raymarches CloudDetailVolume into CloudColor/CloudTransmittance (the visible result) and
@@ -92,6 +94,8 @@ namespace brassica {
 			r.Read<SkyViewLUT>();
 			r.Read<CloudShadowMap>();
 			r.Read<WeatherTexture>();
+			r.Read<CpuLightsBuffer>();
+			r.Read<GpuLightsBuffer>();
 			// Reads shaders/lighting.glsl's LightningStrikePool directly now (ray-distance-based
 			// glow localization, climate_ca.comp/cloud_raymarch.comp), not the reserved
 			// GpuLightsBuffer light-slot range -- those are for terrain/fog lighting instead.
@@ -122,6 +126,8 @@ namespace brassica {
 			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
 			push.effectStateIndex    = ctx.Index<WeatherEffectTexture>();
 			push.ambientProbeIndex   = ctx.BufferIndex<AmbientProbeBuffer>();
+			push.cpuLightsIdx = ctx.BufferIndex<CpuLightsBuffer>();
+			push.gpuLightsIdx = ctx.BufferIndex<GpuLightsBuffer>();
 
 			push.outputWidth = width;
 			push.outputHeight = height;

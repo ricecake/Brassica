@@ -35,8 +35,8 @@ namespace brassica {
 		float         cloudAlbedoScale{0.6f};
 		float         cloudBaseReflectance{0.58f};
 		float         groundBounceScale{1.0f};
-		std::uint32_t pad0{0u};
-		std::uint32_t pad1{0u};
+		float         airglowStrength{0.0016f}; // mirrors sky.frag kAirglowStrength
+		float         auroraStrength{0.032f};  // mirrors sky.frag kAuroraStrength
 	};
 
 	static_assert(sizeof(AmbientProbeReducePushConstants) == 64, "AmbientProbeReducePushConstants must be 64 bytes");
@@ -87,8 +87,8 @@ namespace brassica {
 				.cloudAlbedoScale = 0.6f,
 				.cloudBaseReflectance = 0.58f,
 				.groundBounceScale = 1.0f,
-				.pad0 = 0u,
-				.pad1 = 0u,
+				.airglowStrength = 0.0016f, // mirrors sky.frag kAirglowStrength
+				.auroraStrength = 0.032f,  // mirrors sky.frag kAuroraStrength
 			};
 
 			render::ResolvedPipeline res = render::BindCompute(ctx, *pipelineLibrary, reduceShader, push);

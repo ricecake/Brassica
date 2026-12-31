@@ -16,10 +16,7 @@ TEST_CASE("deferred.vert/deferred.frag compile to valid SPIR-V against the real 
 	// bindless.glsl's BRASSICA_SAMPLER_* macros need these registered before compiling, exactly
 	// as Engine::InitGlobalDescriptors does for real -- unregistered, the shader would compile
 	// with the literal "[[BRASSICA_SAMPLER_NEAREST_CLAMP]]" tokens still in the source and fail.
-	Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_CLAMP", 0u);
-	Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_CLAMP", 1u);
-	Shader::RegisterConstant("BRASSICA_SAMPLER_LINEAR_REPEAT_MIP", 2u);
-	Shader::RegisterConstant("BRASSICA_SAMPLER_NEAREST_REPEAT", 3u);
+	Shader::RegisterDefaultConstants();
 
 	VertexShader   vert;
 	FragmentShader frag;

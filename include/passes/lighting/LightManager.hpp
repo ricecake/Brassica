@@ -12,6 +12,16 @@
 
 namespace brassica {
 
+	struct DominantLightInfo {
+		glm::vec3 dirToLight{0.0f, 1.0f, 0.0f};
+		glm::vec3 radiance{0.0f};
+		float     luminance{0.0f};
+		float     dominance{0.0f};
+		uint32_t  index{0};
+		bool      isMoon{false};
+		bool      valid{false};
+	};
+
 	class LightManager: public ILightManager {
 	public:
 		LightManager();
@@ -167,6 +177,8 @@ namespace brassica {
 		// genuinely changed since the last call, so an idle frame with the cycle paused and no
 		// lights added/removed/mutated uploads nothing at all.
 		void RegisterBufferNode(graph::Graph& frameGraph);
+
+		DominantLightInfo GetDominantDirectionalLight(const glm::vec3& cameraPosition) const;
 
 	private:
 		void SyncBufferNode();
