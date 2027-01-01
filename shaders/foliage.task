@@ -23,7 +23,7 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 #define MAX_UNDERSTORY_LODS   6u
 
 layout(push_constant) uniform FoliagePushConstants {
-	uvec4 gridParams; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
+	uvec3 gridParams; // x = numLODs, y = tilesPerRow, z = totalTiles (foliage's own tile grid)
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	uint  terrainBiomeIndex;
@@ -48,7 +48,6 @@ layout(push_constant) uniform FoliagePushConstants {
 	uint  foliageBiomeTableIndex;
 	float baseScale;
 	float waterLevel;
-	uint  terrainNumLevels;
 	uint  foliageFlags; // bit 0: terrain occlusion culling, bits 1..2: foliageType
 	uint  hizIndex;
 	float grassMaxExtent;
@@ -249,7 +248,7 @@ void main() {
 			}
 
 			if (distToCam < maxExtent) {
-				uint  maxTerrainMip = max(params.terrainNumLevels, 1u) - 1u;
+				uint  maxTerrainMip = max(TerrainLodLevels, 1u) - 1u;
 				uint  minMaxLevel   = min(lodLevel, maxTerrainMip);
 				float yMinPad       = isGrass ? 5.0 : 15.0;
 				float yMaxPad       = isGrass ? 40.0 : 25.0;
@@ -257,7 +256,7 @@ void main() {
 				float yMin = -200.0 - getCameraPos().y;
 				float yMax = 1500.0 - getCameraPos().y;
 				if (params.minMaxIndex > 0u) {
-					vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, patchCenterWorld, minMaxLevel, params.gridParams.w);
+					vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, patchCenterWorld, minMaxLevel, TerrainTextureDim);
 					yMin = minMax.x - yMinPad - getCameraPos().y;
 					yMax = minMax.y + yMaxPad - getCameraPos().y;
 				}
@@ -271,13 +270,13 @@ void main() {
 				if (isAABBVisible(relMinB, relMaxB, viewProjRel, frustumPad, nearPad)) {
 					float dropOff = terrainDropOff(patchCenterWorld);
 
-					float clipHalfExtent0 = 0.5 * float(params.gridParams.w) * baseTexel;
+					float clipHalfExtent0 = 0.5 * float(TerrainTextureDim) * baseTexel;
 					float chebyshevDist   = max(abs(patchCenterRel.x), abs(patchCenterRel.y));
 					uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
 					uint  sampleLOD       = clamp(max(lodLevel, minValidLOD), 0u, maxTerrainMip);
 
-					vec4  terrainBiomeSample = sampleTerrainBiome(params.terrainBiomeIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
-					vec4  terrainSample      = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
+					vec4  terrainBiomeSample = sampleTerrainBiome(params.terrainBiomeIndex, patchCenterWorld, sampleLOD, TerrainTextureDim);
+					vec4  terrainSample      = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, TerrainTextureDim);
 					float terrainHeight      = terrainSample.r - dropOff;
 					vec3  terrainNormal      = octahedralUVToDirection(terrainSample.ba);
 					if (any(isnan(terrainNormal)) || dot(terrainNormal, terrainNormal) < 0.01) {
@@ -333,8 +332,8 @@ void main() {
 							float occSlack     = patchRadius * 2.0 + (isGrass ? 10.0 : 25.0);
 							TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(
 								params.minMaxIndex,
-								params.gridParams.w,
-								params.terrainNumLevels,
+								TerrainTextureDim,
+								TerrainLodLevels,
 								occWaterY
 							);
 							if (isAABBOccludedByTerrain(occCtx, tightMinB + getCameraPos(), tightMaxB + getCameraPos(), occSlack)) {

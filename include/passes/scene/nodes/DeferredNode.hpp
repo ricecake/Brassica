@@ -29,12 +29,6 @@ namespace brassica {
 	class ShaderWatcher;
 
 	struct DeferredPushConstants {
-		glm::uvec4 gridParams{
-			constants::Class::Terrain::DefaultMaxLODs,
-			constants::Class::Terrain::MeshletsPerRow,
-			constants::Class::Terrain::TotalMeshlets,
-			constants::Class::Terrain::MapDim
-		}; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 		std::uint32_t gPositionIndex{0};
 		std::uint32_t gNormalIndex{0};
 		std::uint32_t gAlbedoIndex{0};
@@ -102,7 +96,6 @@ namespace brassica {
 		}
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
-			push.gridParams = p.terrainGridParams;
 			if (ServiceLocator::Instance().Has<ILightManager>()) {
 				auto lightManager = ServiceLocator::Instance().Get<ILightManager>();
 				enableGTAO = lightManager->IsGTAOEnabled();

@@ -10,7 +10,6 @@ layout(local_size_x = 11, local_size_y = 11, local_size_z = 1) in;
 layout(triangles, max_vertices = 141, max_primitives = 240) out;
 
 layout(push_constant) uniform TerrainPushConstants {
-	uvec4 gridParams; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	uint terrainBiomeIndex;
@@ -52,7 +51,7 @@ void main() {
 	uint ly          = gl_LocalInvocationID.y;
 	uint vertexIndex = ly * 11 + lx;
 
-	uint meshletsPerRow = params.gridParams.y;
+	uint meshletsPerRow = TerrainMeshletsPerRow;
 	uint cx             = payload.childXY[taskIndex] & 0xFFFFu;
 	uint cy             = payload.childXY[taskIndex] >> 16u;
 	uint macroColRow    = payload.macroColRow[taskIndex];
@@ -71,7 +70,7 @@ void main() {
 	vec2  morphedWorldXZ = cameraSnapForMorph + pureGridOffset + localPos;
 
 	float alpha = 0.0;
-	if (morphLOD < params.gridParams.x - 1 && outerDist > 0.0) {
+	if (morphLOD < TerrainLodLevels - 1u && outerDist > 0.0) {
 		float morphWidth  = 2.0 * parentTexelSize;
 		float morphStart  = max(0.0, outerDist - morphWidth);
 		vec2  snappedRel  = pureGridOffset + localPos;
@@ -83,12 +82,12 @@ void main() {
 		}
 	}
 
-	vec4  texSample = sampleTerrainClipmap(params.clipmapIndex, morphedWorldXZ, morphLOD, params.gridParams.w);
+	vec4  texSample = sampleTerrainClipmap(params.clipmapIndex, morphedWorldXZ, morphLOD, TerrainTextureDim);
 	float height    = texSample.r;
 	vec3  normal    = octahedralUVToDirection(texSample.ba);
 
 	if (alpha > 0.0) {
-		vec4 texNext = sampleTerrainClipmap(params.clipmapIndex, morphedWorldXZ, morphLOD + 1, params.gridParams.w);
+		vec4 texNext = sampleTerrainClipmap(params.clipmapIndex, morphedWorldXZ, morphLOD + 1, TerrainTextureDim);
 		height       = mix(height, texNext.r - 0.01, alpha);
 		normal       = normalize(mix(normal, octahedralUVToDirection(texNext.ba), alpha));
 	}
@@ -126,7 +125,7 @@ void main() {
 	float substrate       = 0.0;
 
 	if (params.terrainBiomeIndex > 0u) {
-		vec4 biomeSample = sampleTerrainBiome(params.terrainBiomeIndex, morphedWorldXZ, morphLOD, params.gridParams.w);
+		vec4 biomeSample = sampleTerrainBiome(params.terrainBiomeIndex, morphedWorldXZ, morphLOD, TerrainTextureDim);
 		geoBiome        = biomeSample.r;
 		localWaterLevel = biomeSample.g - dropOff;
 		ridgeMap        = biomeSample.b;

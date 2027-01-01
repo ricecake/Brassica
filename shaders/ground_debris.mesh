@@ -11,14 +11,13 @@ layout(local_size_x = 9, local_size_y = 9, local_size_z = 1) in;
 layout(triangles, max_vertices = 81, max_primitives = 128) out;
 
 layout(push_constant) uniform GroundDebrisPushConstants {
-	uvec4 gridParams;        // x = tilesPerSide, y = totalTiles, z = reserved, w = textureDim
-	vec4  cameraPos;         // camera world position xyz, w = camera altitude above ground
+	uvec3 gridParams;        // x = tilesPerSide, y = totalTiles, z = reserved
+	float altitudeAboveGround; // camera altitude above terrain (CPU-derived)
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	float maxGroundDistance; // max camera altitude above ground to render
 	float tileSize;          // world size per tile
 	float heightOffset;      // height offset above terrain
-	float time;
 	uint  terrainBiomeIndex;
 	uint  weatherStorageIdx;
 } push;
@@ -57,7 +56,7 @@ void main() {
 
 	vec4 clipSample = vec4(0.0);
 	if (push.clipmapIndex > 0u && push.clipmapIndex != 0xFFFFFFFFu) {
-		clipSample = sampleTerrainClipmap(push.clipmapIndex, vertexWorldXZ, 0u, push.gridParams.w);
+		clipSample = sampleTerrainClipmap(push.clipmapIndex, vertexWorldXZ, 0u, TerrainTextureDim);
 	}
 
 	float terrainH = clipSample.r;
@@ -79,9 +78,9 @@ void main() {
 	vec2 windDir = length(prevailingWind) > 1e-4 ? normalize(prevailingWind) : vec2(1.0, 0.0);
 
 	// High frequency ripple flutter along wind vector
-	float windRipple = phasimpleNoise(vertexWorldXZ * 4.0, windDir, push.time * 0.5);
+	float windRipple = phasimpleNoise(vertexWorldXZ * 4.0, windDir, uTime * 0.5);
 	// Secondary flutter cross-wind
-	float crossRipple = polyWave(dot(vertexWorldXZ, vec2(-windDir.y, windDir.x)) * 6.0 + push.time * 0.50) * 0.5 + 0.5;
+	float crossRipple = polyWave(dot(vertexWorldXZ, vec2(-windDir.y, windDir.x)) * 6.0 + uTime * 0.50) * 0.5 + 0.5;
 	float leafFlutter = (windRipple * 0.6 + crossRipple * 0.4 - 0.5) * 0.012;
 
 	vec3 displacedNormal = terrainNorm;
@@ -103,7 +102,7 @@ void main() {
 	outNormal[vertexIndex] = displacedNormal;
 	outUV[vertexIndex] = vertexWorldXZ;
 	// Height factor to fade debris when camera climbs
-	float altitudeFraction = clamp(1.0 - (push.cameraPos.w / max(1.0, push.maxGroundDistance)), 0.0, 1.0);
+	float altitudeFraction = clamp(1.0 - (push.altitudeAboveGround / max(1.0, push.maxGroundDistance)), 0.0, 1.0);
 	outHeightFactor[vertexIndex] = altitudeFraction;
 
 	// Emit triangle indices for the 8x8 quad grid

@@ -119,7 +119,6 @@ namespace brassica {
 	};
 
 	struct SurfelIntegratePushConstants {
-		glm::uvec4    terrainGridParams{0};
 		float         maxTraceDistScale{12.0f};
 		std::uint32_t surfelPoolIndex{0};
 		std::uint32_t momentsIndex{0};
@@ -151,7 +150,6 @@ namespace brassica {
 	};
 
 	struct SurfelRestirSpatialPushConstants {
-		glm::uvec4    terrainGridParams{0};
 		std::uint32_t surfelPoolIndex{0};
 		std::uint32_t surfelMetaIndex{0};
 		std::uint32_t gridCountsIndex{0};
@@ -235,17 +233,10 @@ namespace brassica {
 		SurfelRestirSettings  restir{};
 		glm::vec3             cameraPos{0.0f};
 		float                 fov{1.2f};
-		glm::uvec4            terrainGridParams{
-            constants::Class::Terrain::DefaultMaxLODs,
-            constants::Class::Terrain::MeshletsPerRow,
-            constants::Class::Terrain::TotalMeshlets,
-            constants::Class::Terrain::MapDim
-        };
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			cameraPos = p.cameraPosition;
 			fov = p.fov;
-			terrainGridParams = p.terrainGridParams;
 			if (ServiceLocator::Instance().Has<ILightManager>()) {
 				auto lightManager = ServiceLocator::Instance().Get<ILightManager>();
 				enabled = lightManager->IsSurfelGIEnabled();
@@ -653,7 +644,6 @@ namespace brassica {
 			// Pass 5: Indirect task-queue integration, guiding, local-light RIS & temporal ReSTIR
 			{
 				SurfelIntegratePushConstants integratePush{
-					.terrainGridParams = terrainGridParams,
 					.maxTraceDistScale = ep.maxTraceDistScale,
 					.surfelPoolIndex = surfelPoolIdx,
 					.momentsIndex = momentsIdx,
@@ -698,7 +688,6 @@ namespace brassica {
 					(restir.enabled ? 1u : 0u) |
 					((std::clamp(restir.maxAgeFrames, 1u, 64u) & 0xFFu) << 8u);
 				SurfelRestirSpatialPushConstants spPush{
-					.terrainGridParams = terrainGridParams,
 					.surfelPoolIndex = surfelPoolIdx,
 					.surfelMetaIndex = surfelMetaIdx,
 					.gridCountsIndex = gridCountsIdx,

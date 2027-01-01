@@ -10,14 +10,13 @@ layout(location = 2) in vec2 inUV;
 layout(location = 3) in float inHeightFactor;
 
 layout(push_constant) uniform GroundDebrisPushConstants {
-	uvec4 gridParams;        // x = tilesPerSide, y = totalTiles, z = reserved, w = textureDim
-	vec4  cameraPos;         // camera world position xyz, w = camera altitude above ground
+	uvec3 gridParams;        // x = tilesPerSide, y = totalTiles, z = reserved
+	float altitudeAboveGround; // camera altitude above terrain (CPU-derived)
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	float maxGroundDistance; // max camera altitude above ground to render
 	float tileSize;          // world size per tile
 	float heightOffset;      // height offset above terrain
-	float time;
 	uint  terrainBiomeIndex;
 	uint  weatherStorageIdx;
 } push;
@@ -233,7 +232,7 @@ void main() {
 	}
 
 	if (push.terrainBiomeIndex > 0u && push.terrainBiomeIndex != 0xFFFFFFFFu) {
-		vec4 biomeData = sampleTerrainBiome(push.terrainBiomeIndex, p, 0u, push.gridParams.w);
+		vec4 biomeData = sampleTerrainBiome(push.terrainBiomeIndex, p, 0u, TerrainTextureDim);
 		waterLevel = biomeData.g;
 		substrateSand = biomeData.a; // substrate map (sand/gravel vs soil)
 	}

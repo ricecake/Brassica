@@ -44,8 +44,7 @@ float evaluateDirectionalShadow(
 	uint  lightIndex,
 	uint  shadowMapIndex,
 	uint  cloudShadowIndex,
-	uint  decorTlasIndex,
-	uvec4 gridParams
+	uint  decorTlasIndex
 ) {
 	const float kPenumbra = 8.0;
 	float softNdotL = clamp(dot(N, L) * kPenumbra, 0.0, 1.0);
@@ -80,7 +79,7 @@ float evaluateDirectionalShadow(
 	// Terrain shadow map and cloud Beer shadow map are authored for the primary directional light (index 0).
 	if (lightIndex == 0u) {
 		// if (shadowMapIndex > 0u && shadowMapIndex != 0xFFFFFFFFu) {
-		// 	float raySoftShadow = evaluateTerrainShadowFromMap(shadowMapIndex, rayOrigin, L, gridParams.w);
+		// 	float raySoftShadow = evaluateTerrainShadowFromMap(shadowMapIndex, rayOrigin, L, TerrainTextureDim);
 		// 	// shadowMask = min(shadowMask, raySoftShadow);
 		// 	shadowMask *= raySoftShadow;
 		// }
@@ -117,7 +116,6 @@ LightingResult evaluateClusteredLightContributionPBR(
 	vec2  uv,
 	float aoDirectInfluence,
 	uint  minMaxIndex,
-	uvec4 gridParams, // x = numLODs, w = textureDim -- same layout as every terrain-aware pass's own push constants
 	uint  cpuLightsIndex,
 	uint  gpuLightsIndex,
 	uint  shadowMapIndex,
@@ -160,8 +158,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 				i,
 				shadowMapIndex,
 				cloudShadowIndex,
-				decorTlasIndex,
-				gridParams
+				decorTlasIndex
 			);
 			if (shadowMask <= 0.0) continue;
 
@@ -262,9 +259,9 @@ LightingResult evaluateClusteredLightContributionPBR(
 		evaluate_brdf(N, V, L, localLightMaterial, radiance, 1.0, result);
 	}
 
-	uint  numLevels = max(gridParams.x, 1u);
-	uint  terrainOccLevel = min(terrainClipmapLevelFor(frag_pos.xz, gridParams.w, gridParams.x), numLevels - 1u);
-	float terrainOcc = calculateTerrainOcclusion(frag_pos, minMaxIndex, terrainOccLevel, gridParams.w);
+	uint  numLevels = max(TerrainLodLevels, 1u);
+	uint  terrainOccLevel = min(terrainClipmapLevelFor(frag_pos.xz, TerrainTextureDim, TerrainLodLevels), numLevels - 1u);
+	float terrainOcc = calculateTerrainOcclusion(frag_pos, minMaxIndex, terrainOccLevel, TerrainTextureDim);
 
 	// 1. Minimum physically grounded airglow floor (upper atmosphere chemiluminescence)
 	const vec3 airglow = vec3(0.0008, 0.0015, 0.0022);
@@ -357,7 +354,6 @@ LightingResult evaluateClusteredLightContributionPBR(
 	vec2  uv,
 	float aoDirectInfluence,
 	uint  minMaxIndex,
-	uvec4 gridParams,
 	uint  cpuLightsIndex,
 	uint  gpuLightsIndex,
 	uint  shadowMapIndex,
@@ -368,7 +364,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 ) {
 	return evaluateClusteredLightContributionPBR(
 		frag_pos, normal, material, skyViewIndex, weatherStorageIdx, gtaoIndex, uv,
-		aoDirectInfluence, minMaxIndex, gridParams, cpuLightsIndex, gpuLightsIndex,
+		aoDirectInfluence, minMaxIndex, cpuLightsIndex, gpuLightsIndex,
 		shadowMapIndex, cloudShadowIndex, decorTlasIndex, surfelGIIndex, surfelGIIntensity, 0u
 	);
 }
@@ -383,7 +379,6 @@ LightingResult evaluateClusteredLightContributionPBR(
 	vec2  uv,
 	float aoDirectInfluence,
 	uint  minMaxIndex,
-	uvec4 gridParams,
 	uint  cpuLightsIndex,
 	uint  gpuLightsIndex,
 	uint  shadowMapIndex,
@@ -392,7 +387,7 @@ LightingResult evaluateClusteredLightContributionPBR(
 ) {
 	return evaluateClusteredLightContributionPBR(
 		frag_pos, normal, material, skyViewIndex, weatherStorageIdx, gtaoIndex, uv,
-		aoDirectInfluence, minMaxIndex, gridParams, cpuLightsIndex, gpuLightsIndex,
+		aoDirectInfluence, minMaxIndex, cpuLightsIndex, gpuLightsIndex,
 		shadowMapIndex, cloudShadowIndex, decorTlasIndex, 0u, 0.0
 	);
 }
@@ -407,20 +402,19 @@ LightingResult evaluateClusteredLightContributionPBR(
 	vec2  uv,
 	float aoDirectInfluence,
 	uint  minMaxIndex,
-	uvec4 gridParams,
 	uint  cpuLightsIndex,
 	uint  gpuLightsIndex
 ) {
 	return evaluateClusteredLightContributionPBR(
 		frag_pos, normal, material, skyViewIndex, weatherStorageIdx, gtaoIndex, uv,
-		aoDirectInfluence, minMaxIndex, gridParams, cpuLightsIndex, gpuLightsIndex,
+		aoDirectInfluence, minMaxIndex, cpuLightsIndex, gpuLightsIndex,
 		0u, 0u, 0u, 0u, 0.0
 	);
 }
 
 LightingResult evaluateClusteredLightContributionPBR(vec3 frag_pos, vec3 normal, Material material) {
 	return evaluateClusteredLightContributionPBR(
-		frag_pos, normal, material, 0u, 0u, 0u, vec2(0.5), 0.0, 0u, uvec4(0), 0u, 0u, 0u, 0u, 0u, 0u, 0.0
+		frag_pos, normal, material, 0u, 0u, 0u, vec2(0.5), 0.0, 0u, 0u, 0u
 	);
 }
 

@@ -18,10 +18,9 @@ layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 layout(push_constant) uniform VolumetricFroxelGenPushConstants {
 	vec4  camForward;  // xyz = camera forward vector, w = tanHalfFov
 	vec4  camUp;       // xyz = camera up vector, w = aspect
-	vec4  sunDir;      // xyz = sun direction, w = sun intensity
 	vec4  sunColor;    // rgb = sun color/radiance, w = phase anisotropy g
-	uvec4 indices0;    // x = scat0|scat1, y = scat2|ext0, z = ext1|ext2, w = numTerrainLevels|skyView
-	uvec4 indices1;    // x = clipmap|minMax, y = cloudShadow|weatherBiome, z = shadowMap|gridTextureDim, w = cpuLights|gpuLights
+	uvec4 indices0;    // x = scat0|scat1, y = scat2|ext0, z = ext1|ext2, w = skyView
+	uvec4 indices1;    // x = clipmap|minMax, y = cloudShadow|weatherBiome, z = shadowMap, w = cpuLights|gpuLights
 	uvec4 indices2;    // x = hizIndex|transmittanceLUTIndex, y = multiScatteringLUTIndex|climateBiome, z = weatherEffect|terrainBiome, w = ambientProbe|0
 } push;
 
@@ -80,7 +79,6 @@ const uint  FOG_OCT_SEED[NUM_FOG_OCTAVES]          = uint[](0u, 17u, 53u);
 struct FroxelIndices {
 	uint scat[3];
 	uint ext[3];
-	uint numTerrainLevels;
 	uint skyView;
 	uint minMax;
 	uint cloudShadow;
@@ -88,7 +86,6 @@ struct FroxelIndices {
 	uint climateBiome;
 	uint weatherEffect;
 	uint shadowMap;
-	uint gridTextureDim;
 	uint cpuLights;
 	uint gpuLights;
 	uint hiz;
@@ -161,13 +158,11 @@ FroxelIndices unpackFroxelIndices() {
 	idx.ext[0]             = unpackHigh16(push.indices0.y);
 	idx.ext[1]             = unpackLow16(push.indices0.z);
 	idx.ext[2]             = unpackHigh16(push.indices0.z);
-	idx.numTerrainLevels   = unpackLow16(push.indices0.w);
-	idx.skyView            = unpackHigh16(push.indices0.w);
+	idx.skyView            = push.indices0.w;
 	idx.minMax             = unpackHigh16(push.indices1.x);
 	idx.cloudShadow        = unpackLow16(push.indices1.y);
 	idx.weatherStorage     = unpackHigh16(push.indices1.y);
-	idx.shadowMap          = unpackLow16(push.indices1.z);
-	idx.gridTextureDim     = unpackHigh16(push.indices1.z);
+	idx.shadowMap          = push.indices1.z;
 	idx.cpuLights          = unpackLow16(push.indices1.w);
 	idx.gpuLights          = unpackHigh16(push.indices1.w);
 	idx.hiz                = unpackLow16(push.indices2.x);
@@ -604,7 +599,7 @@ MediumSample evaluateMediumAtPoint(
 		m.extinction    *= modBlend;
 
 		float waterSubmersionDepth = max(0.0, localWaterLevel - sampleFlatY);
-		float pathThroughWater     = waterSubmersionDepth / max(0.08, push.sunDir.y);
+		float pathThroughWater     = waterSubmersionDepth / max(0.08, uSunDirAndIntensity.y);
 		m.waterSunAttenuation      = exp(-(kWaterExtinction * kInvKmToM * u_waterScale) * pathThroughWater);
 	} else {
 		m.waterSunAttenuation = vec3(1.0);
@@ -635,7 +630,7 @@ float evaluateSunShadowTerm(
 		outCloudTransmittance = clamp(outCloudShadowData.a, 0.0, 1.0);
 		shadowTerm *= outCloudTransmittance;
 	} else if (isValidBindlessIndex(idx.shadowMap)) {
-		float softVal = evaluateTerrainShadowFromMap(idx.shadowMap, worldPos, sunDir, idx.gridTextureDim);
+		float softVal = evaluateTerrainShadowFromMap(idx.shadowMap, worldPos, sunDir, TerrainTextureDim);
 		shadowTerm *= mix(0.15, 1.0, softVal);
 	}
 
@@ -873,8 +868,8 @@ void main() {
 		push.camForward.xyz
 	);
 
-	vec3  sDir                         = normalize(push.sunDir.xyz);
-	vec3  sunRadiance                  = push.sunColor.rgb * push.sunDir.w;
+	vec3  sDir                         = normalize(uSunDirAndIntensity.xyz);
+	vec3  sunRadiance                  = push.sunColor.rgb;
 	float worldExtent                  = 2.0 * FAKE_PLANET_RADIUS * PI;
 	float sunElevation                 = max(0.0, sDir.y);
 	float lowSunFactor                 = 1.0 - smoothstep(0.0, 0.45, sunElevation);

@@ -51,8 +51,6 @@ layout(push_constant) uniform ParticleBehaviorPushConstants {
 	// consumed here (that lands with the particle-system repair pass).
 	uint  clipmapIndex;
 	uint  minMaxIndex;
-	uint  terrainTextureDim;
-	uint  terrainNumLevels;
 	float waterLevel;
 	uint  gpuLightsIndex;
 } uPush;
@@ -120,7 +118,7 @@ void main() {
 	float minAlt = sampleTerrainClipmap(
 		uPush.clipmapIndex,
 		p.position.xz,
-		terrainClipmapLevelFor(p.position.xz, uPush.terrainTextureDim, uPush.terrainNumLevels),
+		terrainClipmapLevelFor(p.position.xz, TerrainTextureDim, TerrainLodLevels),
 		TerrainTextureDim
 	).r;
 

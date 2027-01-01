@@ -9,7 +9,6 @@ layout(location = 0) in vec2 inUV;
 layout(location = 0) out vec4 outColor;
 
 layout(push_constant) uniform SkyPushConstants {
-	vec4 sunDirAndAureole;      // xyz = sunDir, w = unused (aureole strength is u_sunAureoleStrength)
 	vec4 moonDirAndCirrus;     // xyz = moonDir, w = cirrus
 	vec4 sunRadianceAndSkyExp; // xyz = sunRadiance, w = skyExposure
 	float worldScale;
@@ -183,7 +182,7 @@ void main() {
 	float r = getCameraPlanetRadiusKM();
 	float muHorizon = getPlanetHorizonMu(r);
 
-	vec3  sunDir = normalize(push.sunDirAndAureole.xyz);
+	vec3  sunDir = normalize(uSunDirAndIntensity.xyz);
 	vec3  sunRadiance = 10000*push.sunRadianceAndSkyExp.xyz;
 	float sunAureoleStrength = u_sunAureoleStrength;
 

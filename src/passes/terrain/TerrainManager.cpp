@@ -29,13 +29,11 @@ namespace brassica {
 	void TerrainManager::Init(
 		vk::Device                     dev,
 		VmaAllocator                   alloc,
-		uint32_t                       lods,
 		float                          baseTexel,
 		std::span<const std::uint32_t> concurrentFamilies
 	) {
 		device = dev;
 		allocator = alloc;
-		numLODs = lods;
 		baseTexelSize = baseTexel;
 
 		if (!device) {

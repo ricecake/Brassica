@@ -430,7 +430,6 @@ namespace brassica {
 		terrainManager.Init(
 			device,
 			allocator,
-			constants::Class::Terrain::DefaultMaxLODs,
 			constants::Class::Terrain::BaseTexelSize,
 			physicalRegistry.ConcurrentFamilies()
 		);
@@ -1325,6 +1324,8 @@ namespace brassica {
 
 			Shader::RegisterConstant("TERRAIN_TEXTURE_DIMENSION", constants::Class::Terrain::MapDim );
 			Shader::RegisterConstant("TERRAIN_LOD_LEVELS", constants::Class::Terrain::DefaultMaxLODs );
+			Shader::RegisterConstant("TERRAIN_MESHLETS_PER_ROW", constants::Class::Terrain::MeshletsPerRow);
+			Shader::RegisterConstant("TERRAIN_TOTAL_MESHLETS", constants::Class::Terrain::TotalMeshlets);
 
 		}
 
@@ -1935,12 +1936,8 @@ ubo.realDeltaTime           = realDeltaTime;
 		bindlessBindings.frameSetLayout = frameSetLayout;
 		physicalRegistry.SetGlobalDescriptorSet(bindlessBindings);
 
-		uint32_t lods = terrainManager.GetNumLODs();
-		uint32_t meshletsPerRow = constants::Class::Terrain::MeshletsPerRow;
-		uint32_t totalMeshlets = lods * meshletsPerRow * meshletsPerRow;
-
-		TerrainPushConstants terrainPush{};
-		terrainPush.gridParams = glm::uvec4(lods, meshletsPerRow, totalMeshlets, constants::Class::Terrain::MapDim);
+		// Terrain grid params are compile-time constants (constants::Class::Terrain), published
+		// to shaders via the [[TERRAIN_*]] interpolated constants -- not runtime-mutable.
 
 		bool forceRegeneration = terrainManager.ShouldForceRegeneration();
 
@@ -1973,7 +1970,6 @@ ubo.realDeltaTime           = realDeltaTime;
 			.cameraRight = camera.GetRight(),
 			.fov = camera.fov,
 			.aspectRatio = camera.aspectRatio,
-			.terrainGridParams = terrainPush.gridParams,
 			.forceRegeneration = forceRegeneration,
 			.waterColor = glm::vec3(0.05f, 0.45f, 0.85f),
 			.waterLevel = 0.0f,

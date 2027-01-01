@@ -130,21 +130,13 @@ namespace brassica {
 		VmaAllocation                  counterAllocation{nullptr};
 		VmaAllocator                   allocator{nullptr};
 		TerrainDownsamplePushConstants push{};
-		glm::uvec4                     gridParams{
-            constants::Class::Terrain::DefaultMaxLODs,
-            constants::Class::Terrain::MeshletsPerRow,
-            constants::Class::Terrain::TotalMeshlets,
-            constants::Class::Terrain::MapDim
-        };
 		bool hasUpdate{true};
 		bool forceRegeneration{true};
 
-		// Tracks whether the last dispatch actually ran a full rebuild, so a gridParams change
-		// (which reprovisions TerrainMinMaxTexture with a different layer count or width --
-		// PhysicalRegistry::ProvisionTexture's desc-mismatch path) or the very first dispatch
-		// forces a full rebuild instead of trusting coarse mips that may not exist yet.
-		bool       hasDispatched{false};
-		glm::uvec4 lastDispatchedGridParams{0, 0, 0, 0};
+		// Tracks the very first dispatch so it forces a full rebuild instead of trusting coarse
+		// mips that may not exist yet. (A gridParams-change reprovision trigger used to live here;
+		// the terrain grid dims are now compile-time constants, so reprovisioning can't happen.)
+		bool hasDispatched{false};
 
 		void Init(const render::NodeServices& services) {
 			pipelineLibrary = services.pipelineLibrary;
@@ -232,7 +224,6 @@ namespace brassica {
 		}
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
-			gridParams = p.terrainGridParams;
 			hasUpdate = p.cameraPosition != p.previousCameraPosition;
 			forceRegeneration = p.forceRegeneration;
 		}
@@ -240,8 +231,8 @@ namespace brassica {
 		// TerrainMinMaxTexture is catalog-converted (ResourceKeys.hpp, numLODs field published by
 		// TerrainGenNode::SetFrameParams every frame) -- no .Desc() needed here. That's what used
 		// to make this node's hand-built desc a real, severe hazard: two nodes realizing one key
-		// with mismatched descs (a stale gridParams.x read here vs. there) silently reprovisions
-		// while in use. The catalog removes the second place that number had to be read correctly.
+		// with mismatched descs silently reprovision while in use. The catalog removes the second
+		// place that number had to be read correctly.
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {
 			r.Domain(graph::ExecutionDomain::Compute);
 			r.Modify<TerrainMinMaxTexture>();
@@ -255,12 +246,10 @@ namespace brassica {
 				return;
 			}
 
-			// A gridParams change reprovisions TerrainMinMaxTexture with a different layer count or
-			// width (PhysicalRegistry::ProvisionTexture's desc-mismatch path), so last frame's
-			// coarse mips are gone -- that, the very first dispatch, and an explicit
-			// forceRegeneration all mean the shader must treat every tile as dirty rather than
-			// trust a subregion rebuild against mips that may not exist.
-			bool isFullRebuild = forceRegeneration || !hasDispatched || gridParams != lastDispatchedGridParams;
+			// The very first dispatch and an explicit forceRegeneration mean the shader must
+			// treat every tile as dirty rather than trust a subregion rebuild against mips that
+			// may not exist.
+			bool isFullRebuild = forceRegeneration || !hasDispatched;
 
 			push.srcIndex = ctx.Index<TerrainMinMaxTexture>();
 			for (std::uint32_t mip = 0; mip < kOutputMips; ++mip) {
@@ -268,7 +257,7 @@ namespace brassica {
 			}
 			push.mips = kOutputMips;
 			push.isFullRebuild = isFullRebuild ? 1u : 0u;
-			push.textureDim = gridParams.w > 0u ? gridParams.w : kDownsampleDim;
+			push.textureDim = kDownsampleDim;
 			std::uint32_t tilesPerAxis = (push.textureDim + kTileSize - 1) / kTileSize;
 
 			std::array<vk::DescriptorSetLayout, 1> extraLayouts{counterSet.layout};
@@ -285,10 +274,9 @@ namespace brassica {
 			}
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
-			vkCmd.dispatch(tilesPerAxis, tilesPerAxis, gridParams.x);
+			vkCmd.dispatch(tilesPerAxis, tilesPerAxis, constants::Class::Terrain::DefaultMaxLODs);
 
 			hasDispatched = true;
-			lastDispatchedGridParams = gridParams;
 		}
 	};
 

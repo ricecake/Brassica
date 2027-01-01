@@ -19,10 +19,10 @@ layout(push_constant) uniform PushConstants {
     vec4  emitterExtents;
     vec4  gravityAndDrag;
     vec4  colorAndIntensity;
-    vec4  sunDirAndAmbient;
     vec4  particleParams;
     vec4  simParams;
     uvec4 indicesAndViewport;
+    float fallbackAmbient;
 } pc;
 
 layout(location = 0) out vec2 outUV[];
@@ -52,9 +52,7 @@ void main() {
     uint clipmapIndex     = pc.indicesAndViewport.x & 0xFFFFu;
     uint froxelScat0Index = pc.indicesAndViewport.y & 0xFFFFu;
     uint froxelExt0Index  = (pc.indicesAndViewport.y >> 16u) & 0xFFFFu;
-    uint terrainTexDim    = pc.indicesAndViewport.z & 0xFFFFu;
-    uint terrainNumLevels = (pc.indicesAndViewport.z >> 16u) & 0xFFu;
-    uint emitterFlags     = (pc.indicesAndViewport.z >> 24u) & 0xFFu;
+    uint emitterFlags     = pc.indicesAndViewport.z;
     vec2 viewportSize     = vec2(
         float(pc.indicesAndViewport.w & 0xFFFFu),
         float((pc.indicesAndViewport.w >> 16u) & 0xFFFFu)
@@ -100,8 +98,8 @@ void main() {
     spSampleTerrainHeightAndNormal(
         clipmapIndex,
         sampleWorldXZ,
-        terrainTexDim,
-        terrainNumLevels,
+        TerrainTextureDim,
+        TerrainLodLevels,
         groundY,
         groundN
     );
@@ -150,14 +148,14 @@ void main() {
             // 4. Sample physical HDR lighting from Cascade 0 froxel grid
             vec2 uv2d = (clipCenter.xy / clipCenter.w) * 0.5 + 0.5;
             vec3 transmittanceToCam = vec3(1.0);
-            vec3 ambientFloor = vec3(0.18, 0.22, 0.26) * pc.sunDirAndAmbient.w;
+            vec3 ambientFloor = vec3(0.18, 0.22, 0.26) * pc.fallbackAmbient;
             vec3 incidentRadiance = spEvalFroxelLocalRadiance(
                 froxelScat0Index,
                 froxelExt0Index,
                 uv2d,
                 distToCam,
                 ambientFloor,
-                vec3(pc.sunDirAndAmbient.w + 1.0),
+                vec3(pc.fallbackAmbient + 1.0),
                 transmittanceToCam
             );
 

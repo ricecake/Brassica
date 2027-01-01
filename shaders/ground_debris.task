@@ -9,14 +9,13 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 #include "helpers/culling.glsl"
 
 layout(push_constant) uniform GroundDebrisPushConstants {
-	uvec4 gridParams;        // x = tilesPerSide, y = totalTiles, z = reserved, w = textureDim
-	vec4  cameraPos;         // camera world position xyz, w = camera altitude above ground
+	uvec3 gridParams;        // x = tilesPerSide, y = totalTiles, z = reserved
+	float altitudeAboveGround; // camera altitude above terrain (CPU-derived)
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	float maxGroundDistance; // max camera altitude above ground to render
 	float tileSize;          // world size per tile
 	float heightOffset;      // height offset above terrain
-	float time;
 	uint  terrainBiomeIndex;
 	uint  weatherStorageIdx;
 } push;
@@ -37,7 +36,7 @@ void main() {
 	barrier();
 
 	// If camera altitude is too high above the ground, cull everything early
-	if (push.cameraPos.w > push.maxGroundDistance) {
+	if (push.altitudeAboveGround > push.maxGroundDistance) {
 		if (threadID == 0) {
 			EmitMeshTasksEXT(0, 1, 1);
 		}
@@ -62,7 +61,7 @@ void main() {
 		if (distToCam <= halfExtent + push.tileSize) {
 			float groundH = 0.0;
 			if (push.clipmapIndex > 0u && push.clipmapIndex != 0xFFFFFFFFu) {
-				groundH = sampleTerrainClipmap(push.clipmapIndex, tileCenter, 0u, push.gridParams.w).r;
+				groundH = sampleTerrainClipmap(push.clipmapIndex, tileCenter, 0u, TerrainTextureDim).r;
 			}
 
 			float dropOff = terrainDropOff(tileCenter);

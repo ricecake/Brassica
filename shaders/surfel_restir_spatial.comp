@@ -6,8 +6,7 @@
 layout(local_size_x = 4) in;
 
 layout(push_constant) uniform SurfelRestirSpatialPushConstants {
-	uvec4 terrainGridParams; // x: numLODs, y: meshletsPerRow, z: totalMeshlets, w: textureDim
-	uint  surfelPoolIndex;
+		uint  surfelPoolIndex;
 	uint  surfelMetaIndex;
 	uint  gridCountsIndex;
 	uint  gridOffsetsIndex;
@@ -56,11 +55,11 @@ bool evalSegmentVisible(vec3 origin, vec3 targetPos, float segDist) {
 		}
 	}
 
-	if (push.minMaxIndex > 0u && push.terrainGridParams.x > 0u) {
+	if (push.minMaxIndex > 0u && TerrainLodLevels > 0u) {
 		TerrainOcclusionContext terrainCtx = makeTerrainOcclusionContext(
 			push.minMaxIndex,
-			push.terrainGridParams.w,
-			push.terrainGridParams.x,
+			TerrainTextureDim,
+			TerrainLodLevels,
 			0.0
 		);
 		float hitDist = tMax;

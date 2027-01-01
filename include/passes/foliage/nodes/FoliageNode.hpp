@@ -22,7 +22,7 @@
 namespace brassica {
 
 	struct FoliagePushConstants {
-		glm::uvec4    gridParams{8u, 16u, 4096u, 1024u}; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
+		glm::uvec3    gridParams{8u, 16u, 4096u}; // x = numLODs, y = tilesPerRow, z = totalTiles (foliage's own tile grid)
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
 		// Reserved: TerrainBiomeTexture's per-location value is hardcoded to 0 in
@@ -52,13 +52,12 @@ namespace brassica {
 		std::uint32_t foliageBiomeTableIndex{0};
 		float         baseScale{0.5f};
 		float         waterLevel{0.0f};
-		std::uint32_t terrainNumLevels{8};
 		std::uint32_t foliageFlags{0}; // bit 0: terrain occlusion culling
 		std::uint32_t hizIndex{0};     // bindless index for History<HiZTexture>
 		float grassMaxExtent{1024.0f};
 	};
 
-	static_assert(sizeof(FoliagePushConstants) == 128, "FoliagePushConstants size must be 116 bytes");
+	static_assert(sizeof(FoliagePushConstants) == 120, "FoliagePushConstants size must be 120 bytes");
 
 	// S4: no kPhase -- see EntityNode.hpp's identical reasoning (TerrainNode's Create-before-
 	// accessor orders this node after it, and every reader of the shared GBuffer keys gets a
@@ -108,10 +107,6 @@ namespace brassica {
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			push.windTime = p.time;
-			// gridParams.w previously stayed at its hardcoded default (1088) forever -- never
-			// synced to the real terrain texture size, so foliage sampled slightly wrong texels.
-			push.gridParams.w = p.terrainGridParams.w;
-			push.terrainNumLevels = p.terrainGridParams.x;
 			push.waterLevel = p.waterLevel;
 			if (ServiceLocator::Instance().Has<IFoliageManager>()) {
 				auto mgr = ServiceLocator::Instance().Get<IFoliageManager>();

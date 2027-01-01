@@ -40,8 +40,6 @@ struct DecorGenPushConstants {
 		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t climateBiomeIndex{0};
 		std::uint32_t effectStateIndex{0};
-		std::uint32_t terrainTextureDim{2048u};
-		std::uint32_t terrainNumLods{8u};
 		float         tileSize{16.0f};
 		std::uint32_t treeModelBase{0};
 		std::uint32_t bushModelBase{0};
@@ -52,7 +50,7 @@ struct DecorGenPushConstants {
 		float         density{0.65f};
 	};
 
-	static_assert(sizeof(DecorGenPushConstants) == 80, "DecorGenPushConstants size must be 80 bytes");
+	static_assert(sizeof(DecorGenPushConstants) == 72, "DecorGenPushConstants size must be 72 bytes");
 
 	struct DecorClearPushConstants {
 		std::uint32_t blockBaseSlot{0};
@@ -69,25 +67,18 @@ struct DecorGenPushConstants {
 	// placement, not a CPU loop." ModelCullNode/ModelRenderNode need zero changes: they just see
 	// more populated slots in the same buffer they already walk.
 	//
-	// Tile size / texture dim use FoliagePushConstants' own *default* values (16.0f / 2048) --
-	// a first-pass simplification, not wired through the same dynamic NodeFrameParams path
-	// FoliageNode's own gridParams.w uses. Revisit if those are ever tuned away from their
-	// defaults in practice.
+	// Tile size uses FoliagePushConstants' own *default* value (16.0f); terrain texture dim and
+	// LOD count come from the interpolated TerrainTextureDim/TerrainLodLevels constants.
 	struct DecorPopulationNode: render::NodeRegistrar<DecorPopulationNode> {
 		render::PipelineLibrary*  pipelineLibrary = nullptr;
 		ComputeShader             genShader;
 		ComputeShader             clearShader;
 		DecorChunkAllocator       allocator;
-		std::uint32_t terrainTextureDim{2048u};
-		std::uint32_t terrainNumLods{8u};
 		DecorGenPushConstants push{};
 
 		using Roles = graph::RolePack<BiomeReader>;
 
-		void SetFrameParams(const render::NodeFrameParams& p) {
-			terrainTextureDim = p.terrainGridParams.w;
-			terrainNumLods    = p.terrainGridParams.x;
-		}
+		void SetFrameParams(const render::NodeFrameParams&) {}
 
 		void Init(const render::NodeServices& services) {
 			pipelineLibrary = services.pipelineLibrary;
@@ -182,7 +173,6 @@ struct DecorGenPushConstants {
 				push.blockBaseSlot = entry.blockBaseSlot;
 				push.instanceBufIdx = instanceBufIdx;
 				push.clipmapIndex = clipmapIdx;
-				push.terrainTextureDim = terrainTextureDim;
 				push.tileSize = kTileSize;
 				push.treeModelBase = archetypeIndices->treeBase;
 				push.bushModelBase = archetypeIndices->bushBase;

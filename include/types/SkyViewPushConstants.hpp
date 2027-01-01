@@ -7,7 +7,6 @@
 namespace brassica {
 
 	struct SkyViewPushConstants {
-		alignas(16) glm::vec3 sunDir{0.0f, 1.0f, 0.0f};
 		alignas(4) float worldScale{1.0f};
 		alignas(16) glm::vec3 sunRadiance{3.0f, 2.94f, 2.76f};
 		alignas(4) float multiScatScale{1.0f};

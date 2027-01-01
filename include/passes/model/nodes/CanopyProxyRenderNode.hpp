@@ -32,8 +32,6 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t climateBiomeIndex{0};
 		std::uint32_t effectStateIndex{0};
-		std::uint32_t terrainTextureDim{0};
-		std::uint32_t terrainNumLods{1};
 		float         tileSize{32.0f};
 		float         macroTileSize{176.0f};
 		std::int32_t  gridHalfTiles{28};
@@ -49,7 +47,7 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 		float         density{0.65f};
 	};
 
-	static_assert(sizeof(CanopyProxyPushConstants) == 92, "CanopyProxyPushConstants size must be 80 bytes");
+	static_assert(sizeof(CanopyProxyPushConstants) == 84, "CanopyProxyPushConstants size must be 84 bytes");
 
 	struct CanopyProxyRenderNode: render::NodeRegistrar<CanopyProxyRenderNode> {
 		static constexpr render::GraphicsPipelineState kPipelineState{
@@ -66,16 +64,11 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 		TaskShader                              taskShader;
 		MeshShader                              meshShader;
 		FragmentShader                          fragShader;
-		std::uint32_t terrainTextureDim{2048u};
-		std::uint32_t terrainNumLods{1u};
 		CanopyProxyPushConstants push{};
 
 		const brassica::DispatchLoaderDynamic* dls = nullptr;
 
-		void SetFrameParams(const render::NodeFrameParams& p) {
-			terrainTextureDim = p.terrainGridParams.w;
-			terrainNumLods = p.terrainGridParams.x;
-		}
+		void SetFrameParams(const render::NodeFrameParams&) {}
 
 		void Init(const render::NodeServices& services) {
 			pipelineLibrary = services.pipelineLibrary;
@@ -127,8 +120,6 @@ constexpr float kTileSize = 32.0f; // FoliagePushConstants' own default baseTile
 			push.needleMaterialIndex = archetypeIndices->needleMaterialIndex;
 			push.clipmapIndex = ctx.Index<TerrainClipmapTexture>();
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
-			push.terrainTextureDim = terrainTextureDim;
-			push.terrainNumLods = terrainNumLods;
 			push.tileSize = kTileSize;
 
 			std::array<GraphicsShader*, 3> stages{&taskShader, &meshShader, &fragShader};

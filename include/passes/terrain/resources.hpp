@@ -22,10 +22,10 @@ namespace brassica {
 	// The terrain heightmap array -- a normal pass-owned persistent resource, Created<> by
 	// TerrainGenNode every frame, like any other Lifetime::Persistent resource (re-asserting the
 	// same desc every frame is a no-op past the first -- ProvisionTexture's desc-match early
-	// return leaves the real resource untouched). numLODs is published by TerrainGenNode::
-	// SetFrameParams (it tracks terrainGridParams.x, the one piece of runtime config this desc
-	// needs beyond FrameContext). brassica::TerrainManager (passes/terrain/TerrainManager.hpp) is
-	// unrelated to this image -- it's just the CPU-side manager (numLODs/baseTexelSize config,
+	// return leaves the real resource untouched). The LOD layer count is a compile-time constant
+	// (constants::Class::Terrain::DefaultMaxLODs, via TerrainLODImage2D's default).
+	// brassica::TerrainManager (passes/terrain/TerrainManager.hpp) is
+	// unrelated to this image -- it's just the CPU-side manager (baseTexelSize config,
 	// Regenerate(), the async ground-height readback).
 	struct TerrainClipmapTexture: TerrainLODImage2D<TerrainClipmapTexture>, TerrainClipmapShape {};
 

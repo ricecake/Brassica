@@ -17,7 +17,7 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 #define MAX_FLOWERS_PER_PATCH 6u
 
 layout(push_constant) uniform FoliagePushConstants {
-	uvec4 gridParams; // x = numLODs, y = tilesPerRow, z = totalTiles, w = textureDim
+	uvec3 gridParams; // x = numLODs, y = tilesPerRow, z = totalTiles (foliage's own tile grid)
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	uint  terrainBiomeIndex;
@@ -42,7 +42,6 @@ layout(push_constant) uniform FoliagePushConstants {
 	uint  foliageBiomeTableIndex;
 	float baseScale;
 	float waterLevel;
-	uint  terrainNumLevels;
 	uint  foliageFlags; // bit 0: terrain occlusion culling
 	uint  hizIndex;
 	float grassMaxExtent;
@@ -171,13 +170,13 @@ void main() {
 			float maxUnderstoryExtent = max(min(maxHalfExtent * 0.92, max(params.lodBaseRange * 20.0, 450.0)), 1.0);
 
 			if (distToCam < maxUnderstoryExtent) {
-				uint maxTerrainMip = max(params.terrainNumLevels, 1u) - 1u;
+				uint maxTerrainMip = max(TerrainLodLevels, 1u) - 1u;
 				uint minMaxLevel   = min(lodLevel, maxTerrainMip);
 
 				float yMin = -200.0 - getCameraPos().y;
 				float yMax = 1500.0 - getCameraPos().y;
 				if (params.minMaxIndex > 0u) {
-					vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, patchCenterWorld, minMaxLevel, params.gridParams.w);
+					vec2 minMax = sampleTerrainMinMax(params.minMaxIndex, patchCenterWorld, minMaxLevel, TerrainTextureDim);
 					yMin = minMax.x - 15.0 - getCameraPos().y;
 					yMax = minMax.y + 25.0 - getCameraPos().y;
 				}
@@ -189,13 +188,13 @@ void main() {
 					float dropOff = terrainDropOff(patchCenterWorld);
 
 					float baseTexel       = (getBaseTexelSize() > 0.0) ? getBaseTexelSize() : 0.5;
-					float clipHalfExtent0 = 0.5 * float(params.gridParams.w) * baseTexel;
+					float clipHalfExtent0 = 0.5 * float(TerrainTextureDim) * baseTexel;
 					float chebyshevDist   = max(abs(patchCenterRel.x), abs(patchCenterRel.y));
 					uint  minValidLOD     = uint(ceil(max(0.0, log2(max(chebyshevDist / max(clipHalfExtent0, 1.0), 1e-6)))));
 					uint  sampleLOD       = clamp(max(lodLevel, minValidLOD), 0u, maxTerrainMip);
 
-					vec4  terrainBiomeSample = sampleTerrainBiome(params.terrainBiomeIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
-					vec4  terrainSample      = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, params.gridParams.w);
+					vec4  terrainBiomeSample = sampleTerrainBiome(params.terrainBiomeIndex, patchCenterWorld, sampleLOD, TerrainTextureDim);
+					vec4  terrainSample      = sampleTerrainClipmap(params.clipmapIndex, patchCenterWorld, sampleLOD, TerrainTextureDim);
 					float terrainHeight      = terrainSample.r - dropOff;
 					vec3  terrainNormal      = octahedralUVToDirection(terrainSample.ba);
 					if (any(isnan(terrainNormal)) || dot(terrainNormal, terrainNormal) < 0.01) {
@@ -222,8 +221,8 @@ void main() {
 						} else if (params.minMaxIndex > 0u) {
 							TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(
 								params.minMaxIndex,
-								params.gridParams.w,
-								params.terrainNumLevels,
+								TerrainTextureDim,
+								TerrainLodLevels,
 								0.0
 							);
 							float occlusionSlack = patchRadius * 2.0 + 25.0;

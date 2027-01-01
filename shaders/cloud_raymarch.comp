@@ -24,7 +24,6 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
 
 layout(push_constant) uniform CloudRaymarchPushConstants {
-	vec4  sunDir;
 	vec4  sunRadianceAndSkyExp; // xyz = sunRadiance, w = skyExposure
 	uint  gPositionIndex;
 	uint  gAlbedoIndex;

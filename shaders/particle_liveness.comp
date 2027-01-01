@@ -65,8 +65,6 @@ layout(push_constant) uniform ParticleLivenessPushConstants {
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	uint  weatherStorageIdx;
-	uint  terrainTextureDim;
-	uint  terrainNumLevels;
 } uPush;
 
 float hash1(uint n) {
@@ -159,7 +157,7 @@ vec3 toParticle = uParticles[idx].position.xyz - camPos;
 			uPush.clipmapIndex,
 			spawnPos.xz,
 			0,
-			terrainClipmapLevelFor(spawnPos.xz, uPush.terrainTextureDim, uPush.terrainNumLevels)
+			terrainClipmapLevelFor(spawnPos.xz, TerrainTextureDim, TerrainLodLevels)
 		).r;
 
 		if (pType == 0u) { // Birds: higher altitude + faster initial cruise

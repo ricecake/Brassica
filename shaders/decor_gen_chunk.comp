@@ -16,8 +16,6 @@ layout(push_constant) uniform DecorGenPushConstants {
 	uint  weatherStorageIndex;
 	uint  climateBiomeIndex;
 	uint  effectStateIndex;
-	uint  terrainTextureDim;
-	uint  terrainNumLods;
 	float tileSize;
 	uint  treeModelBase; // 0: Small Decid, 1: Med Decid, 2: Large Decid, 3: Pine, 4: Palm, 5: Cactus
 	uint  bushModelBase; // 2 variants
@@ -73,8 +71,6 @@ void main() {
 		push.weatherStorageIndex,
 		push.climateBiomeIndex,
 		push.effectStateIndex,
-		push.terrainTextureDim,
-		push.terrainNumLods,
 		push.treeRatio,
 		push.bushRatio,
 		push.rockRatio,
@@ -129,8 +125,6 @@ void main() {
 		instXZ = ev.anchorXZ + vec2(cos(theta), sin(theta)) * radius;
 		SampleDecorTerrainSurface(
 			push.clipmapIndex,
-			push.terrainTextureDim,
-			push.terrainNumLods,
 			instXZ,
 			instHeight,
 			instSlope,

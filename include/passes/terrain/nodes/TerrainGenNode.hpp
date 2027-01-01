@@ -23,12 +23,6 @@
 namespace brassica {
 
 	struct TerrainGenPushConstants {
-		glm::uvec4 gridParams{
-			constants::Class::Terrain::DefaultMaxLODs,
-			constants::Class::Terrain::MeshletsPerRow,
-			constants::Class::Terrain::TotalMeshlets,
-			constants::Class::Terrain::MapDim
-		}; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 		std::uint32_t clipmapStorageIdx{0};
 		std::uint32_t minMaxStorageIdx{0};
 		std::uint32_t biomeStorageIdx{0};
@@ -76,19 +70,8 @@ namespace brassica {
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			cameraPos = p.cameraPosition;
-			push.gridParams = p.terrainGridParams;
 			hasUpdate = p.cameraPosition != p.previousCameraPosition;
 			forceRegeneration = p.forceRegeneration || shaderChanged;
-
-			// Publishes this frame's numLODs onto all three keys' catalog instances -- the one
-			// piece of runtime config their Desc() needs beyond FrameContext (ResourceKeys.hpp).
-			// Idempotent and cheap to call every frame (Get<K> only default-constructs once).
-			if (physicalRegistry) {
-				auto& catalog = physicalRegistry->Catalog();
-				catalog.Get<TerrainClipmapTexture>().numLODs = p.terrainGridParams.x;
-				catalog.Get<TerrainMinMaxTexture>().numLODs = p.terrainGridParams.x;
-				catalog.Get<TerrainBiomeTexture>().numLODs = p.terrainGridParams.x;
-			}
 		}
 
 		// These three are genuinely Create<>, not Modify<>, despite this node running every
@@ -126,9 +109,9 @@ namespace brassica {
 			}
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
-			uint32_t          groupX = (push.gridParams.w + 15) / 16;
-			uint32_t          groupY = (push.gridParams.w + 15) / 16;
-			uint32_t          groupZ = push.gridParams.x;
+			uint32_t          groupX = (constants::Class::Terrain::MapDim + 15) / 16;
+			uint32_t          groupY = (constants::Class::Terrain::MapDim + 15) / 16;
+			uint32_t          groupZ = constants::Class::Terrain::DefaultMaxLODs;
 			vkCmd.dispatch(groupX, groupY, groupZ);
 		}
 	};

@@ -62,10 +62,9 @@ namespace brassica {
 			m_initialized = false;
 		}
 
-		State GetState() const override { return State{numLODs, baseTexelSize}; }
+		State GetState() const override { return State{baseTexelSize}; }
 
 		void SetState(const State& state) override {
-			numLODs = state.numLODs;
 			baseTexelSize = state.baseTexelSize;
 		}
 
@@ -78,7 +77,6 @@ namespace brassica {
 		void Init(
 			vk::Device                     device,
 			VmaAllocator                   allocator,
-			uint32_t                       numLODs = constants::Class::Terrain::DefaultMaxLODs,
 			float                          baseTexelSize = constants::Class::Terrain::BaseTexelSize,
 			std::span<const std::uint32_t> concurrentFamilies = {}
 		);
@@ -89,8 +87,6 @@ namespace brassica {
 		bool ShouldForceRegeneration() { return m_forceRegenerate; }
 
 		void ResetForceRegeneration() { m_forceRegenerate = false; }
-
-		uint32_t GetNumLODs() const { return numLODs; }
 
 		float GetBaseTexelSize() const { return baseTexelSize; }
 
@@ -172,9 +168,8 @@ namespace brassica {
 		glm::vec2 GetLastReadbackCamPos() const { return cachedReadbackCamPos; }
 
 	private:
-		uint32_t numLODs{constants::Class::Terrain::DefaultMaxLODs};
-		float    baseTexelSize{0.5f};
-		bool     m_forceRegenerate{true};
+		float baseTexelSize{0.5f};
+		bool  m_forceRegenerate{true};
 
 		vk::Device   device{nullptr};
 		VmaAllocator allocator{VK_NULL_HANDLE};

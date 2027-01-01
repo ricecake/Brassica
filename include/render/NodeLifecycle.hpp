@@ -46,12 +46,6 @@ namespace brassica::render {
 		glm::vec3  cameraRight{1.0f, 0.0f, 0.0f};
 		float      fov{1.2f};
 		float      aspectRatio{1.7777778f};
-		glm::uvec4 terrainGridParams{
-			constants::Class::Terrain::DefaultMaxLODs,
-			constants::Class::Terrain::MeshletsPerRow,
-			constants::Class::Terrain::TotalMeshlets,
-			constants::Class::Terrain::MapDim
-		};
 		bool      forceRegeneration{true};
 		glm::vec3 waterColor{0.05f, 0.45f, 0.85f};
 		float     waterLevel{0.0f};

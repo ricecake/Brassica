@@ -35,12 +35,6 @@ namespace brassica {
 	// prefix of a push-constant block it actually uses, and every existing field's offset is
 	// unchanged since clipmapIndex is strictly appended at the end.
 	struct TerrainPushConstants {
-		glm::uvec4 gridParams{
-			constants::Class::Terrain::DefaultMaxLODs,
-			constants::Class::Terrain::MeshletsPerRow,
-			constants::Class::Terrain::TotalMeshlets,
-			constants::Class::Terrain::MapDim
-		}; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
 		std::uint32_t terrainBiomeIndex{0};
@@ -52,7 +46,7 @@ namespace brassica {
 		float grassMaxExtent{1024.0f};
 	};
 
-	static_assert(sizeof(TerrainPushConstants) == 52, "TerrainPushConstants size must be 52 bytes");
+	static_assert(sizeof(TerrainPushConstants) == 36, "TerrainPushConstants size must be 36 bytes");
 
 	// Replaces TerrainPass: no per-node descriptor set (UpdateClipmapDescriptor and its set-1
 	// layout/pool are gone), no push-constant/descriptor mismatch between task and mesh stages --
@@ -111,9 +105,7 @@ namespace brassica {
 			fragShader.Destroy(device);
 		}
 
-		void SetFrameParams(const render::NodeFrameParams& p) {
-			push.gridParams = p.terrainGridParams;
-		}
+		void SetFrameParams(const render::NodeFrameParams& p) {}
 
 		// clearColor = {0,0,0,0}, not the default opaque black: deferred.frag reads
 		// albedo.a < 0.01 as "no terrain rendered at this pixel, show the gradient background
@@ -184,7 +176,7 @@ namespace brassica {
 			}
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
-			uint32_t          taskGroupCount = (push.gridParams.z + 31) / 32;
+			uint32_t          taskGroupCount = (constants::Class::Terrain::TotalMeshlets + 31) / 32;
 			if (dls && dls->vkCmdDrawMeshTasksEXT) {
 				vkCmd.drawMeshTasksEXT(taskGroupCount, 1, 1, *dls);
 			}

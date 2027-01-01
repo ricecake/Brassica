@@ -10,7 +10,6 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 #include "helpers/culling.glsl"
 
 layout(push_constant) uniform WaterPushConstants {
-	uvec4 gridParams; // x = numRings, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 	vec3  waterColor;
 	float waterLevel;
 	uint  gPositionIndex;
@@ -40,8 +39,8 @@ float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
 	if (params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) {
 		return 0.0;
 	}
-	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
-	return sampleTerrainBiome(params.terrainBiomeIndex, worldXZ, sampleLOD, params.gridParams.w).g;
+	uint sampleLOD = min(lodLevel, TerrainLodLevels - 1u);
+	return sampleTerrainBiome(params.terrainBiomeIndex, worldXZ, sampleLOD, TerrainTextureDim).g;
 }
 
 void main() {
@@ -55,10 +54,10 @@ void main() {
 	bool visible = false;
 	uint lodLevel = 0u;
 
-	if (meshletID < params.gridParams.z) {
-		uint meshletsPerRow = params.gridParams.y;
+	if (meshletID < TerrainTotalMeshlets) {
+		uint meshletsPerRow = TerrainMeshletsPerRow;
 		uint totalPerRing   = meshletsPerRow * meshletsPerRow;
-		uint numRings       = params.gridParams.x;
+		uint numRings       = TerrainLodLevels;
 		lodLevel            = min(meshletID / totalPerRing, numRings - 1u);
 		uint localID        = meshletID % totalPerRing;
 
@@ -113,7 +112,7 @@ void main() {
 			for (int j = 0; j < 3; j++) {
 				for (int i = 0; i < 3; i++) {
 					vec2 sampleXZ = mix(worldMinXZ, worldMaxXZ, vec2(float(i), float(j)) * 0.5);
-					vec2 minMax   = sampleTerrainMinMax(params.minMaxIndex, sampleXZ, sampleLOD, params.gridParams.w);
+					vec2 minMax   = sampleTerrainMinMax(params.minMaxIndex, sampleXZ, sampleLOD, TerrainTextureDim);
 					tileMinHeight = min(tileMinHeight, minMax.x);
 				}
 			}

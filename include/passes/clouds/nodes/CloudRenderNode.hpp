@@ -23,7 +23,6 @@
 namespace brassica {
 
 	struct alignas(16) CloudRaymarchPushConstants {
-		alignas(16) glm::vec4 sunDir{0.0f, 1.0f, 0.0f, 0.0f};
 		alignas(16) glm::vec4 sunRadianceAndSkyExp{3.0f, 2.94f, 2.76f, 1.0f};
 		std::uint32_t gPositionIndex{0};
 		std::uint32_t gAlbedoIndex{0};
@@ -46,6 +45,12 @@ namespace brassica {
 		std::uint32_t cpuLightsIdx{0};
 		std::uint32_t gpuLightsIdx{0};
 	};
+
+	// Struct-level alignas(16) rounds sizeof up: 16 + 19*4 = 92 -> 96.
+	static_assert(
+		sizeof(CloudRaymarchPushConstants) == 96,
+		"CloudRaymarchPushConstants must be exactly 96 bytes"
+	);
 
 	// Raymarches CloudDetailVolume into CloudColor/CloudTransmittance (the visible result) and
 	// CloudDepth/CloudVelocity (reprojection data for the tile-based temporal-accumulation
@@ -75,7 +80,6 @@ namespace brassica {
 		void Destroy(vk::Device device) { raymarchShader.Destroy(device); }
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
-			push.sunDir = glm::vec4(p.sunDir, 0.0f);
 			push.sunRadianceAndSkyExp = glm::vec4(p.sunRadiance, p.skyExposure);
 		}
 

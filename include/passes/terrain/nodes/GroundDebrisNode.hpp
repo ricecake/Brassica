@@ -26,19 +26,18 @@
 namespace brassica {
 
 	struct GroundDebrisPushConstants {
-		glm::uvec4 gridParams{16u, 256u, 0u, 1088u}; // x = tilesPerSide, y = totalTiles, z = reserved, w = textureDim
-		glm::vec4  cameraPos{0.0f, 0.0f, 0.0f, 0.0f}; // xyz = cam pos, w = camera altitude above ground
+		glm::uvec3 gridParams{16u, 256u, 0u}; // x = tilesPerSide, y = totalTiles, z = reserved
+		float      altitudeAboveGround{0.0f};  // camera altitude above terrain (CPU-derived)
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
 		float         maxGroundDistance{40.0f};       // max camera altitude above ground to render
 		float         tileSize{4.0f};                 // world size per tile
 		float         heightOffset{0.04f};            // height offset slightly above terrain
-		float         time{0.0f};
 		std::uint32_t terrainBiomeIndex{0};
 		std::uint32_t weatherStorageIndex{0};
 	};
 
-	static_assert(sizeof(GroundDebrisPushConstants) == 64, "GroundDebrisPushConstants size must be 64 bytes");
+	static_assert(sizeof(GroundDebrisPushConstants) == 44, "GroundDebrisPushConstants size must be 44 bytes");
 
 	struct GroundDebrisNode: render::NodeRegistrar<GroundDebrisNode> {
 		static constexpr render::GraphicsPipelineState kPipelineState{
@@ -84,21 +83,16 @@ namespace brassica {
 		}
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
-			push.cameraPos = glm::vec4(p.cameraPosition, 0.0f);
-			push.time = p.time;
-			push.gridParams.w = p.terrainGridParams.w;
-
 			float groundHeight = 0.0f;
 			if (ServiceLocator::HasInstance() && ServiceLocator::Instance().Has<TerrainManager>()) {
 				auto terrain = ServiceLocator::Instance().Get<TerrainManager>();
 				groundHeight = terrain->GetCachedGroundHeight(glm::vec2(p.cameraPosition.x, p.cameraPosition.z), 0.0f);
 			}
 
-			float altitudeAboveGround = std::max(0.0f, p.cameraPosition.y - groundHeight);
-			push.cameraPos.w = altitudeAboveGround;
+			push.altitudeAboveGround = std::max(0.0f, p.cameraPosition.y - groundHeight);
 
 			// Node is active when camera is within proximity to the ground
-			active = (altitudeAboveGround <= push.maxGroundDistance + 10.0f);
+			active = (push.altitudeAboveGround <= push.maxGroundDistance + 10.0f);
 		}
 
 		void Setup(graph::SetupBuilder& r, const graph::FrameContext&) {

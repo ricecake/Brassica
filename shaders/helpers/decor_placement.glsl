@@ -44,17 +44,15 @@ float FbmGrove2D(vec2 worldXZ) {
 
 void SampleDecorTerrainSurface(
 	uint      clipmapIndex,
-	uint      terrainTextureDim,
-	uint      terrainNumLods,
 	vec2      worldXZ,
 	out float height,
 	out float slope,
 	out vec3  normal
 ) {
-	uint  numLevels = max(terrainNumLods, 1u);
-	uint  mip       = min(terrainClipmapLevelFor(worldXZ, terrainTextureDim, numLevels), numLevels - 1u);
+	uint  numLevels = TerrainLodLevels;
+	uint  mip       = min(terrainClipmapLevelFor(worldXZ, TerrainTextureDim, numLevels), numLevels - 1u);
 
-	vec4 clipVal = sampleTerrainClipmap(clipmapIndex, worldXZ, mip, terrainTextureDim);
+	vec4 clipVal = sampleTerrainClipmap(clipmapIndex, worldXZ, mip, TerrainTextureDim);
 	height = clipVal.r - terrainDropOff(worldXZ);
 	normal    = octahedralUVToDirection(clipVal.ba);
 	slope     = length(normal.xz);
@@ -84,8 +82,6 @@ DecorClumpEval EvaluateDecorClump(
 	uint  weatherStorageIdx,
 	uint  climateBiomeIndex,
 	uint  effectStateIndex,
-	uint  terrainTextureDim,
-	uint  terrainNumLods,
 	float treeRatio,
 	float bushRatio,
 	float rockRatio,
@@ -111,8 +107,6 @@ DecorClumpEval EvaluateDecorClump(
 
 	SampleDecorTerrainSurface(
 		clipmapIndex,
-		terrainTextureDim,
-		terrainNumLods,
 		outEval.anchorXZ,
 		outEval.anchorHeight,
 		outEval.anchorSlope,

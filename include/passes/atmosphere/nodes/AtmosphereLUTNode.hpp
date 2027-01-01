@@ -192,7 +192,6 @@ namespace brassica {
 		void Destroy(vk::Device device) { shader.Destroy(device); }
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
-			push.sunDir = p.sunDir;
 			push.worldScale = p.worldScale;
 			push.sunRadiance = p.sunRadiance;
 			push.multiScatScale = p.multiScatScale;

@@ -23,14 +23,13 @@ namespace brassica {
 	struct TerrainShadowPushConstants {
 		alignas(16) glm::vec4 cameraPos{0.0f};          // xyz = cameraPos, w = time
 		alignas(16) glm::vec4 sunDir{0.0f, 1.0f, 0.0f, 1.0f}; // xyz = sunDir, w = sunIntensity
-		alignas(16) glm::uvec4 gridParams{0};           // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = mapDim
 		alignas(16) glm::uvec4 indices{0xFFFFFFFFu};     // x = minMaxIndex, y = clipmapIndex, z = shadowMapStorageIdx, w = unused
 		alignas(16) glm::uvec4 cascadeLODs{1, 3, 6, 0}; // x = cascade 0 LOD (1), y = cascade 1 LOD (3), z = cascade 2 LOD (6)
 	};
 
 	static_assert(
-		sizeof(TerrainShadowPushConstants) == 80,
-		"TerrainShadowPushConstants size must be 80 bytes"
+		sizeof(TerrainShadowPushConstants) == 64,
+		"TerrainShadowPushConstants size must be 64 bytes"
 	);
 
 	// Generates a 3-layer 2D shadow map for the sun using minmax mipmap traversal.
@@ -62,7 +61,6 @@ namespace brassica {
 			cameraPos = p.cameraPosition;
 			push.cameraPos = glm::vec4(cameraPos, p.time);
 			push.sunDir = glm::vec4(p.sunDir, (p.sunRadiance.r > 0.0f || p.sunRadiance.g > 0.0f || p.sunRadiance.b > 0.0f) ? 1.0f : 0.0f);
-			push.gridParams = p.terrainGridParams;
 			push.cascadeLODs = glm::uvec4(1u, 3u, 6u, 0u);
 		}
 

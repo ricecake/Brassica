@@ -51,8 +51,6 @@ namespace brassica {
 			}
 		static void SetFrameParams(const render::NodeFrameParams& p, NodeT& node) {
 			node.push.windTime = p.time;
-			node.push.gridParams.w = p.terrainGridParams.w;
-			node.push.terrainNumLevels = p.terrainGridParams.x;
 			node.push.waterLevel = p.waterLevel;
 
 			if (!ServiceLocator::Instance().Has<IFoliageManager>()) {

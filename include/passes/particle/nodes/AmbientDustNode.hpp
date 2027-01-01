@@ -40,8 +40,6 @@ namespace brassica {
 		std::uint32_t                          emitterFlags{
 			kEmitterFlagSubpixelClamp | kEmitterFlagStochasticThin | kEmitterFlagTerrainHeightFade
 		};
-		std::uint32_t                          terrainTextureDim{1024u};
-		std::uint32_t                          terrainNumLevels{8u};
 		std::uint32_t                          froxelScat0Index{0xFFFFu};
 		std::uint32_t                          froxelExt0Index{0xFFFFu};
 		float                                  prevTime{0.0f};
@@ -84,8 +82,6 @@ namespace brassica {
 
 			push.particleParams.x = dt;
 			push.simParams.z = p.waterLevel;
-			terrainNumLevels = p.terrainGridParams.x;
-			terrainTextureDim = p.terrainGridParams.w;
 
 			push.emitterOrigin.w = kCellSizeMeters;
 			push.emitterExtents = glm::vec4(
@@ -116,7 +112,7 @@ namespace brassica {
 			push.indicesAndViewport = glm::uvec4(
 				PackIndices16(ctx.Index<TerrainClipmapTexture>(), ctx.Index<WeatherTexture>()),
 				PackIndices16(froxelScat0Index, froxelExt0Index),
-				PackTerrainDimsAndFlags(terrainTextureDim, terrainNumLevels, emitterFlags),
+				emitterFlags,
 				PackViewportSize(ctx.width, ctx.height)
 			);
 

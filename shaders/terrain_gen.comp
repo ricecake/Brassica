@@ -11,7 +11,6 @@ layout(set = 1, binding = 3, rgba32f) uniform image2DArray uImageArraysRGBA32F[]
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(push_constant) uniform PushConstants {
-	uvec4 gridParams;        // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 	uint  clipmapStorageIdx; // storage image index for TerrainClipmapTexture
 	uint  minMaxStorageIdx;  // storage image index for TerrainMinMaxTexture, mip 0
 	uint  biomeStorageIdx;   // storage image index for TerrainBiomeTexture
@@ -25,10 +24,10 @@ void main() {
 	uvec2 tile_pos = uvec2(quad_id % 8, quad_id / 8) * 2;
 	uvec3 globalId = uvec3(gl_WorkGroupID.xy * 16 + tile_pos + quad_local_pos, gl_GlobalInvocationID.z);
 
-	uint dim = push.gridParams.w;
+	uint dim = TerrainTextureDim;
 	uint lod = globalId.z;
 
-	if (globalId.x >= dim || globalId.y >= dim || lod >= push.gridParams.x) {
+	if (globalId.x >= dim || globalId.y >= dim || lod >= TerrainLodLevels) {
 		return;
 	}
 

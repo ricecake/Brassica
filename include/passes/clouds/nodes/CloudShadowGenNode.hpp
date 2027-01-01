@@ -25,9 +25,7 @@
 namespace brassica {
 
 	struct CloudShadowGenPushConstants {
-		alignas(16) glm::vec4 sunDir{0.0f, 1.0f, 0.0f, 0.0f};
 		alignas(16) glm::uvec4 volumeIndices{0};
-		alignas(16) glm::vec4 cameraPos{0.0f};
 		std::uint32_t weatherStorageIndex{0};
 		std::uint32_t minMaxIndex{0};
 		std::uint32_t shadowMapStorageIdx{0};
@@ -36,6 +34,12 @@ namespace brassica {
 		std::uint32_t  cpuLightsIndex{0};
 		std::uint32_t  forceFullUpdate{0};
 	};
+
+	// 16 (alignas(16) member forces struct alignment 16, rounding sizeof up) + 7*4 = 44 -> 48.
+	static_assert(
+		sizeof(CloudShadowGenPushConstants) == 48,
+		"CloudShadowGenPushConstants must be exactly 48 bytes"
+	);
 
 	// Evaluates top-down atmospheric and cloud extinction, storing 5 layers per texel along the
 	// sun ray from where it enters the cloud shell down to the real terrain/floor intersection
@@ -48,7 +52,6 @@ namespace brassica {
 		render::PipelineLibrary*    pipelineLibrary = nullptr;
 		ComputeShader               genShader;
 		CloudShadowGenPushConstants push{};
-		glm::vec3                   cameraPos{0.0f};
 		std::uint32_t               lastDominantIndex{0}; // 0 = sun, 1 = moon; mirrors the shader's pick
 
 		void Init(const render::NodeServices& services) {
@@ -67,9 +70,6 @@ namespace brassica {
 		void Destroy(vk::Device device) { genShader.Destroy(device); }
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
-			push.sunDir = glm::vec4(p.sunDir, 0.0f);
-			cameraPos = p.cameraPosition;
-
 			// Mirror the shader's dominant-light pick (lighting.glsl getDominantDirectionalLight:
 			// score = luminance * visibility, both fully visible here) so a sun<->moon handoff can
 			// bypass the 4-frame Bayer stagger and re-project all 1024x1024 texels immediately.
@@ -101,7 +101,6 @@ namespace brassica {
 			push.weatherStorageIndex = ctx.Index<WeatherTexture>();
 			push.minMaxIndex = ctx.Index<TerrainMinMaxTexture>();
 			push.shadowMapStorageIdx = ctx.StorageIndex<CloudShadowMap>();
-			push.cameraPos = glm::vec4(cameraPos, 320000.0f);
 			push.climateBiomeIndex     = ctx.Index<ClimateBiomeTexture>();
 			push.effectStateIndex    = ctx.Index<WeatherEffectTexture>();
 			push.cpuLightsIndex       = ctx.BufferIndex<CpuLightsBuffer>();

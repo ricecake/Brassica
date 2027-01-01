@@ -60,7 +60,6 @@ namespace brassica {
 		}
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
-			push.sunDirAndAureole = glm::vec4(p.sunDir, 0.0f);
 			push.moonDirAndCirrus = glm::vec4(p.moonDir, 0.3f);
 			push.sunRadianceAndSkyExp = glm::vec4(p.sunRadiance, p.skyExposure);
 			push.worldScale = p.worldScale;

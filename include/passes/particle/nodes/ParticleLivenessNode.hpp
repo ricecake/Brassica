@@ -39,8 +39,6 @@ namespace brassica {
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
 		std::uint32_t weatherStorageIndex{0};
-		std::uint32_t terrainTextureDim{1024};
-		std::uint32_t terrainNumLevels{8};
 	};
 
 	// S4: no kPhase -- ParticleResetNode's sole Create<> of AboveWater/UnderwaterParticle
@@ -55,15 +53,11 @@ namespace brassica {
 		ComputeShader                   compShader;
 		std::uint32_t                   maxParticles{8192};
 		float                           waterLevel{0.0f};
-		std::uint32_t                   terrainTextureDim{1024};
-		std::uint32_t                   terrainNumLevels{8};
 		detail::ParticleDescriptorSet   descriptorSet{};
 		detail::ParticleDescriptorCache descriptorCache{};
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			waterLevel = p.waterLevel;
-			terrainTextureDim = p.terrainGridParams.w;
-			terrainNumLevels = p.terrainGridParams.x;
 		}
 
 		void Init(const render::NodeServices& services) {
@@ -164,8 +158,6 @@ namespace brassica {
 				.clipmapIndex = ctx.Index<TerrainClipmapTexture>(),
 				.minMaxIndex = ctx.Index<TerrainMinMaxTexture>(),
 				.weatherStorageIndex = ctx.Index<WeatherTexture>(),
-				.terrainTextureDim = terrainTextureDim,
-				.terrainNumLevels = terrainNumLevels,
 			};
 
 			std::array<vk::DescriptorSetLayout, 1> extraLayouts{descriptorSet.layout};

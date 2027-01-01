@@ -23,7 +23,6 @@ layout(location = 9) in vec3  inPrevailingWindAndRidge; // xy=prevailingWind, z=
 layout(location = 10) in vec4 inClimateEffects;       // x=fireIntensity, y=burnScar, z=stormFront, w=lightningPropensity
 
 layout(push_constant) uniform TerrainPushConstants {
-	uvec4 gridParams; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	uint  terrainBiomeIndex;

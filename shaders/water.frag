@@ -11,7 +11,6 @@ layout(location = 2) in float inWaveCrest;
 layout(location = 0) out vec4 outColor;
 
 layout(push_constant) uniform WaterPushConstants {
-	uvec4 gridParams;
 	vec3  waterColor;
 	float waterLevel;
 	uint  gPositionIndex;
@@ -230,7 +229,6 @@ void main() {
 		vec2(0.5),
 		0.0,
 		params.minMaxIndex,
-		params.gridParams,
 		params.cpuLightsIndex,
 		params.gpuLightsIndex
 	).color;

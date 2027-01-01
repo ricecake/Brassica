@@ -33,7 +33,6 @@ namespace brassica {
 	struct VolumetricFroxelGenPushConstants {
 		alignas(16) glm::vec4 camForward{0.0f, 0.0f, -1.0f, 1.0f}; // xyz = camForward, w = tanHalfFov
 		alignas(16) glm::vec4 camUp{0.0f, 1.0f, 0.0f, 1.777f};     // xyz = camUp, w = aspect
-		alignas(16) glm::vec4 sunDir{0.0f, 1.0f, 0.0f, 1.0f};      // xyz = sunDir, w = sunIntensity
 		alignas(16) glm::vec4 sunColor{3.0f, 2.94f, 2.76f, 0.6f};  // rgb = sunColor, w = phase anisotropy g
 		// x = scat0|1, y = scat2|ext0, z = ext1|2, w = numTerrainLevels|skyView
 		alignas(16) glm::uvec4 indices0{0xFFFFFFFFu};
@@ -46,9 +45,11 @@ namespace brassica {
 	// fogParams (density/falloff/base) dropped entirely -- VolumetricLightingManager's settings
 	// now live on the shared AtmosphereUBO (u_fogDensity etc., shaders/atmosphere/common.glsl),
 	// not here. gridTextureDim moved into indices1.z's previously-unused high 16 bits.
+	// sunDir dropped: duplicates LightingUBO.sunDetails.xyz / uSunDirAndIntensity.xyz (both
+	// normalized on the CPU), and its w (sun intensity) was hardcoded 1.0 at the fill site.
 	static_assert(
-		sizeof(VolumetricFroxelGenPushConstants) == 112,
-		"VolumetricFroxelGenPushConstants must be exactly 112 bytes"
+		sizeof(VolumetricFroxelGenPushConstants) == 96,
+		"VolumetricFroxelGenPushConstants must be exactly 96 bytes"
 	);
 
 	// Manages 3 froxel grid cascades for volumetric fog, scattering, and god rays.
@@ -86,19 +87,13 @@ namespace brassica {
 			genShader.Destroy(device);
 		}
 
-		std::uint32_t gridTextureDim{0};
-		std::uint32_t numTerrainLevels{0};
-
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			cameraPos = p.cameraPosition;
 			time = p.time;
 
 			genPush.camForward = glm::vec4(p.cameraForward, std::tan(p.fov * 0.5f));
 			genPush.camUp = glm::vec4(p.cameraUp, p.aspectRatio);
-			genPush.sunDir = glm::vec4(p.sunDir, 1.0f);
 			genPush.sunColor = glm::vec4(p.sunRadiance, 0.6f); // w = anisotropy g
-			gridTextureDim = p.terrainGridParams.w;
-			numTerrainLevels = p.terrainGridParams.x;
 		}
 
 		// TerrainClipmapTexture/TerrainMinMaxTexture are now both catalog-converted (own
@@ -177,11 +172,11 @@ namespace brassica {
 			genPush.indices0.x = pack16(scat0, scat1);
 			genPush.indices0.y = pack16(scat2, ext0);
 			genPush.indices0.z = pack16(ext1, ext2);
-			genPush.indices0.w = pack16(numTerrainLevels, skyViewIndex);
+			genPush.indices0.w = skyViewIndex;
 
 			genPush.indices1.x = pack16(clipmapIndex, minMaxIndex);
 			genPush.indices1.y = pack16(cloudShadowIndex, weatherStorageIndex);
-			genPush.indices1.z = pack16(shadowMapIndex, gridTextureDim);
+			genPush.indices1.z = shadowMapIndex;
 			genPush.indices1.w = pack16(cpuLightsIndex, gpuLightsIndex);
 
 			genPush.indices2.x = pack16(hizIndex, transmittanceLUTIndex);

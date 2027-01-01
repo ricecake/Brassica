@@ -37,8 +37,6 @@ namespace brassica {
 		// check during particle motion (Stage 3).
 		std::uint32_t clipmapIndex{0};
 		std::uint32_t minMaxIndex{0};
-		std::uint32_t terrainTextureDim{1024};
-		std::uint32_t terrainNumLevels{8};
 		float         waterLevel{0.0f};
 		std::uint32_t gpuLightsIndex{0};
 	};
@@ -57,15 +55,11 @@ namespace brassica {
 		float                           cellSize{8.0f};
 
 		float                           waterLevel{0.0f};
-		std::uint32_t                   terrainTextureDim{1024};
-		std::uint32_t                   terrainNumLevels{8};
 		detail::ParticleDescriptorSet   descriptorSet{};
 		detail::ParticleDescriptorCache descriptorCache{};
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
 			waterLevel = p.waterLevel;
-			terrainTextureDim = p.terrainGridParams.w;
-			terrainNumLevels = p.terrainGridParams.x;
 		}
 
 		void Init(const render::NodeServices& services) {
@@ -157,8 +151,6 @@ namespace brassica {
 				.enableLights = enableLights ? 1u : 0u,
 				.clipmapIndex = ctx.Index<TerrainClipmapTexture>(),
 				.minMaxIndex = ctx.Index<TerrainMinMaxTexture>(),
-				.terrainTextureDim = terrainTextureDim,
-				.terrainNumLevels = terrainNumLevels,
 				.waterLevel = waterLevel,
 				.gpuLightsIndex = ctx.BufferIndex<GpuLightsBuffer>(),
 			};

@@ -15,7 +15,6 @@ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
 #endif
 
 layout(push_constant) uniform TerrainPushConstants {
-	uvec4 gridParams; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 	uint  clipmapIndex;
 	uint  minMaxIndex;
 	uint terrainBiomeIndex;
@@ -38,10 +37,10 @@ void main() {
 
 	uint meshletID = gl_WorkGroupID.x * 32 + threadID;
 
-	if (meshletID < params.gridParams.z) {
-		uint meshletsPerRow = params.gridParams.y;
+	if (meshletID < TerrainTotalMeshlets) {
+		uint meshletsPerRow = TerrainMeshletsPerRow;
 		uint totalPerLOD    = meshletsPerRow * meshletsPerRow;
-		uint lodLevel       = min(meshletID / totalPerLOD, params.gridParams.x - 1);
+		uint lodLevel       = min(meshletID / totalPerLOD, TerrainLodLevels - 1u);
 		uint localID        = meshletID % totalPerLOD;
 
 		uint row = localID / meshletsPerRow;
@@ -59,7 +58,7 @@ void main() {
 		vec3 relMaxB = relMinB + vec3(meshletSize, 2500.0, meshletSize);
 
 		if (params.minMaxIndex > 0u) {
-			vec2 minMax = sampleTerrainMinMaxMip(params.minMaxIndex, centerXZ, lodLevel, 5, params.gridParams.w);
+			vec2 minMax = sampleTerrainMinMaxMip(params.minMaxIndex, centerXZ, lodLevel, 5, TerrainTextureDim);
 			relMinB.y = minMax.x - 100.0 - getCameraPos().y;
 			relMaxB.y = minMax.y + 100.0 - getCameraPos().y;
 		}
@@ -104,8 +103,8 @@ void main() {
 		if (visible && lodLevel >= 2u && params.minMaxIndex > 0u) {
 			TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(
 				params.minMaxIndex,
-				params.gridParams.w,
-				params.gridParams.x,
+				TerrainTextureDim,
+				TerrainLodLevels,
 				0.0
 			);
 			vec3  worldMinB      = relMinB + getCameraPos();
@@ -119,7 +118,7 @@ void main() {
 #endif
 
 		if (visible) {
-			float variance    = sampleTerrainClipmap(params.clipmapIndex, centerXZ, lodLevel, params.gridParams.w).g;
+			float variance    = sampleTerrainClipmap(params.clipmapIndex, centerXZ, lodLevel, TerrainTextureDim).g;
 			float nodeSpacing = meshletSize / 10.0;
 			float geomError   = variance * nodeSpacing * 2.5;
 

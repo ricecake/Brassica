@@ -437,6 +437,12 @@ namespace brassica {
 		if (replacements.find("[[TERRAIN_LOD_LEVELS]]") == replacements.end()) {
 			RegisterConstant("TERRAIN_LOD_LEVELS", constants::Class::Terrain::DefaultMaxLODs);
 		}
+		if (replacements.find("[[TERRAIN_MESHLETS_PER_ROW]]") == replacements.end()) {
+			RegisterConstant("TERRAIN_MESHLETS_PER_ROW", constants::Class::Terrain::MeshletsPerRow);
+		}
+		if (replacements.find("[[TERRAIN_TOTAL_MESHLETS]]") == replacements.end()) {
+			RegisterConstant("TERRAIN_TOTAL_MESHLETS", constants::Class::Terrain::TotalMeshlets);
+		}
 	}
 
 	bool Shader::ResolveShader(const std::string& shaderPath, const std::string& outputPath) {

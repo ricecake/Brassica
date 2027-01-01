@@ -6,12 +6,13 @@
 namespace brassica {
 
 	struct TerrainManagerState {
-		uint32_t numLODs{constants::Class::Terrain::DefaultMaxLODs};
-		float    baseTexelSize{constants::Class::Terrain::BaseTexelSize};
+		// numLODs is NOT here: the terrain LOD count is compile-time (constants::Class::Terrain::
+		// DefaultMaxLODs, baked into shaders as [[TERRAIN_LOD_LEVELS]]), not a runtime-mutable
+		// setting -- a slider for it would silently disagree with the compiled pipelines.
+		float baseTexelSize{constants::Class::Terrain::BaseTexelSize};
 
 		auto GetReflection() const {
 			return std::make_tuple(
-				MakeField("numLODs", "Number of LODs", &TerrainManagerState::numLODs, 1u, 16u, UIHint::Slider),
 				MakeField(
 					"baseTexelSize",
 					"Base Texel Size",

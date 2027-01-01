@@ -32,12 +32,6 @@ namespace brassica {
 	struct CirrusNode;
 
 	struct WaterPushConstants {
-		glm::uvec4 gridParams{
-			constants::Class::Terrain::DefaultMaxLODs,
-			constants::Class::Terrain::MeshletsPerRow,
-			constants::Class::Terrain::TotalMeshlets,
-			constants::Class::Terrain::MapDim
-		}; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 		glm::vec3     waterColor{0.05f, 0.45f, 0.85f};
 		float         waterLevel{0.0f};
 		std::uint32_t gPositionIndex{0};
@@ -113,7 +107,6 @@ namespace brassica {
 		}
 
 		void SetFrameParams(const render::NodeFrameParams& p) {
-			push.gridParams = p.terrainGridParams;
 			push.waterColor = p.waterColor;
 			push.waterLevel = p.waterLevel;
 		}
@@ -179,7 +172,7 @@ namespace brassica {
 
 			vk::CommandBuffer vkCmd(static_cast<VkCommandBuffer>(ctx.cmd.vkCmd));
 			if (dls && dls->vkCmdDrawMeshTasksEXT) {
-				std::uint32_t taskGroupCount = (push.gridParams.z + 31) / 32;
+				std::uint32_t taskGroupCount = (constants::Class::Terrain::TotalMeshlets + 31) / 32;
 				vkCmd.drawMeshTasksEXT(taskGroupCount, 1, 1, *dls);
 			}
 		}

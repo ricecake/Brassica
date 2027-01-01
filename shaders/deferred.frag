@@ -10,7 +10,6 @@ layout(location = 0) in vec2 inUV;
 layout(location = 0) out vec4 outColor;
 
 layout(push_constant) uniform DeferredPushConstants {
-	uvec4 gridParams; // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 	uint  gPositionIndex;
 	uint  gNormalIndex;
 	uint  gAlbedoIndex;
@@ -95,7 +94,6 @@ void main() {
 			inUV,
 			params.aoDirectInfluence,
 			params.minMaxIndex,
-			params.gridParams,
 			params.cpuLightsIndex,
 			params.gpuLightsIndex,
 			params.shadowMapIndex,

@@ -14,9 +14,7 @@
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
 layout(push_constant) uniform CloudShadowGenPushConstants {
-	vec4  sunDir;                // xyz = sun direction
 	uvec4 volumeIndices;         // x = sampled bindless index for CloudDetailVolume
-	vec4  cameraPos;             // xyz = camera position, w = shadowMapExtent (320000.0)
 	uint  weatherStorageIdx;     // bindless index for weather map
 	uint  minMaxIndex;           // bindless index for TerrainMinMaxTexture
 	uint  shadowMapStorageIdx;   // bindless index for storage image array
@@ -27,7 +25,7 @@ layout(push_constant) uniform CloudShadowGenPushConstants {
 } push;
 
 float sampleCloudExtinction(vec3 p_cloud) {
-	float distFromCam = length(p_cloud - push.cameraPos.xyz);
+	float distFromCam = length(p_cloud - getCameraPos());
 	float hFrac = (p_cloud.y - CLOUD_LAYER_BOTTOM) / CLOUD_LAYER_THICKNESS;
 	if (hFrac < 0.0 || hFrac > 1.0) return 0.0;
 
@@ -92,7 +90,7 @@ void main() {
 #endif
 
 	const vec4 kNeutralMoments = cloudShadowQuantizeMoments(vec4(1.0));
-	float shadowExtent = push.cameraPos.w > 0.0 ? push.cameraPos.w : 320000.0;
+	const float shadowExtent = 320000.0;
 
 	DominantLight dom = getDominantDirectionalLight(push.cpuLightsIndex);
 	if (!dom.valid || dom.dirToLight.y <= 0.001) {
@@ -104,7 +102,7 @@ void main() {
 	vec3 sunDir = dom.dirToLight; // producer and consumer now derive the exact same direction
 	float raySunY = max(sunDir.y, 0.05);
 
-	vec2 centerXZ = push.cameraPos.xz - sunDir.xz * clamp(10000.0 / raySunY, 0.0, 100000.0);
+	vec2 centerXZ = getCameraPos().xz - sunDir.xz * clamp(10000.0 / raySunY, 0.0, 100000.0);
 	vec2 label = cloudShadowWriteLabel(vox, centerXZ, shadowExtent);
 
 	float topY = 20000.0;
@@ -114,7 +112,7 @@ void main() {
 
 	float distToTerrain = maxRayDist;
 	if (push.minMaxIndex > 0u && push.minMaxIndex != 0xFFFFFFFFu) {
-		TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(push.minMaxIndex, TerrainTextureDim, 11u, 0.0);
+		TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(push.minMaxIndex, TerrainTextureDim, TerrainLodLevels, 0.0);
 		traceTerrainOcclusion(occCtx, p_top, -sunDir, maxRayDist, distToTerrain);
 	}
 

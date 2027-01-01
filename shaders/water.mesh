@@ -9,7 +9,6 @@ layout(local_size_x = 11, local_size_y = 11, local_size_z = 1) in;
 layout(triangles, max_vertices = 121, max_primitives = 200) out;
 
 layout(push_constant) uniform WaterPushConstants {
-	uvec4 gridParams; // x = numRings, y = meshletsPerRow, z = totalMeshlets, w = textureDim
 	vec3  waterColor;
 	float waterLevel;
 	uint  gPositionIndex;
@@ -49,16 +48,16 @@ float getWaterSurfaceHeight(vec2 worldXZ, uint lodLevel) {
 	if (params.terrainBiomeIndex == 0u || params.terrainBiomeIndex == 0xFFFFFFFFu) {
 		return 0.0;
 	}
-	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
-	return sampleTerrainBiome(params.terrainBiomeIndex, worldXZ, sampleLOD, params.gridParams.w).g;
+	uint sampleLOD = min(lodLevel, TerrainLodLevels - 1u);
+	return sampleTerrainBiome(params.terrainBiomeIndex, worldXZ, sampleLOD, TerrainTextureDim).g;
 }
 
 float getTerrainBedHeight(vec2 worldXZ, uint lodLevel) {
 	if (params.minMaxIndex == 0u || params.minMaxIndex == 0xFFFFFFFFu) {
 		return 0.0 - 50.0;
 	}
-	uint sampleLOD = min(lodLevel, params.gridParams.x - 1u);
-	return sampleTerrainMinMax(params.minMaxIndex, worldXZ, sampleLOD, params.gridParams.w).x;
+	uint sampleLOD = min(lodLevel, TerrainLodLevels - 1u);
+	return sampleTerrainMinMax(params.minMaxIndex, worldXZ, sampleLOD, TerrainTextureDim).x;
 }
 
 vec3 calculateWaveOffsetAndNormal(
@@ -166,7 +165,7 @@ void main() {
 	float parentMeshletSize = float(baseMeshletSize) * getLODScale(float(morphLOD));
 	uint  gridDim           = 1u << subDivShift;
 	float meshletSize       = parentMeshletSize / float(gridDim);
-	uint  meshletsPerRow    = params.gridParams.y;
+	uint  meshletsPerRow    = TerrainMeshletsPerRow;
 
 	uint lx          = gl_LocalInvocationID.x;
 	uint ly          = gl_LocalInvocationID.y;
@@ -197,7 +196,7 @@ void main() {
 
 	// Blend wave amplitude down smoothly across outer ring transition
 	float outerDist = (float(meshletsPerRow) * 0.5) * parentMeshletSize;
-	if (morphLOD < params.gridParams.x - 1u && outerDist > 0.0) {
+	if (morphLOD < TerrainLodLevels - 1u && outerDist > 0.0) {
 		vec2  snappedRelPos = pureGridOffset + localPos;
 		float snappedDist   = max(abs(snappedRelPos.x), abs(snappedRelPos.y));
 		float morphWidth    = 2.0 * parentMeshletSize;

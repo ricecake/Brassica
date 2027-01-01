@@ -20,3 +20,5 @@ const mat3 GOLD = mat3(
 
 const uint TerrainTextureDim = [[TERRAIN_TEXTURE_DIMENSION]];
 const uint TerrainLodLevels = [[TERRAIN_LOD_LEVELS]];
+const uint TerrainMeshletsPerRow = [[TERRAIN_MESHLETS_PER_ROW]];
+const uint TerrainTotalMeshlets = [[TERRAIN_TOTAL_MESHLETS]];

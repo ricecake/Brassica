@@ -10,7 +10,6 @@ layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(push_constant) uniform TerrainShadowPushConstants {
 	vec4  cameraPos;   // xyz = camera position, w = time
 	vec4  sunDir;      // xyz = sun direction, w = sun intensity
-	uvec4 gridParams;  // x = numLODs, y = meshletsPerRow, z = totalMeshlets, w = mapDim
 	uvec4 indices;     // x = minMaxIndex, y = clipmapIndex, z = shadowMapStorageIdx, w = unused
 	uvec4 cascadeLODs; // x = cascade 0 LOD (1), y = cascade 1 LOD (3), z = cascade 2 LOD (6), w = unused
 } push;
@@ -20,7 +19,7 @@ void main() {
 	uvec2 subXY = gl_GlobalInvocationID.xy;
 	uint  cascade = gl_GlobalInvocationID.z;
 
-	uint mapDim = (push.gridParams.w > 0u) ? push.gridParams.w : 1024u;
+	uint mapDim = TerrainTextureDim;
 	uint halfDim = mapDim / 2u;
 	if (subXY.x >= halfDim || subXY.y >= halfDim || cascade >= 3u) return;
 
@@ -63,7 +62,7 @@ void main() {
 	TerrainOcclusionContext occCtx = makeTerrainOcclusionContext(
 		minMaxIndex,
 		mapDim,
-		push.gridParams.x,
+		TerrainLodLevels,
 		0.0
 	);
 
